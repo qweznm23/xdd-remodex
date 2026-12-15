@@ -8,6 +8,86 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FreshThreadRuntimeTest {
+    @Test fun followServerOmitsPermissionFieldsAndDisplaysTheEffectivePolicy() = runTest {
+        for (full in listOf(false, true)) {
+            val service = service()
+            service.testRpcRequestHandler = { method, params ->
+                assertEquals("thread/start", method)
+                val fields = params!!.objectValue!!
+                assertEquals("fixture", fields["model"]?.stringValue)
+                assertTrue(fields.keys.intersect(permissionKeys).isEmpty())
+                RPCMessage.success(null, JSONValue.Obj(mapOf(
+                    "thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str("new"))),
+                    "approvalPolicy" to JSONValue.Str(if (full) "never" else "on-request"),
+                    "sandbox" to JSONValue.Obj(mapOf("type" to JSONValue.Str(if (full) "dangerFullAccess" else "workspaceWrite"))),
+                )))
+            }
+            service.createThreadInternal("fixture", null, null)
+            assertEquals(if (full) CodexAccessMode.fullAccess else CodexAccessMode.onRequest,
+                service.executionStates.value["new"]?.preset)
+            assertNull(service._selectedAccessMode.value)
+        }
+    }
+
+    @Test fun explicitNewChatOverridesSendBothPolicies() = runTest {
+        for (mode in CodexAccessMode.entries) {
+            val service = service()
+            service._selectedAccessMode.value = mode
+            service.testRpcRequestHandler = { method, params ->
+                assertEquals("thread/start", method)
+                val fields = params!!.objectValue!!
+                val full = mode == CodexAccessMode.fullAccess
+                assertEquals(if (full) "never" else "on-request", fields["approvalPolicy"]?.stringValue)
+                assertEquals(if (full) "danger-full-access" else "workspace-write", fields["sandbox"]?.stringValue)
+                RPCMessage.success(null, JSONValue.Obj(mapOf(
+                    "thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str("new"))),
+                )))
+            }
+            service.createThreadInternal("fixture", null, null)
+        }
+    }
+
+    @Test fun rejectionNeverRetriesAnExplicitChoiceWithLessRestrictiveDefaults() = runTest {
+        val service = service()
+        service._selectedAccessMode.value = CodexAccessMode.onRequest
+        var calls = 0
+        val rejection = CodexServiceError.RpcFailure(RPCError(-32602, "unknown field sandbox"))
+        service.testRpcRequestHandler = { _, _ -> calls++; throw rejection }
+        assertSame(rejection, assertFails { service.createThreadInternal("fixture", null, null) })
+        assertEquals(1, calls)
+    }
+
+    @Test fun explicitProviderAccessUsesStructuredPolicy() = runTest {
+        val service = service()
+        service._selectedAccessMode.value = CodexAccessMode.fullAccess
+        service.testRpcRequestHandler = { _, params ->
+            val fields = params!!.objectValue!!
+            assertEquals("never", fields["approvalPolicy"]?.stringValue)
+            assertEquals("dangerFullAccess", fields["sandboxPolicy"]?.objectValue?.get("type")?.stringValue)
+            assertFalse("sandbox" in fields)
+            RPCMessage.success(null, JSONValue.Obj(mapOf(
+                "thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str("antigravity:new"))),
+            )))
+        }
+        service.createThreadInternal("antigravity/fixture", null, null)
+    }
+
+    @Test fun inheritedPermissionsDoNotOverrideProviderDefaults() = runTest {
+        val service = service()
+        service.testRpcRequestHandler = { method, params ->
+            assertEquals("thread/start", method)
+            val fields = params!!.objectValue!!
+            assertEquals("antigravity", fields["runtimeProvider"]?.stringValue)
+            assertTrue(fields.keys.intersect(permissionKeys).isEmpty())
+            RPCMessage.success(null, JSONValue.Obj(mapOf(
+                "thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str("antigravity:new"))),
+            )))
+        }
+        service.createThreadInternal("antigravity/fixture", null, null)
+    }
+
+    private val permissionKeys = setOf("approvalPolicy", "approvalsReviewer", "permissions", "sandbox", "sandboxPolicy")
+
     @Test fun acknowledgedFreshThreadCanSetEffortWithoutReadingNonexistentRollout() = runTest {
         val service = service()
         val calls = mutableListOf<String>()
@@ -44,10 +124,12 @@ class FreshThreadRuntimeTest {
     @Test fun oldOrReconnectedThreadsStillReportRealMissingHistory() = runTest {
         for (reconnected in listOf(false, true)) {
             val service = service()
+            service._selectedAccessMode.value = CodexAccessMode.fullAccess
             if (reconnected) service.threadRuntimeSelection.noteCreated("new", service.connectionGeneration - 1)
             val failure = CodexServiceError.RpcFailure(RPCError(-32600, "no rollout found for thread id new"))
             var reads = 0
-            service.testRpcRequestHandler = { method, _ ->
+            service.testRpcRequestHandler = { method, params ->
+                assertTrue(params!!.objectValue!!.keys.intersect(permissionKeys).isEmpty())
                 reads++
                 assertEquals("thread/resume", method)
                 throw failure
@@ -84,7 +166,7 @@ class FreshThreadRuntimeTest {
         service.setReplayTestField("_selectedModelId", MutableStateFlow<String?>("fixture"))
         service.setReplayTestField("_selectedReasoningEffort", MutableStateFlow<String?>("medium"))
         service.setReplayTestField("_selectedServiceTier", MutableStateFlow<CodexServiceTier?>(null))
-        service.setReplayTestField("_selectedAccessMode", MutableStateFlow(CodexAccessMode.onRequest))
+        service.setReplayTestField("_selectedAccessMode", MutableStateFlow<CodexAccessMode?>(null))
         service.setReplayTestField("executionStates", MutableStateFlow(emptyMap<String, ThreadExecutionState>()))
         service.setReplayTestField("resumedThreadIds", mutableSetOf<String>())
         return service

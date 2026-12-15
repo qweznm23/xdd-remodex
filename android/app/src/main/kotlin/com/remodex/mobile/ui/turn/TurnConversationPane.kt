@@ -78,7 +78,6 @@ import com.remodex.mobile.R
 import com.remodex.mobile.BuildConfig
 import com.remodex.mobile.core.model.AIChangeSet
 import com.remodex.mobile.core.model.projectIconSystemNameFor
-import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexFileAttachment
 import com.remodex.mobile.core.model.CodexImageAttachment
@@ -2067,11 +2066,6 @@ fun TurnConversationPane(
             },
             onSelectReasoningEffort = { option ->
                 repository.setSelectedReasoningEffort(option.id.takeUnless { it == TURN_COMPOSER_RUNTIME_AUTO_ID })
-            },
-            onSelectAccessMode = { option ->
-                CodexAccessMode.entries.firstOrNull { it.name == option.id }?.let { mode ->
-                    scope.launch { reportSettingFailure({ lastError = it }) { repository.setThreadAccessMode(threadId, mode) } }
-                }
             },
             onSelectServiceTier = { option ->
                 val tier = CodexServiceTier.entries.firstOrNull { it.name == option.id }

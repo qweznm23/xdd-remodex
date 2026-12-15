@@ -33,6 +33,7 @@ fun CodexService.initializeTrustedDeviceState() {
     _currentTrustedMacDeviceId.value =
         snapshot.lastTrustedMacDeviceId?.trim()?.takeIf { it.isNotEmpty() }
             ?: snapshot.relayMacDeviceId?.trim()?.takeIf { it.isNotEmpty() }
+    _selectedAccessMode.value = macScopedSessionStore.loadNewChatAccess(_currentTrustedMacDeviceId.value)
     _relayMacDeviceId.value = snapshot.relayMacDeviceId?.trim()?.takeIf { it.isNotEmpty() }
 }
 
@@ -82,6 +83,7 @@ internal fun CodexService.normalizedRelayMacDeviceId(): String? =
 
 internal fun CodexService.setCurrentTrustedMacDeviceId(deviceId: String?) {
     val normalized = normalizedMacDeviceId(deviceId)
+    _selectedAccessMode.value = macScopedSessionStore.loadNewChatAccess(normalized)
     _currentTrustedMacDeviceId.value = normalized
     val snapshot = sessionPersistence.loadRelaySnapshot()
     sessionPersistence.saveRelaySnapshot(snapshot.copy(lastTrustedMacDeviceId = normalized))

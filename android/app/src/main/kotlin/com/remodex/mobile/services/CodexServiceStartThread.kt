@@ -40,17 +40,19 @@ internal suspend fun CodexService.createThreadInternal(
         serviceTier?.trim()?.takeIf { it.isNotEmpty() }
             ?: _selectedServiceTier.value?.name
     val isAntigravity = resolvedModel?.startsWith("antigravity/") == true
+    val access = _selectedAccessMode.value
     var includesServiceTier = !isAntigravity && shouldWireServiceTier(supportsServiceTier, resolvedServiceTier != null)
     var threadStartRpc: RPCMessage? = null
     while (true) {
         val params =
             buildMap {
                 resolvedModel?.let { put("model", JSONValue.Str(it)) }
-                if (isAntigravity) {
-                    put("runtimeProvider", JSONValue.Str("antigravity"))
-                    val access = _selectedAccessMode.value
-                    put("approvalPolicy", JSONValue.Str(access.approvalPolicyCandidates.first()))
-                    put("sandboxPolicy", runtimeSandboxPolicyObject(access))
+                if (isAntigravity) put("runtimeProvider", JSONValue.Str("antigravity"))
+                // An explicit choice is a pair. Never retry with just approvalPolicy.
+                if (access != null) {
+                    put("approvalPolicy", JSONValue.Str(access.approvalPolicy))
+                    if (isAntigravity) put("sandboxPolicy", runtimeSandboxPolicyObject(access))
+                    else put("sandbox", JSONValue.Str(access.sandboxMode))
                 }
                 normalizedCwd?.let { put("cwd", JSONValue.Str(it)) }
                 if (includesServiceTier) {
@@ -60,8 +62,9 @@ internal suspend fun CodexService.createThreadInternal(
         val payload =
             if (params.isEmpty()) JSONValue.Obj(emptyMap()) else JSONValue.Obj(params)
         try {
-            threadStartRpc = if (isAntigravity) sendRequestImpl("thread/start", payload)
-                else sendRequestWithSandboxAndApprovalFallback("thread/start", payload)
+            threadStartRpc = sendGuardedRequest("thread/start", payload) {
+                if (!sessionReady || generation != connectionGeneration) throw CodexServiceError.Disconnected
+            }
             break
         } catch (e: Throwable) {
             if (includesServiceTier && shouldRetryTurnStartWithoutServiceTier(e)) {

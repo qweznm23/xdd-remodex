@@ -127,7 +127,6 @@ internal fun TurnComposerBar(
     onOpenModelPicker: () -> Unit = {},
     onSelectModel: suspend (TurnComposerRuntimeOption) -> Unit = {},
     onSelectReasoningEffort: suspend (TurnComposerRuntimeOption) -> Unit = {},
-    onSelectAccessMode: (TurnComposerRuntimeOption) -> Unit = {},
     onSelectServiceTier: suspend (TurnComposerRuntimeOption) -> Unit = {},
     onRemoveAttachment: (String) -> Unit,
     onRetryAttachment: (String) -> Unit = {},

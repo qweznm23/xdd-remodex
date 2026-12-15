@@ -150,7 +150,8 @@ interface CodexRepository {
     suspend fun refreshThreadExecution(threadId: String)
     suspend fun setThreadAccessMode(threadId: String, mode: CodexAccessMode)
 
-    val selectedAccessMode: StateFlow<CodexAccessMode>
+    /** Null leaves new thread permissions entirely to the connected host. */
+    val selectedAccessMode: StateFlow<CodexAccessMode?>
 
     val selectedServiceTier: StateFlow<CodexServiceTier?>
 
@@ -236,7 +237,7 @@ interface CodexRepository {
 
     suspend fun setSelectedReasoningEffort(reasoningEffort: String?)
 
-    suspend fun setSelectedAccessMode(accessMode: CodexAccessMode)
+    fun setSelectedAccessMode(deviceId: String, accessMode: CodexAccessMode?)
 
     suspend fun setSelectedServiceTier(serviceTier: CodexServiceTier?)
 
