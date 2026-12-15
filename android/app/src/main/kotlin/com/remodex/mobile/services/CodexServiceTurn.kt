@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 /**
  * Invio turno utente via `turn/start` (parity con [CodexService.sendTurnStart] in
  * [CodexService+ThreadsTurns.swift](../../../../../../../../CodexMobile/CodexMobile/Services/CodexService+ThreadsTurns.swift)).
- * J.2/J.6/J.7a: testo + immagini; sandboxPolicy/sandbox/minimal + approvalPolicy candidates + effort key alias come iOS.
+ * Permission choices belong to the thread. Sending a turn must not reapply new-chat defaults.
  */
 internal suspend fun CodexService.startTurnInternal(
     threadId: String,

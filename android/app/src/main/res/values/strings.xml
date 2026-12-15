@@ -452,6 +452,7 @@
     <string name="sidebar_device_switcher_cd">Switch device</string>
     <string name="sidebar_connections_cd">My Devices</string>
     <string name="sidebar_new_chat_in_project">New chat in this project</string>
+    <string name="new_chat_access_inherit">Use server settings</string>
     <string name="new_chat_workspace">Workspace</string>
     <string name="new_chat_choose_workspace">Choose workspace</string>
     <string name="new_chat_no_project">No project</string>

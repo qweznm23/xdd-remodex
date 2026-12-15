@@ -456,7 +456,7 @@ private class GitActionsFakeRepository(
     override suspend fun refreshContextWindowUsage(threadId: String) = error("unused")
     override suspend fun setSelectedModelId(modelId: String?) = error("unused")
     override suspend fun setSelectedReasoningEffort(reasoningEffort: String?) = error("unused")
-    override suspend fun setSelectedAccessMode(accessMode: CodexAccessMode) = error("unused")
+    override fun setSelectedAccessMode(deviceId: String, accessMode: CodexAccessMode?) = error("unused")
     override suspend fun setSelectedServiceTier(serviceTier: CodexServiceTier?) = error("unused")
     override suspend fun resolvePendingApproval(
         requestId: String,

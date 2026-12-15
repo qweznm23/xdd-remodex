@@ -264,18 +264,13 @@ class CodexService(
     internal val _selectedReasoningEffort = MutableStateFlow(runtimeSelection.selectedReasoningEffort)
     override val selectedReasoningEffort: StateFlow<String?> = _selectedReasoningEffort.asStateFlow()
 
-    internal val _selectedAccessMode =
-        MutableStateFlow(
-            runCatching {
-                runtimeSelection.selectedAccessMode?.let { CodexAccessMode.valueOf(it) }
-            }.getOrNull() ?: CodexAccessMode.onRequest,
-        )
+    internal val _selectedAccessMode = MutableStateFlow<CodexAccessMode?>(null)
     internal val executionStates = MutableStateFlow<Map<String, ThreadExecutionState>>(emptyMap())
     override val threadExecutionStates = executionStates.asStateFlow()
     override suspend fun refreshThreadExecution(threadId: String) = refreshExecutionFromOwner(threadId)
     override suspend fun setThreadAccessMode(threadId: String, mode: CodexAccessMode) = writeExecutionAccess(threadId, mode)
 
-    override val selectedAccessMode: StateFlow<CodexAccessMode> = _selectedAccessMode.asStateFlow()
+    override val selectedAccessMode: StateFlow<CodexAccessMode?> = _selectedAccessMode.asStateFlow()
 
     internal val _selectedServiceTier =
         MutableStateFlow(
@@ -716,8 +711,11 @@ class CodexService(
     override suspend fun setSelectedReasoningEffort(reasoningEffort: String?) =
         setSelectedReasoningEffortForRepository(reasoningEffort)
 
-    override suspend fun setSelectedAccessMode(accessMode: CodexAccessMode) =
-        setSelectedAccessModeForRepository(accessMode)
+    override fun setSelectedAccessMode(deviceId: String, accessMode: CodexAccessMode?) {
+        if (deviceId != _currentTrustedMacDeviceId.value || !sessionReady) return
+        macScopedSessionStore.saveNewChatAccess(deviceId, accessMode)
+        _selectedAccessMode.value = accessMode
+    }
 
     override suspend fun setSelectedServiceTier(serviceTier: CodexServiceTier?) =
         setSelectedServiceTierForRepository(serviceTier)

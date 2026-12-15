@@ -1,6 +1,7 @@
 package com.remodex.mobile.core.persistence
 
 import android.content.Context
+import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.CodexThreadSyncState
@@ -69,6 +70,18 @@ class MacScopedSessionStore(
     ) {
         writeScopedStringSet(KEY_ASSOCIATED_WORKTREES, macDeviceId, encodeStringMap(paths))
         markLegacyMigrated()
+    }
+
+    // Only a user's explicit choice overrides host policy. Runtime snapshots also contain implicit defaults.
+    fun loadNewChatAccess(deviceId: String?): CodexAccessMode? {
+        val device = normalizedMacDeviceId(deviceId) ?: return null
+        val name = readScopedString(KEY_NEW_CHAT_ACCESS, device) ?: return null
+        return CodexAccessMode.entries.firstOrNull { it.name == name }
+    }
+
+    fun saveNewChatAccess(deviceId: String, mode: CodexAccessMode?) {
+        val device = normalizedMacDeviceId(deviceId) ?: return
+        writeScopedString(KEY_NEW_CHAT_ACCESS, device, mode?.name)
     }
 
     fun loadRuntimeSelection(macDeviceId: String?): RuntimeSelectionSnapshot =
@@ -232,7 +245,6 @@ class MacScopedSessionStore(
         buildMap {
             snapshot.selectedModelId?.let { put("model", it) }
             snapshot.selectedReasoningEffort?.let { put("reasoning", it) }
-            snapshot.selectedAccessMode?.let { put("access", it) }
             snapshot.selectedServiceTier?.let { put("tier", it) }
         }
 
@@ -241,7 +253,6 @@ class MacScopedSessionStore(
         return RuntimeSelectionSnapshot(
             selectedModelId = raw["model"],
             selectedReasoningEffort = raw["reasoning"],
-            selectedAccessMode = raw["access"],
             selectedServiceTier = raw["tier"],
         )
     }
@@ -267,6 +278,7 @@ class MacScopedSessionStore(
         const val KEY_LAST_ACTIVE_THREAD = "codex.ui.lastActiveThreadId"
         const val KEY_THREAD_RENAMES = "codex.thread.renamedThreadNames"
         const val KEY_ASSOCIATED_WORKTREES = "codex.thread.associatedManagedWorktrees"
+        private const val KEY_NEW_CHAT_ACCESS = "codex.newChat.accessOverride"
         const val KEY_RUNTIME_SELECTION = "codex.runtime.selection"
         const val KEY_COMPOSER_DRAFTS = "codex.composer.draftsByThread"
         const val KEY_LOCALLY_DELETED = "codex.locallyDeletedThreadIDs"
@@ -280,6 +292,7 @@ class MacScopedSessionStore(
                 KEY_THREAD_RENAMES,
                 KEY_ASSOCIATED_WORKTREES,
                 KEY_RUNTIME_SELECTION,
+                KEY_NEW_CHAT_ACCESS,
                 KEY_COMPOSER_DRAFTS,
                 KEY_LOCALLY_DELETED,
                 KEY_LOCALLY_ARCHIVED,

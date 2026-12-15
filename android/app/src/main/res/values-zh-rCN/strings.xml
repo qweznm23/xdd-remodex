@@ -451,6 +451,7 @@
     <string name="sidebar_device_switcher_cd">切换设备</string>
     <string name="sidebar_connections_cd">我的设备</string>
     <string name="sidebar_new_chat_in_project">在此项目新建</string>
+    <string name="new_chat_access_inherit">跟随服务端</string>
     <string name="new_chat_workspace">工作区</string>
     <string name="new_chat_choose_workspace">选择工作区</string>
     <string name="new_chat_no_project">无项目</string>

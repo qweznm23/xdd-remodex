@@ -35,43 +35,6 @@ class TurnStartRpcCompatTest {
     }
 
     @Test
-    fun mergeTurnStartParams_preservesOrderAndOverlays() {
-        val base =
-            JSONValue.Obj(
-                linkedMapOf(
-                    "threadId" to JSONValue.Str("t1"),
-                    "model" to JSONValue.Str("m1"),
-                ),
-            )
-        val merged =
-            mergeTurnStartParams(
-                base,
-                mapOf("approvalPolicy" to JSONValue.Str("never")),
-            )
-        assertEquals(JSONValue.Str("t1"), merged.map["threadId"])
-        assertEquals(JSONValue.Str("m1"), merged.map["model"])
-        assertEquals(JSONValue.Str("never"), merged.map["approvalPolicy"])
-    }
-
-    @Test
-    fun shouldFallbackFromSandboxPolicy_falseForThreadNotFound() {
-        val err =
-            CodexServiceError.RpcFailure(
-                RPCError(-32602, "Thread not found"),
-            )
-        assertFalse(shouldFallbackFromSandboxPolicy(err))
-    }
-
-    @Test
-    fun shouldFallbackFromSandboxPolicy_trueForUnknownField() {
-        val err =
-            CodexServiceError.RpcFailure(
-                RPCError(-32602, "unknown field sandboxPolicy"),
-            )
-        assertTrue(shouldFallbackFromSandboxPolicy(err))
-    }
-
-    @Test
     fun runtimeSandboxPolicyObject_matchesAccessMode() {
         val onReq = runtimeSandboxPolicyObject(CodexAccessMode.onRequest)
         assertEquals(JSONValue.Str("workspaceWrite"), onReq.map["type"])
