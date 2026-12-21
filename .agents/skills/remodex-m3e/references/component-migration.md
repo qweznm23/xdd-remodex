@@ -718,6 +718,12 @@ fix171 将内存行的已用量和系统可用总量固定为 GiB，保留一位
 - 构建／依赖 → 未调整 Android 工具链、JDK、依赖或资源限制。fix192／209，Release 单测含新增 `antigravityModelsGroupThinkingLevelsLikeOfficialPicker` 与桥接 `full-access` 权限测试，发布 lint 与压缩签名打包通过；未重跑完整 lint。
 - 待验收 → 实体手机更新后的浅深色／大字体模型弹层切换、顶栏标识、AGY 权限切换与审批弹窗归属待设备验收。
 
+### Android 新建会话默认跟随服务端权限
+
+- 新建页在任务提示下方提供带盾牌的 TextButton，复用 RemodexDropdownMenu 和单选语义。可选「跟随服务端」「按需授权」「完整访问权限」，按已配对设备记忆。已有会话仍在「会话信息」中单独调整。
+- 独立分支基于 fix217 / 234，未更改工具链或依赖。Release 单测 1,208 项通过，零跳过。lintVitalRelease、签名打包与 APK 签名校验通过。
+- 小米真机浅色、字体比例 0.9，使用同时包含本地消息操作与重连改动的测试包。切换两台主机，验证默认继承、显式选择和按设备恢复。一次连接中断后重开应用恢复。恢复跟随后，新会话首轮完成，手机显示「完整访问权限」，主机记录为 danger-full-access 和 never。未验证深色、大字体、TalkBack、长列表滚动和流式更新性能，未执行完整 lint。
+
 ### Android 单会话归档与永久删除
 
 - 侧栏会话长按菜单复用 DropdownMenuItem，已归档会话页在恢复按钮旁使用独立的 IconButton。永久删除使用主题错误色和 DeleteForever 图标，本机移除保留独立入口。两处共用 RemodexAlertDialog 和 DialogConfirmButton，展示目标标题、影响范围与不可恢复提示。

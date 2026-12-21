@@ -25,14 +25,14 @@ enum class CodexAccessMode {
                 fullAccess -> "Full Access"
             }
 
-    val approvalPolicyCandidates: List<String>
+    val approvalPolicy: String
         get() =
             when (this) {
-                onRequest -> listOf("on-request", "onRequest")
-                fullAccess -> listOf("never")
+                onRequest -> "on-request"
+                fullAccess -> "never"
             }
 
-    val sandboxLegacyValue: String
+    val sandboxMode: String
         get() =
             when (this) {
                 onRequest -> "workspace-write"

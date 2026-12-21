@@ -143,8 +143,6 @@ class SessionPersistence(
             selectedModelId = prefs.getString(KEY_RUNTIME_MODEL_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
             selectedReasoningEffort =
                 prefs.getString(KEY_RUNTIME_REASONING_EFFORT, null)?.trim()?.takeIf { it.isNotEmpty() },
-            selectedAccessMode =
-                prefs.getString(KEY_RUNTIME_ACCESS_MODE, null)?.trim()?.takeIf { it.isNotEmpty() },
             selectedServiceTier =
                 prefs.getString(KEY_RUNTIME_SERVICE_TIER, null)?.trim()?.takeIf { it.isNotEmpty() },
         )
@@ -153,7 +151,6 @@ class SessionPersistence(
         prefs.edit()
             .putOrRemove(KEY_RUNTIME_MODEL_ID, snapshot.selectedModelId)
             .putOrRemove(KEY_RUNTIME_REASONING_EFFORT, snapshot.selectedReasoningEffort)
-            .putOrRemove(KEY_RUNTIME_ACCESS_MODE, snapshot.selectedAccessMode)
             .putOrRemove(KEY_RUNTIME_SERVICE_TIER, snapshot.selectedServiceTier)
             .apply()
     }
@@ -232,7 +229,6 @@ class SessionPersistence(
         const val KEY_LOCAL_RELAY_HOST_OVERRIDE = "remodex.localRelayHostOverride"
         const val KEY_RUNTIME_MODEL_ID = "codex.runtime.selectedModelId"
         const val KEY_RUNTIME_REASONING_EFFORT = "codex.runtime.selectedReasoningEffort"
-        const val KEY_RUNTIME_ACCESS_MODE = "codex.runtime.selectedAccessMode"
         const val KEY_RUNTIME_SERVICE_TIER = "codex.runtime.selectedServiceTier"
         const val KEY_ASSOCIATED_MANAGED_WORKTREES = "codex.thread.associatedManagedWorktrees"
         const val KEY_CACHED_THREADS = "codex.thread.cachedThreadSnapshot.v1"
@@ -361,7 +357,6 @@ private fun android.content.SharedPreferences.Editor.putOrRemove(
 data class RuntimeSelectionSnapshot(
     val selectedModelId: String? = null,
     val selectedReasoningEffort: String? = null,
-    val selectedAccessMode: String? = null,
     val selectedServiceTier: String? = null,
 )
 

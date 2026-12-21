@@ -26,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,12 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.AppContainer
 import com.remodex.mobile.R
 import com.remodex.mobile.core.config.FeatureFlags
@@ -483,6 +488,11 @@ private fun NewChatDraftContent(
                         style = MaterialTheme.typography.headlineSmall,
                         textAlign = TextAlign.Start,
                     )
+                    if (deviceId != null && createdThreadId == null) {
+                        NewChatAccessPicker(selectedAccessMode, enabled = ready && canChangeWorkspace) { mode ->
+                            repository.setSelectedAccessMode(deviceId, mode)
+                        }
+                    }
                     if (loadingRecovery) Text(recoveryLoading, style = MaterialTheme.typography.bodySmall)
                     recoveryError?.let { error ->
                         Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -570,14 +580,6 @@ private fun NewChatDraftContent(
                     if (option.id.startsWith("antigravity/")) isPlanModeEnabled = false
                 },
                 onSelectReasoningEffort = { option -> selectedReasoningEffort = option.id.takeUnless { it == TURN_COMPOSER_RUNTIME_AUTO_ID } },
-                onSelectAccessMode = { option ->
-                    scope.launch {
-                        repository.setSelectedAccessMode(
-                            CodexAccessMode.entries.firstOrNull { it.name == option.id }
-                                ?: CodexAccessMode.onRequest,
-                        )
-                    }
-                },
                 onSelectServiceTier = { option ->
                     selectedServiceTier = CodexServiceTier.entries.firstOrNull { it.name == option.id }
                     choseServiceTier = true
@@ -607,3 +609,41 @@ private fun NewChatDraftContent(
         threads = threads,
     )
 }
+
+@Composable
+private fun NewChatAccessPicker(
+    mode: CodexAccessMode?,
+    enabled: Boolean,
+    onSelect: (CodexAccessMode?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(enabled = enabled, onClick = { expanded = true }) {
+            Icon(painterResource(LucideR.drawable.lucide_ic_shield), stringResource(R.string.turn_runtime_access_label))
+            Text(newChatAccessLabel(mode), modifier = Modifier.padding(horizontal = 8.dp))
+            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null)
+        }
+        RemodexDropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            for (option in listOf(null) + CodexAccessMode.entries) {
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = option == mode },
+                    leadingIcon = { RadioButton(selected = option == mode, onClick = null) },
+                    text = { Text(newChatAccessLabel(option)) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun newChatAccessLabel(mode: CodexAccessMode?) = stringResource(
+    when (mode) {
+        null -> R.string.new_chat_access_inherit
+        CodexAccessMode.onRequest -> R.string.access_on_request
+        CodexAccessMode.fullAccess -> R.string.access_full
+    },
+)

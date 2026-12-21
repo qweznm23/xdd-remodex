@@ -43,7 +43,7 @@ internal fun buildRuntimeControlsState(
     isLoadingModels: Boolean,
     selectedModelId: String?,
     selectedReasoningEffort: String?,
-    selectedAccessMode: CodexAccessMode,
+    selectedAccessMode: CodexAccessMode?,
     selectedServiceTier: CodexServiceTier?,
     loadingLabel: String,
     modelFallbackLabel: String,
@@ -114,7 +114,7 @@ internal fun buildRuntimeControlsState(
         )
 
     val accessOptions =
-        CodexAccessMode.entries.map {
+        listOf(TurnComposerRuntimeOption(TURN_COMPOSER_RUNTIME_AUTO_ID, autoLabel)) + CodexAccessMode.entries.map {
             TurnComposerRuntimeOption(
                 id = it.name,
                 label = it.displayName,
@@ -142,7 +142,7 @@ internal fun buildRuntimeControlsState(
         reasoningEffort = if (isAntigravity) agyFixed else reasoningState,
         accessMode =
             TurnComposerRuntimeSelectorState(
-                selected = accessOptions.first { it.id == selectedAccessMode.name },
+                selected = accessOptions.first { it.id == (selectedAccessMode?.name ?: TURN_COMPOSER_RUNTIME_AUTO_ID) },
                 options = accessOptions,
             ),
         serviceTier =

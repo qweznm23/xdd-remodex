@@ -3,13 +3,7 @@ package com.remodex.mobile.services
 import com.remodex.mobile.core.error.CodexServiceError
 import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.JSONValue
-import com.remodex.mobile.core.model.RPCMessage
 
-/**
- * Runtime RPC compatibility: `sandboxPolicy` → legacy `sandbox` → minimal payload, plus
- * [approvalPolicy] candidate retries — used for `turn/start`, `thread/start`, and `thread/resume`
- * (iOS [CodexService+RuntimeConfig.sendRequestWithSandboxFallback]).
- */
 internal enum class TurnStartEffortWireMode {
     UseEffort,
     UseReasoningEffort,
@@ -31,44 +25,6 @@ internal fun runtimeSandboxPolicyObject(accessMode: CodexAccessMode): JSONValue.
                 ),
             )
     }
-
-internal fun mergeTurnStartParams(
-    base: JSONValue.Obj,
-    extra: Map<String, JSONValue>,
-): JSONValue.Obj {
-    val out = LinkedHashMap(base.map)
-    extra.forEach { (k, v) -> out[k] = v }
-    return JSONValue.Obj(out)
-}
-
-internal fun shouldFallbackFromSandboxPolicy(error: Throwable): Boolean {
-    val rpcFailure = error as? CodexServiceError.RpcFailure ?: return false
-    val code = rpcFailure.rpcError.code
-    if (code != -32602 && code != -32600) return false
-    val loweredMessage = rpcFailure.rpcError.message.lowercase()
-    if (loweredMessage.contains("thread not found") || loweredMessage.contains("unknown thread")) {
-        return false
-    }
-    return loweredMessage.contains("invalid params") ||
-        loweredMessage.contains("invalid param") ||
-        loweredMessage.contains("unknown field") ||
-        loweredMessage.contains("unexpected field") ||
-        loweredMessage.contains("unrecognized field") ||
-        loweredMessage.contains("failed to parse") ||
-        loweredMessage.contains("unsupported")
-}
-
-internal fun shouldRetryWithApprovalPolicyFallback(error: Throwable): Boolean {
-    val rpcFailure = error as? CodexServiceError.RpcFailure ?: return false
-    val code = rpcFailure.rpcError.code
-    if (code != -32600 && code != -32602) return false
-    val message = rpcFailure.rpcError.message.lowercase()
-    return message.contains("approval") ||
-        message.contains("unknown variant") ||
-        message.contains("expected one of") ||
-        message.contains("onrequest") ||
-        message.contains("on-request")
-}
 
 /**
  * iOS `runtimeServiceTierForTurn`: omit the `serviceTier` field after the bridge has rejected it once this session
@@ -98,49 +54,6 @@ internal fun shouldRetryTurnStartWithoutServiceTier(error: Throwable): Boolean {
         message.contains("failed to parse") ||
         message.contains("missing field") ||
         message.contains("expected")
-}
-
-internal suspend fun CodexService.sendRequestWithApprovalPolicyFallback(
-    method: String,
-    baseParams: JSONValue.Obj,
-    accessMode: CodexAccessMode,
-): RPCMessage {
-    val policies = accessMode.approvalPolicyCandidates
-    var lastError: Throwable? = null
-    for ((index, policy) in policies.withIndex()) {
-        val params = mergeTurnStartParams(baseParams, mapOf("approvalPolicy" to JSONValue.Str(policy)))
-        try {
-            return sendRequestImpl(method, params)
-        } catch (e: Throwable) {
-            lastError = e
-            val hasMore = index < policies.size - 1
-            if (hasMore && shouldRetryWithApprovalPolicyFallback(e)) {
-                continue
-            }
-            throw e
-        }
-    }
-    throw lastError ?: CodexServiceError.InvalidResponse("$method failed with unknown approvalPolicy error")
-}
-
-internal suspend fun CodexService.sendRequestWithSandboxAndApprovalFallback(
-    method: String,
-    baseParams: JSONValue.Obj,
-): RPCMessage {
-    val accessMode = _selectedAccessMode.value
-    // thread/start accepts sandbox. Some servers silently ignore unknown sandboxPolicy.
-    val candidates = listOf(
-        "sandbox" to JSONValue.Str(accessMode.sandboxLegacyValue),
-        "sandboxPolicy" to runtimeSandboxPolicyObject(accessMode),
-    )
-    for ((key, value) in candidates) {
-        try {
-            return sendRequestWithApprovalPolicyFallback(method, mergeTurnStartParams(baseParams, mapOf(key to value)), accessMode)
-        } catch (e: CodexServiceError.RpcFailure) {
-            if (!shouldFallbackFromSandboxPolicy(e)) throw e
-        }
-    }
-    return sendRequestWithApprovalPolicyFallback(method, baseParams, accessMode)
 }
 
 internal fun shouldRetryTurnStartEffortKeyAlias(

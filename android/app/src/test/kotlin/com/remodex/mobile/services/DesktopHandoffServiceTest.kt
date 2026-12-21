@@ -230,7 +230,7 @@ private class HandoffFakeRepository(
 
     override suspend fun setSelectedReasoningEffort(reasoningEffort: String?) = error("unused")
 
-    override suspend fun setSelectedAccessMode(accessMode: CodexAccessMode) = error("unused")
+    override fun setSelectedAccessMode(deviceId: String, accessMode: CodexAccessMode?) = error("unused")
 
     override suspend fun setSelectedServiceTier(serviceTier: CodexServiceTier?) = error("unused")
 

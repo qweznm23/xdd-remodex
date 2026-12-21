@@ -1,6 +1,5 @@
 package com.remodex.mobile.services
 
-import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexPairingQRPayload
 import com.remodex.mobile.core.model.CodexServiceTier
@@ -190,7 +189,6 @@ internal fun CodexService.saveMacScopedLocalState(macDeviceId: String?) {
         RuntimeSelectionSnapshot(
             selectedModelId = threadRuntimeSelection.defaults.modelId,
             selectedReasoningEffort = threadRuntimeSelection.defaults.reasoningEffort,
-            selectedAccessMode = _selectedAccessMode.value.name,
             selectedServiceTier = _selectedServiceTier.value?.name,
         ),
     )
@@ -218,9 +216,6 @@ internal fun CodexService.loadMacScopedDefaultsState(macDeviceId: String?) {
     try {
         val runtime = store.loadRuntimeSelection(device)
         threadRuntimeSelection.reset(ThreadModelSelection(runtime.selectedModelId, runtime.selectedReasoningEffort))
-        runtime.selectedAccessMode?.let { raw ->
-            runCatching { CodexAccessMode.valueOf(raw) }.getOrNull()?.let { _selectedAccessMode.value = it }
-        }
         runtime.selectedServiceTier?.let { raw ->
             runCatching { CodexServiceTier.valueOf(raw) }.getOrNull()?.let { _selectedServiceTier.value = it }
         }

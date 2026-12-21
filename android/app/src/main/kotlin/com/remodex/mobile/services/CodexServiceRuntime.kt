@@ -132,12 +132,6 @@ suspend fun CodexService.setSelectedModelIdForRepository(modelId: String?) =
 suspend fun CodexService.setSelectedReasoningEffortForRepository(reasoningEffort: String?) =
     writeSetting("effort", reasoningEffort)
 
-suspend fun CodexService.setSelectedAccessModeForRepository(accessMode: CodexAccessMode) =
-    withContext(Dispatchers.IO) {
-        _selectedAccessMode.value = accessMode
-        persistRuntimeSelection()
-    }
-
 suspend fun CodexService.setSelectedServiceTierForRepository(serviceTier: CodexServiceTier?) =
     writeSetting("serviceTier", serviceTier?.name)
 
@@ -187,7 +181,6 @@ internal fun CodexService.persistRuntimeSelection() {
         RuntimeSelectionSnapshot(
             selectedModelId = threadRuntimeSelection.defaults.modelId,
             selectedReasoningEffort = threadRuntimeSelection.defaults.reasoningEffort,
-            selectedAccessMode = _selectedAccessMode.value.name,
             selectedServiceTier = _selectedServiceTier.value?.name,
         ),
     )
@@ -225,7 +218,7 @@ internal suspend fun CodexService.writeExecutionAccess(threadId: String, mode: C
         if (!sessionReady || generation != connectionGeneration) throw CodexServiceError.Disconnected
         val before = executionStates.value[threadId]
         val policy = mapOf(
-            "approvalPolicy" to JSONValue.Str(mode.approvalPolicyCandidates.first()),
+            "approvalPolicy" to JSONValue.Str(mode.approvalPolicy),
             "sandboxPolicy" to runtimeSandboxPolicyObject(mode),
         )
         val response = sendRequestImpl("thread/settings/update", JSONValue.Obj(policy + ("threadId" to JSONValue.Str(threadId))))
