@@ -1631,7 +1631,12 @@ function startBridge({
       }).catch(error => {
         if (parsedMessage.id != null) sendApplicationResponse(JSON.stringify({id: parsedMessage.id, error: {
           code: Number.isInteger(error.code) ? error.code : -32000, message: error.message,
-          data: {stage: parsedMessage.method, diagnostic: antigravityDiagnostic(error)},
+          data: {
+            ...(error?.data && typeof error.data === "object" && !Array.isArray(error.data) ? error.data : {}),
+            ...(typeof error?.code === "string" && !error?.data?.errorCode ? {errorCode: error.code} : {}),
+            stage: parsedMessage.method,
+            diagnostic: antigravityDiagnostic(error),
+          },
         }}));
       });
       return;
@@ -6083,11 +6088,16 @@ function mergeOpenCodeThreadsIntoListResponse(rawMessage, openCodeThreads, optio
   const rows = codexRows.slice();
   let offset = Math.min(Math.max(0, options.openCodeOffset || 0), openCodeRows.length);
   const codexCursor = result.nextCursor ?? result.next_cursor ?? null;
+  const originalReadStates = result.readStates;
   const setPage = () => {
     const merged = options.sectionId != null ? rows.slice() : rows.slice().sort((a, b) =>
       threadListTimestamp(b.updatedAt ?? b.createdAt) - threadListTimestamp(a.updatedAt ?? a.createdAt)
     );
     result[key] = merged;
+    const agyReceipts = merged.filter(row => row?.id?.startsWith("antigravity:") && row.readState);
+    if (agyReceipts.length) result.readStates = {...originalReadStates, ...Object.fromEntries(agyReceipts.map(row => [row.id, row.readState]))};
+    else if (originalReadStates === undefined) delete result.readStates;
+    else result.readStates = originalReadStates;
     if (result.payload && Array.isArray(result.payload[key])) result.payload[key] = merged;
     result.nextCursor = offset < openCodeRows.length
       ? encodeOpenCodeThreadListCursor({ codexCursor, openCodeOffset: offset, archived: options.archived === true, sectionId: options.sectionId })

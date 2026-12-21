@@ -40,7 +40,55 @@ internal object HistoryMessageMerge {
                 out.add(insertion, row)
             }
         }
-        return normalize(applyIncomingTurnOrder(out, incoming))
+        val rows = normalize(applyIncomingTurnOrder(out, incoming))
+        return if (older) rows else repairRecentTurnOrder(rows, incoming)
+    }
+
+    // A previous edit may have left the new turn above the page it followed.
+    // Move premature rows down past their predecessors. Swapping slots would
+    // pull a page fragment above even older cached rows outside the page.
+    private fun repairRecentTurnOrder(rows: List<CodexMessage>, page: List<CodexMessage>): List<CodexMessage> {
+        val rank = linkedMapOf<String, Int>()
+        var previous: String? = null
+        for (row in page) {
+            val turn = row.turnId ?: continue
+            if (turn == previous) continue
+            if (turn in rank) return rows // The server itself interleaved these turns.
+            rank[turn] = rank.size
+            previous = turn
+        }
+        if (rank.size < 2) return rows
+        val lastIndex = IntArray(rank.size) { -1 }
+        var highest = -1
+        var inverted = false
+        rows.forEachIndexed { index, row ->
+            val position = rank[row.turnId] ?: return@forEachIndexed
+            if (position < highest) inverted = true
+            highest = maxOf(highest, position)
+            lastIndex[position] = index
+        }
+        if (!inverted) return rows
+        val after = IntArray(rank.size) { -1 }
+        for (i in 1 until rank.size) after[i] = maxOf(after[i - 1], lastIndex[i - 1])
+        return rows.indices.sortedWith(compareBy<Int> { index ->
+            val position = rank[rows[index].turnId]
+            if (position == null) index else maxOf(index, after[position])
+        }.thenBy { rank[rows[it].turnId] }).map(rows::get)
+    }
+
+    /** Only events received after thread/reverted survive the baseline removal.
+     * An earlier snapshot may not include the replacement turn yet. */
+    fun mergeRevertedPage(live: List<CodexMessage>, incoming: List<CodexMessage>): List<CodexMessage> {
+        val merged = mergeRecentPage(live, incoming)
+        if (live.isEmpty() || incoming.isEmpty()) return merged
+        val liveById = live.associateBy { it.id }
+        val pageTurns = incoming.mapNotNullTo(hashSetOf()) { it.turnId }
+        val (history, tail) = merged.partition { it.id !in liveById || it.turnId in pageTurns }
+        return history.map { row ->
+            if (row.role == CodexMessageRole.assistant && !row.isAssistantMessageComplete &&
+                !row.isStreaming && liveById[row.id]?.isStreaming == true
+            ) row.copy(isStreaming = true) else row
+        } + tail
     }
 
     /** Insert newly recovered turns relative to the overlapping server history window. */
@@ -77,7 +125,10 @@ internal object HistoryMessageMerge {
 
     fun normalize(messages: List<CodexMessage>): List<CodexMessage> =
         ConversationQuestionCodec.reconcile(
-            messages.dedupeAssistantItemSnapshots().dedupeCompatibleUserChats(),
+            messages
+                .map(::sanitizeAntigravityMessageIfNeeded)
+                .dedupeAssistantItemSnapshots()
+                .dedupeCompatibleUserChats(),
         ).let(::enforceAntigravityStepOrder)
 
     /** Repair cached duplicate rows created by a delta arriving after an item stopped streaming. */
@@ -110,16 +161,18 @@ internal object HistoryMessageMerge {
         existing: List<CodexMessage>,
         incoming: List<CodexMessage>,
     ): List<CodexMessage> {
-        if (incoming.isEmpty()) return existing
-        if (existing.isEmpty()) {
-            return incoming
+        val cleanExisting = existing.map(::sanitizeAntigravityMessageIfNeeded)
+        val cleanIncoming = incoming.map(::sanitizeAntigravityMessageIfNeeded)
+        if (cleanIncoming.isEmpty()) return cleanExisting
+        if (cleanExisting.isEmpty()) {
+            return cleanIncoming
                 .dedupeAssistantItemSnapshots()
                 .dedupeCompatibleUserChats()
         }
-        val merged = existing.toMutableList()
+        val merged = cleanExisting.toMutableList()
         val keys = merged.map { historyKey(it) }.toMutableSet()
         val additions = ArrayList<CodexMessage>()
-        for (m in incoming) {
+        for (m in cleanIncoming) {
             if (m.role == CodexMessageRole.system &&
                 m.kind == CodexMessageKind.thinking &&
                 !m.turnId.isNullOrBlank()
@@ -253,7 +306,7 @@ internal object HistoryMessageMerge {
         val mergedTimeline =
             applyIncomingTurnOrder(
                 messages = mergeLateAdditionsIntoTurnPositions(merged, additions),
-                incoming = incoming,
+                incoming = cleanIncoming,
             ).dedupeAssistantItemSnapshots().dedupeCompatibleUserChats()
         if (additions.isEmpty() && mergedTimeline == existing) return existing
         return mergedTimeline
@@ -399,9 +452,31 @@ internal object HistoryMessageMerge {
         val incomingItem = incoming.itemId?.trim()?.takeIf { it.isNotEmpty() }
         val existingTurn = existing.turnId?.trim()?.takeIf { it.isNotEmpty() }
         val incomingTurn = incoming.turnId?.trim()?.takeIf { it.isNotEmpty() }
-        if (!compatibleTurnIds(existingTurn, incomingTurn)) return false
         if (existing.userMirrorId != null && incoming.userMirrorId != null &&
             existing.userMirrorId != incoming.userMirrorId) return false
+        if (existing.deliveryState == CodexMessageDeliveryState.failed ||
+            incoming.deliveryState == CodexMessageDeliveryState.failed) {
+            // Never promote two local attempts just because their text is the same.
+            val confirmed = if (existing.deliveryState == CodexMessageDeliveryState.confirmed) existing else incoming
+            val failed = if (existing.deliveryState == CodexMessageDeliveryState.failed) existing else incoming
+            if (confirmed.deliveryState != CodexMessageDeliveryState.confirmed || failed.threadId != confirmed.threadId) return false
+            return failed.id == confirmed.id || failed.id == confirmed.itemId || failed.id == confirmed.userMirrorId ||
+                (existingTurn != null && existingTurn == incomingTurn && existingItem != null && existingItem == incomingItem)
+        }
+        // A server row already bound to a local request must not confirm another
+        // pending message with identical text during the same normalization pass.
+        if (existing.deliveryState == CodexMessageDeliveryState.pending &&
+            incoming.deliveryState == CodexMessageDeliveryState.confirmed &&
+            (incoming.id == incoming.itemId || incoming.id == incoming.userMirrorId) &&
+            incoming.id != existing.id) return false
+        if (incoming.deliveryState == CodexMessageDeliveryState.pending &&
+            existing.deliveryState == CodexMessageDeliveryState.confirmed &&
+            (existing.id == existing.itemId || existing.id == existing.userMirrorId) &&
+            existing.id != incoming.id) return false
+        if (isAntigravityPendingSteerUpgrade(existingTurn, existingItem, incomingTurn, incomingItem)) {
+            return true
+        }
+        if (!compatibleTurnIds(existingTurn, incomingTurn)) return false
         if (existingItem != null && incomingItem != null) {
             if (existingItem == incomingItem) return true
             // Desktop IPC may synthesize the opening item before the canonical snapshot arrives.
@@ -428,12 +503,28 @@ internal object HistoryMessageMerge {
                 isDesktopAttachmentEnvelope(existing.text) && !isDesktopAttachmentEnvelope(incoming.text) -> existing.text
                 else -> incoming.text.ifBlank { existing.text }
             }
+        val pendingUpgrade = isAntigravityPendingSteerUpgrade(
+            existingTurnId = existing.turnId,
+            existingItemId = existing.itemId,
+            incomingTurnId = incoming.turnId,
+            incomingItemId = incoming.itemId,
+        )
+        val (authoritativeTurnId, authoritativeItemId) = when {
+            pendingUpgrade && isPendingAntigravitySteerItemId(existing.itemId) ->
+                incoming.turnId to incoming.itemId
+            pendingUpgrade && isPendingAntigravitySteerItemId(incoming.itemId) ->
+                existing.turnId to existing.itemId
+            else -> (incoming.turnId ?: existing.turnId) to (
+                if (incoming.itemId == "${incoming.turnId}:input") existing.itemId ?: incoming.itemId
+                else incoming.itemId ?: existing.itemId
+            )
+        }
         return existing.copy(
             text = mergedText,
-            turnId = incoming.turnId ?: existing.turnId,
-            itemId = if (incoming.itemId == "${incoming.turnId}:input") existing.itemId ?: incoming.itemId
-                else incoming.itemId ?: existing.itemId,
+            turnId = authoritativeTurnId,
+            itemId = authoritativeItemId,
             userMirrorId = incoming.userMirrorId ?: existing.userMirrorId,
+            retryContext = null,
             isStreaming = false,
             deliveryState = CodexMessageDeliveryState.confirmed,
             attachments = mergedAttachments,
@@ -464,23 +555,26 @@ internal object HistoryMessageMerge {
     private fun mergeAssistantChatDuplicate(
         existing: CodexMessage,
         incoming: CodexMessage,
-    ): CodexMessage =
-        existing.copy(
-            text = mergeSnapshot(existing.text, incoming.text),
-            assistantPhase = incoming.assistantPhase ?: existing.assistantPhase,
-            structuredUserInputRequest = incoming.structuredUserInputRequest?.let { ConversationQuestionCodec.mergeRequest(existing.structuredUserInputRequest, it) } ?: existing.structuredUserInputRequest,
-            turnId = incoming.turnId ?: existing.turnId,
-            itemId = incoming.itemId ?: existing.itemId,
-            isStreaming = incoming.isStreaming && !existing.isAssistantMessageComplete && !incoming.isAssistantMessageComplete,
-            isAssistantMessageComplete = existing.isAssistantMessageComplete || incoming.isAssistantMessageComplete,
+    ): CodexMessage {
+        val cleanExisting = sanitizeAntigravityMessageIfNeeded(existing)
+        val cleanIncoming = sanitizeAntigravityMessageIfNeeded(incoming)
+        return cleanExisting.copy(
+            text = mergeSnapshot(cleanExisting.text, cleanIncoming.text),
+            assistantPhase = cleanIncoming.assistantPhase ?: cleanExisting.assistantPhase,
+            structuredUserInputRequest = cleanIncoming.structuredUserInputRequest?.let { ConversationQuestionCodec.mergeRequest(cleanExisting.structuredUserInputRequest, it) } ?: cleanExisting.structuredUserInputRequest,
+            turnId = cleanIncoming.turnId ?: cleanExisting.turnId,
+            itemId = cleanIncoming.itemId ?: cleanExisting.itemId,
+            isStreaming = cleanIncoming.isStreaming && !cleanExisting.isAssistantMessageComplete && !cleanIncoming.isAssistantMessageComplete,
+            isAssistantMessageComplete = cleanExisting.isAssistantMessageComplete || cleanIncoming.isAssistantMessageComplete,
             deliveryState = CodexMessageDeliveryState.confirmed,
             attachments =
-                if (incoming.attachments.isNotEmpty()) {
-                    incoming.attachments
+                if (cleanIncoming.attachments.isNotEmpty()) {
+                    cleanIncoming.attachments
                 } else {
-                    existing.attachments
+                    cleanExisting.attachments
                 },
         )
+    }
 
     private fun mergeSystemItemDuplicate(
         existing: CodexMessage,
@@ -678,6 +772,118 @@ internal object HistoryMessageMerge {
         if (existing.length > incoming.length && existing.startsWith(incoming)) return existing
         return incoming
     }
+
+    private val AGY_SYSTEM_MESSAGE_HEADER =
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to."
+    private val AGY_SYSTEM_MESSAGE_STREAM_PREFIX = "The following is a <SYSTEM_MESSAGE>"
+    private val AGY_ROLE_LINE_REGEX = Regex("""^(?:用户|User|USER)$""")
+
+    private fun sanitizeAntigravityMessageIfNeeded(message: CodexMessage): CodexMessage {
+        if (!message.threadId.startsWith("antigravity:") ||
+            message.role != CodexMessageRole.assistant ||
+            message.kind != CodexMessageKind.chat ||
+            !message.text.contains("<SYSTEM_MESSAGE")
+        ) {
+            return message
+        }
+        val cleaned = stripHallucinatedAntigravitySystemTail(message.text)
+        return if (cleaned != message.text) message.copy(text = cleaned) else message
+    }
+
+    /** Strips hallucinated user/system injection envelopes spilled into Antigravity planner responses. */
+    internal fun stripHallucinatedAntigravitySystemTail(text: String): String {
+        if (text.isEmpty() || !text.contains("<SYSTEM_MESSAGE")) return text
+        var inFence = false
+        var fenceMarker: Char? = null
+        var fenceLength = 0
+        var prevLineOffset = 0
+        var prevLineTrimmedRight = ""
+        var prevLineInFence = true
+
+        var offset = 0
+        while (offset <= text.length) {
+            val nl = text.indexOf('\n', offset)
+            val lineEnd = if (nl == -1) text.length else nl
+            val rawLine = text.substring(offset, lineEnd)
+            val lineTrimmedRight = rawLine.removeSuffix("\r")
+            val lineStartInFence = inFence
+
+            val trimmedStart = lineTrimmedRight.trimStart()
+            val markerChar = when {
+                trimmedStart.startsWith("```") -> '`'
+                trimmedStart.startsWith("~~~") -> '~'
+                else -> null
+            }
+            if (markerChar != null) {
+                var runLen = 0
+                while (runLen < trimmedStart.length && trimmedStart[runLen] == markerChar) runLen++
+                if (!inFence && runLen >= 3) {
+                    inFence = true
+                    fenceMarker = markerChar
+                    fenceLength = runLen
+                } else if (inFence && markerChar == fenceMarker && runLen >= fenceLength) {
+                    inFence = false
+                    fenceMarker = null
+                    fenceLength = 0
+                }
+            }
+
+            if (!lineStartInFence) {
+                val isExactHeader =
+                    lineTrimmedRight == AGY_SYSTEM_MESSAGE_HEADER ||
+                        lineTrimmedRight.startsWith(AGY_SYSTEM_MESSAGE_HEADER)
+                val isLastLine = nl == -1
+                val isStreamPrefix =
+                    isLastLine &&
+                        lineTrimmedRight.length >= AGY_SYSTEM_MESSAGE_STREAM_PREFIX.length - 1 &&
+                        AGY_SYSTEM_MESSAGE_HEADER.startsWith(lineTrimmedRight)
+                if (isExactHeader || isStreamPrefix) {
+                    val cutOffset = if (!prevLineInFence && AGY_ROLE_LINE_REGEX.matches(prevLineTrimmedRight)) {
+                        prevLineOffset
+                    } else {
+                        offset
+                    }
+                    return text.substring(0, cutOffset).trimEnd()
+                }
+            }
+
+            prevLineOffset = offset
+            prevLineTrimmedRight = lineTrimmedRight
+            prevLineInFence = lineStartInFence
+            if (nl == -1) break
+            offset = nl + 1
+        }
+        return text
+    }
+
+    private val AGY_PENDING_STEER_REGEX = Regex(""":agy-steer-pending:[^:]+:user$""")
+    private val AGY_AUTHORITATIVE_USER_STEP_REGEX = Regex(""":step:(\d+):user$""")
+
+    /** Identifies an optimistic Antigravity steer bubble waiting for Next Invocation materialization. */
+    internal fun isPendingAntigravitySteerItemId(itemId: String?): Boolean {
+        val trimmed = itemId?.trim() ?: return false
+        return AGY_PENDING_STEER_REGEX.containsMatchIn(trimmed)
+    }
+
+    /** Matches an optimistic Antigravity steer bubble with its later authoritative `:step:<N>:user` turn item. */
+    internal fun isAntigravityPendingSteerUpgrade(
+        existingTurnId: String?,
+        existingItemId: String?,
+        incomingTurnId: String?,
+        incomingItemId: String?,
+    ): Boolean {
+        val existingPending = isPendingAntigravitySteerItemId(existingItemId)
+        val incomingPending = isPendingAntigravitySteerItemId(incomingItemId)
+        if (existingPending == incomingPending) return false
+        val pendingTurnId = if (existingPending) existingTurnId else incomingTurnId
+        val authoritativeItemId = if (existingPending) incomingItemId else existingItemId
+        val pendingStep = pendingTurnId?.let { AGY_TURN_STEP_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            ?: return false
+        val authoritativeStep = authoritativeItemId?.trim()?.let {
+            AGY_AUTHORITATIVE_USER_STEP_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        } ?: return false
+        return authoritativeStep > pendingStep
+    }
 }
 
 private val AGY_TURN_STEP_REGEX = Regex(""":step:(\d+)$""")
@@ -750,6 +956,33 @@ private fun enforceAntigravityStepOrder(messages: List<CodexMessage>): List<Code
         out[slot] = reordered[pos].third
     }
     return out
+}
+
+/**
+ * Rebuilding the server window used to append every protected local row after the latest reply.
+ * Only move failed sends. Timestamps give them a place, never proof of delivery.
+ */
+internal fun positionFailedSends(rows: List<CodexMessage>): List<CodexMessage> {
+    fun failed(row: CodexMessage) = row.role == CodexMessageRole.user &&
+        row.kind == CodexMessageKind.chat && row.deliveryState == CodexMessageDeliveryState.failed
+    if (rows.none(::failed)) return rows
+    // Equal timestamps (including legacy rows with no clock) keep their original slots.
+    val ordered = rows.withIndex().filter { failed(it.value) }.sortedBy { it.value.createdAt }
+    val result = ArrayList<CodexMessage>(rows.size)
+    var index = 0
+    for ((slot, row) in rows.withIndex()) {
+        if (failed(row)) continue
+        while (index < ordered.size) {
+            val next = ordered[index]
+            if (next.value.createdAt > row.createdAt ||
+                (next.value.createdAt == row.createdAt && next.index > slot)) break
+            result.add(next.value)
+            index++
+        }
+        result.add(row)
+    }
+    while (index < ordered.size) result.add(ordered[index++].value)
+    return result
 }
 
 /** Rebind a synthetic turn only when stable item identities agree one-to-one on its canonical turn. */

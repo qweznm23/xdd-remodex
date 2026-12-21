@@ -1,0 +1,7 @@
+<resources>
+    <string name="plugin_card_official">Antigravity 插件 · 官方目录</string>
+    <string name="plugin_card_partners">Antigravity 插件 · 合作伙伴目录</string>
+    <string name="plugin_card_generic">Antigravity 插件</string>
+    <string name="plugin_card_instructions">在电脑端 Antigravity 插件市场搜索「%1$s」，核对发布者和所需权限后再添加。</string>
+    <string name="plugin_card_copy">复制名称</string>
+</resources>

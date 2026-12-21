@@ -35,7 +35,53 @@ test("contextUsageFromTokenCountPayload prefers last_token_usage totals", () => 
   assert.deepEqual(usage, {
     tokensUsed: 200_930,
     tokenLimit: 258_400,
+    sessionTokens: 123_884_753,
   });
+});
+
+test("session totals are independent of context availability and reasoning is part of output", () => {
+  assert.deepEqual(contextUsageFromTokenCountPayload({
+    info: { totalTokenUsage: { totalTokens: 3_000_000_000 }, modelContextWindow: 500 },
+  }), { sessionTokens: 3_000_000_000 });
+  assert.deepEqual(contextUsageFromTokenCountPayload({
+    info: { total_token_usage: { total_tokens: 0 } },
+  }), { sessionTokens: 0 });
+  assert.deepEqual(contextUsageFromTokenCountPayload({
+    info: {
+      last_token_usage: { input_tokens: 100, output_tokens: 22, reasoning_output_tokens: 12 },
+      total_token_usage: { total_tokens: -1 },
+      model_context_window: 500,
+    },
+  }), { tokensUsed: 122, tokenLimit: 500 });
+});
+
+test("watcher and history read preserve changes to just the cumulative counter", async (t) => {
+  const { homeDir, threadDir } = makeTemporarySessionsHome();
+  const previousCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = homeDir;
+  const file = path.join(threadDir, "rollout-2026-03-05T13-23-27-thread-a.jsonl");
+  const append = (total_tokens) => fs.appendFileSync(file, JSON.stringify({
+    type: "event_msg",
+    payload: { type: "token_count", info: {
+      model_context_window: 500, last_token_usage: { total_tokens: 80 },
+      total_token_usage: { total_tokens },
+    } },
+  }) + "\n");
+  append(3_000_000_000);
+  const totals = [];
+  const watcher = createThreadRolloutActivityWatcher({
+    threadId: "thread-a", intervalMs: 5, onUsage: ({ usage }) => totals.push(usage.sessionTokens),
+  });
+  t.after(() => {
+    watcher.stop();
+    restoreCodexHome(previousCodexHome);
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  append(3_000_000_080);
+  await wait(30);
+  assert.deepEqual(totals, [3_000_000_000, 3_000_000_080]);
+  assert.deepEqual(readLatestContextWindowUsage({ threadId: "thread-a" }).usage,
+    { tokensUsed: 80, tokenLimit: 500, sessionTokens: 3_000_000_080 });
 });
 
 test("watcher falls back to the thread-scoped rollout when turn id is unavailable", async (t) => {
@@ -395,3 +441,55 @@ function restoreCodexHome(previousCodexHome) {
   }
   process.env.CODEX_HOME = previousCodexHome;
 }
+
+test("turn usage follows rollout boundaries, deduplicates repeated totals and finalizes without another count", async (t) => {
+  const { homeDir, threadDir } = makeTemporarySessionsHome();
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = homeDir;
+  const file = path.join(threadDir, "rollout-2026-03-05T13-23-27-thread-a.jsonl");
+  const event = (type, turn_id) => fs.appendFileSync(file,
+    JSON.stringify({ type: "event_msg", payload: { type, turn_id } }) + "\n");
+  const count = (total, last) => fs.appendFileSync(file, JSON.stringify({
+    type: "event_msg", payload: { type: "token_count", info: {
+      total_token_usage: { total_tokens: total }, last_token_usage: { total_tokens: last },
+      model_context_window: 1000,
+    } },
+  }) + "\n");
+  event("task_started", "a");
+  count(40, 40);
+  count(40, 40);
+  count(100, 60);
+  event("task_complete", "a");
+  event("task_started", "b");
+  count(100, 60);
+  count(180, 80);
+  const updates = [];
+  const watcher = createThreadRolloutActivityWatcher({
+    threadId: "thread-a", intervalMs: 5, onUsage: ({ usage }) => updates.push(usage.turnUsage),
+  });
+  t.after(() => {
+    watcher.stop();
+    restoreCodexHome(previousHome);
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  assert.deepEqual(updates[0], { a: { tokens: 100, completed: true }, b: { tokens: 80, completed: false } });
+  event("task_complete", "b");
+  await wait(30);
+  assert.deepEqual(updates[1].b, { tokens: 80, completed: true });
+  assert.deepEqual(readLatestContextWindowUsage({ threadId: "thread-a" }).usage.turnUsage, updates[1]);
+  event("task_started", "parallel");
+  count(210, 30);
+  event("task_started", "sibling");
+  count(250, 40);
+  event("task_complete", "parallel");
+  event("task_complete", "sibling");
+  event("task_started", "reset");
+  count(120, 70);
+  event("task_complete", "reset");
+  assert.deepEqual(readLatestContextWindowUsage({ threadId: "thread-a" }).usage.turnUsage, updates[1]);
+  fs.truncateSync(file);
+  event("task_started", "inherited");
+  count(333, 100);
+  event("task_complete", "inherited");
+  assert.equal(readLatestContextWindowUsage({ threadId: "thread-a" }).usage.turnUsage, undefined);
+});

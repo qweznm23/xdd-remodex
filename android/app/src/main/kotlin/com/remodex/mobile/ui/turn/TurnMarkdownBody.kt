@@ -87,11 +87,16 @@ fun TurnMarkdownBody(
     var interactivePreview by remember(keyPrefix, threadProjectRoot) { mutableStateOf<InteractivePageReference?>(null) }
     interactivePreview?.let { InteractivePageDialog(it, threadProjectRoot) { interactivePreview = null } }
     val defaultUriHandler = LocalUriHandler.current
+    val openConversation = LocalOpenConversationLink.current
     val repoFileMarkdownUriHandler =
-        remember(dispatchRepoDiff, defaultUriHandler, threadProjectRoot, keyPrefix) {
+        remember(dispatchRepoDiff, defaultUriHandler, openConversation, threadProjectRoot, keyPrefix) {
             object : UriHandler {
                 override fun openUri(uri: String) {
                     val trimmed = uri.trim()
+                    if (trimmed.startsWith("conversation://", true) || trimmed.startsWith("codex://threads/", true)) {
+                        openConversation(trimmed)
+                        return
+                    }
                     if (com.remodex.mobile.core.model.ConversationMediaType.isVideo(trimmed)) {
                         videoPreview = trimmed
                     } else if (RepoMarkdownFileLink.previewPath(trimmed) != null) {
@@ -195,6 +200,11 @@ fun TurnMarkdownBody(
                 is MarkdownFenceSegment.Interactive -> {
                     InteractivePageCard(segment.reference) { interactivePreview = segment.reference }
                 }
+                is MarkdownFenceSegment.Plugin -> {
+                    PluginCard(segment.reference) { name ->
+                        scope.launch { clipboard.setClipEntry(ClipData.newPlainText("plugin", name).toClipEntry()) }
+                    }
+                }
                 is MarkdownFenceSegment.Code -> {
                     CodeBlockCard(
                         raw = segment.code,
@@ -225,6 +235,8 @@ internal object MarkdownUrlPolicy {
 
 internal sealed interface MarkdownFenceSegment {
     data class Text(val markdown: String) : MarkdownFenceSegment
+
+    data class Plugin(val reference: PluginReference) : MarkdownFenceSegment
 
     data class Interactive(val reference: InteractivePageReference) : MarkdownFenceSegment
 
@@ -266,10 +278,15 @@ internal object MarkdownFenceSegmentParser {
             if (fence == null) {
                 val opening = parseOpeningFence(trimmed)
                 if (opening == null) {
-                    val page = InteractivePageReference.parse(line)
-                    if (page != null) {
+                    val block = if (trimmed.startsWith("<plugin-card", ignoreCase = true)) {
+                        if (line.startsWith("    ") || line.startsWith('\t')) null
+                        else PluginReference.parse(trimmed)?.let { MarkdownFenceSegment.Plugin(it) }
+                    } else {
+                        InteractivePageReference.parse(line)?.let { MarkdownFenceSegment.Interactive(it) }
+                    }
+                    if (block != null) {
                         flushText()
-                        segments += MarkdownFenceSegment.Interactive(page)
+                        segments += block
                     } else textBuffer += line
                 } else {
                     flushText()

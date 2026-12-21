@@ -1,0 +1,9 @@
+<resources>
+    <string name="failed_send_retry">重试</string>
+    <string name="failed_send_edit">编辑失败消息</string>
+    <string name="failed_send_delete">删除失败消息</string>
+    <string name="failed_send_delete_title">删除这条发送失败的消息？</string>
+    <string name="failed_send_delete_detail">仅移除手机上的失败记录，输入框草稿和电脑上的消息都会保留。</string>
+    <string name="failed_send_confirm">删除</string>
+    <string name="failed_send_draft">输入框里已有其他内容，请先处理当前草稿。</string>
+</resources>

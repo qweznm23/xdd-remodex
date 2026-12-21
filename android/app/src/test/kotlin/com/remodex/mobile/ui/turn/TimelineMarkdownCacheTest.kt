@@ -61,12 +61,23 @@ class TimelineMarkdownCacheTest {
         assertNull(settledTimelineMarkdown(message.copy(kind=CodexMessageKind.commandExecution)))
     }
 
-    @Test fun settledTimelineMarkdownDoesNotAppendTrailingEllipsisLineWhenTruncated() {
-        val longReply = (1..24).joinToString("\n") { "line $it" }
-        val rendered = settledTimelineMarkdown(message("long", longReply))
-        assertNotNull(rendered)
-        assertEquals((1..18).joinToString("\n") { "line $it" }, rendered)
-        assertFalse(rendered.endsWith("..."))
+    @Test fun normalAssistantReplyIsNotTruncatedAt18LinesAndOnlyOversizedRepliesCollapseWithoutEllipsis() {
+        val normalReply = (1..24).joinToString("\n") { "line $it" }
+        assertEquals(normalReply, settledTimelineMarkdown(message("normal", normalReply)))
+
+        val chunkedReply = (1..40).joinToString("\n") { "chunk line $it" }
+        assertEquals(chunkedReply, settledTimelineMarkdown(message("msg-chunk-0", chunkedReply)))
+
+        val hugeReply = (1..200).joinToString("\n") { "line $it" }
+        val collapsed = settledTimelineMarkdown(message("huge", hugeReply))
+        assertNotNull(collapsed)
+        assertEquals((1..36).joinToString("\n") { "line $it" }, collapsed)
+        assertFalse(collapsed.endsWith("..."))
+
+        val longUserMessage = message("user-long", (1..20).joinToString("\n") { "u$it" })
+            .copy(role = CodexMessageRole.user)
+        val userCollapsed = settledTimelineMarkdown(longUserMessage)
+        assertEquals((1..12).joinToString("\n") { "u$it" }, userCollapsed)
     }
 
     private fun message(id:String,text:String)=CodexMessage(id=id,threadId="thread",turnId=id,

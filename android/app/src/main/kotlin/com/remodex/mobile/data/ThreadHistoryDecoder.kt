@@ -57,7 +57,8 @@ internal object ThreadHistoryDecoder {
                 val norm = normalizedItemType(itemType)
                 when (norm) {
                     "usermessage", "steeringusermessage" ->
-                        append(out, threadId, CodexMessageRole.user, CodexMessageKind.chat, text, turnId, itemId, ts, attachments)
+                        append(out, threadId, CodexMessageRole.user, CodexMessageKind.chat, text, turnId, itemId, ts, attachments,
+                            clientUserMessageId = itemObject["clientUserMessageId"]?.stringValue)
                     "agentmessage", "assistantmessage" ->
                         append(
                             out,
@@ -341,6 +342,7 @@ internal object ThreadHistoryDecoder {
         assistantPhase: String? = null,
         structuredUserInputRequest: com.remodex.mobile.core.model.CodexStructuredUserInputRequest? = null,
         reasoningSummary: Map<Int, String> = emptyMap(),
+        clientUserMessageId: String? = null,
     ) {
         val t = sanitizeTextForKind(kind, text)
         if (t.isEmpty() && attachments.isEmpty() && kind != CodexMessageKind.plan && subagentAction == null && structuredUserInputRequest == null) return
@@ -352,6 +354,7 @@ internal object ThreadHistoryDecoder {
                 assistantPhase = if (role == CodexMessageRole.assistant) assistantPhase else null,
                 text = t,
                 reasoningSummary = reasoningSummary,
+                userMirrorId = clientUserMessageId,
                 createdAt = createdAt,
                 turnId = turnId,
                 itemId = itemId,

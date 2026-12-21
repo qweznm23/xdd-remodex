@@ -357,9 +357,15 @@ fun TurnMessageRow(
 
 private const val USER_MESSAGE_INLINE_MAX_CHARS = 1_200
 private const val USER_MESSAGE_INLINE_MAX_LINES = 12
-private const val ASSISTANT_MESSAGE_INLINE_MAX_LINES = 18
+private const val ASSISTANT_MESSAGE_INLINE_PREVIEW_LINES = 36
+private const val ASSISTANT_MESSAGE_INLINE_PREVIEW_MAX_CHARS = 3_200
+private const val ASSISTANT_MESSAGE_INLINE_COLLAPSE_LINES = 160
 private const val PLAN_MESSAGE_INLINE_MAX_CHARS = 720
 private const val PLAN_MESSAGE_INLINE_MAX_LINES = 5
+private val ASSISTANT_CHUNK_ID_REGEX = Regex("""-chunk-\d+$""")
+
+internal fun isAssistantTimelineChunkId(messageId: String): Boolean =
+    ASSISTANT_CHUNK_ID_REGEX.containsMatchIn(messageId)
 
 private data class CappedTimelineBody(
     val text: String,
@@ -388,22 +394,38 @@ private fun capTimelineBody(
     message: CodexMessage,
     text: String,
 ): CappedTimelineBody {
+    if (message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat) {
+        // Chunked replies are already bounded and lazy-rendered chunk by chunk; never re-truncate each chunk.
+        if (isAssistantTimelineChunkId(message.id)) {
+            return CappedTimelineBody(text = text, truncated = false)
+        }
+        val lineCount = text.count { it == '\n' } + 1
+        val shouldCollapse =
+            text.length > com.remodex.mobile.ui.agent.TIMELINE_ASSISTANT_INLINE_COLLAPSE_CHARS ||
+                lineCount > ASSISTANT_MESSAGE_INLINE_COLLAPSE_LINES
+        if (!shouldCollapse) {
+            return CappedTimelineBody(text = text, truncated = false)
+        }
+        if (text.contains("```") || text.contains("~~~")) {
+            val end = MarkdownFenceSegmentParser.closingFenceAtLimit(text, ASSISTANT_MESSAGE_INLINE_PREVIEW_LINES)
+            if (end != null && end <= ASSISTANT_MESSAGE_INLINE_PREVIEW_MAX_CHARS) {
+                return CappedTimelineBody(text.take(end), truncated = end < text.trimEnd().length)
+            }
+        }
+        return capTextForTimeline(
+            text,
+            maxChars = ASSISTANT_MESSAGE_INLINE_PREVIEW_MAX_CHARS,
+            maxLines = ASSISTANT_MESSAGE_INLINE_PREVIEW_LINES,
+        )
+    }
     val (maxChars, maxLines) =
         when {
             message.role == CodexMessageRole.user && message.kind == CodexMessageKind.chat ->
                 USER_MESSAGE_INLINE_MAX_CHARS to USER_MESSAGE_INLINE_MAX_LINES
-            message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat ->
-                Int.MAX_VALUE to ASSISTANT_MESSAGE_INLINE_MAX_LINES
             message.kind == CodexMessageKind.plan ->
                 PLAN_MESSAGE_INLINE_MAX_CHARS to PLAN_MESSAGE_INLINE_MAX_LINES
             else -> return CappedTimelineBody(text = text, truncated = false)
         }
-    if (message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat &&
-        (text.contains("```") || text.contains("~~~"))
-    ) {
-        val end = MarkdownFenceSegmentParser.closingFenceAtLimit(text, maxLines)
-        if (end != null) return CappedTimelineBody(text.take(end), truncated = end < text.trimEnd().length)
-    }
     return capTextForTimeline(text, maxChars = maxChars, maxLines = maxLines)
 }
 

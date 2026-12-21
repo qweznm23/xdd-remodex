@@ -34,7 +34,8 @@ internal class ShareInbox {
         for (index in 0 until (clip?.itemCount ?: 0)) clip?.getItemAt(index)?.uri?.let(streams::add)
         for (uri in streams) {
             val authority = uri.authority?.substringAfterLast('@').orEmpty()
-            require(uri.scheme == "content" && authority.isNotBlank() && authority != "${context.packageName}.updates") {
+            require(uri.scheme == "content" && authority.isNotBlank() &&
+                authority != "${context.packageName}.updates" && authority != "${context.packageName}.auth-share") {
                 context.getString(R.string.share_invalid)
             }
             if (context.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) {

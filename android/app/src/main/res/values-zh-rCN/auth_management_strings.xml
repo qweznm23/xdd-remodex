@@ -5,6 +5,9 @@
     <string name="auth_manage_file">管理授权文件</string>
     <string name="auth_manage_check">检查文件与有效期</string>
     <string name="auth_manage_export">导出到指定位置</string>
+    <string name="auth_manage_share">分享授权文件</string>
+    <string name="auth_share_warning">%1$s\n\nauth.json 包含登录凭据，接收方可能直接使用此账号。请只分享给你信任的应用或设备。\n\n临时文件可读取 5 分钟，接收方保存的副本不会自动失效。</string>
+    <string name="auth_share_choose">选择接收方</string>
     <string name="auth_manage_schedule">北京时间每天 04:00 · 闲置账号每天最多自动尝试一次</string>
     <string name="auth_manage_last_check">服务端最近检查：%1$s</string>
     <string name="auth_manage_last_run">最近每日维护：%1$s</string>

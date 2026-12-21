@@ -13,6 +13,13 @@ import kotlinx.coroutines.test.runTest
 
 class CodexThreadTitleManagementTest {
     @Test
+    fun agyUsesNativeNamingEvenForGenericTitles() {
+        for (title in listOf("New chat", "New Thread", "Conversation")) {
+            assertNull(automaticThreadTitleSeedCandidate("中文任务", false, CodexThread(id = "antigravity:desktop:a", title = title), false))
+        }
+    }
+
+    @Test
     fun fallbackThreadTitle_usesFirstFourCleanWordsAndCapitalizes() {
         assertEquals("Fix broken login flow", fallbackThreadTitle(" fix broken login flow today "))
         assertEquals("Image request", fallbackThreadTitle("Image request"))

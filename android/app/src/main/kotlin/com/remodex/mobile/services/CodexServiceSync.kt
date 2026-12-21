@@ -150,7 +150,10 @@ internal fun mergeFetchedThreadsPreservingLocalRows(
     val merged = fetched.map { incoming ->
         val current = previousById[incoming.id] ?: return@map incoming
         val initial = initialById[incoming.id]
-        val row = incoming.withMissingDisplayFieldsFrom(current)
+        val display = incoming.withMissingDisplayFieldsFrom(current)
+        val row = if (initial?.waitingOnUserInput != current.waitingOnUserInput || initial.runtimeStatus != current.runtimeStatus) {
+            display.copy(runtimeStatus = current.runtimeStatus, waitingOnUserInput = current.waitingOnUserInput)
+        } else display
         // A rename or detail refresh can arrive while the paged list is in flight.
         // Protect only that change, never pin a title across later refreshes.
         if (initial?.name != current.name || initial?.title != current.title) {

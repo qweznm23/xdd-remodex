@@ -304,7 +304,7 @@ private fun ThreadUsageStatusSheetContent(
                 RateLimitsStatusBlock(displayRows, hasResolved, now)
             }
             UsageSection(stringResource(R.string.usage_context_window_title)) {
-                ContextWindowStatusBlock(usage)
+                ContextWindowStatusBlock(usage?.takeIf { it.tokenLimit > 0 })
             }
             UsageSection(stringResource(R.string.turn_usage_runtime_title)) {
                 ThreadRuntimeStatusBlock(connected, ready, isThreadRunning, queuedDraftCount, queuedPreviews) { draftId ->

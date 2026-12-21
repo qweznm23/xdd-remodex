@@ -1,10 +1,8 @@
 package com.remodex.mobile.ui.settings
 
-import com.remodex.mobile.ui.theme.RemodexDropdownMenu
-import com.remodex.mobile.ui.theme.RemodexAlertDialog
-import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -12,7 +10,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -22,12 +19,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.services.FileTransferFailure
 import com.remodex.mobile.services.saveWorkspaceFile
+import com.remodex.mobile.ui.shared.DialogConfirmButton
+import com.remodex.mobile.ui.theme.RemodexAlertDialog
+import com.remodex.mobile.ui.theme.RemodexDropdownMenu
 import com.remodex.mobile.ui.turn.formatUsageCalendarTime
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -95,46 +97,153 @@ private suspend fun removeEmptyAuthExport(context: android.content.Context, uri:
     }
 }
 
+internal enum class AuthFileRole { Current, Linked, Saved }
+
+internal fun AuthFileRole.canRefresh(state: AuthProfilesState) = state.supportsTokenRefresh && when (this) {
+    AuthFileRole.Current -> state.currentProfile != null && !state.verifyingIdentity
+    AuthFileRole.Linked -> false
+    AuthFileRole.Saved -> true
+}
+
 @Composable
-internal fun AuthProfileFileMenu(profile: AuthProfile, state: AuthProfilesState, files: AuthFileActions, enabled: Boolean, scope: kotlinx.coroutines.CoroutineScope, active: Boolean = false) {
-    var open by remember { mutableStateOf(false) }
-    var edit by remember { mutableStateOf<AuthProfile?>(null) }
-    var removing by remember { mutableStateOf<AuthProfile?>(null) }
+internal fun AuthFileDetails(profile: AuthProfile, role: AuthFileRole, state: AuthProfilesState,
+    files: AuthFileActions, connected: Boolean, scope: kotlinx.coroutines.CoroutineScope, now: Instant) {
+    val locale = LocalConfiguration.current.locales[0]
+    fun date(value: Instant?) = value?.let { formatUsageCalendarTime(it, now, locale = locale) } ?: "—"
+    val linked = role == AuthFileRole.Linked
+    val heading = when (role) {
+        AuthFileRole.Current -> stringResource(R.string.auth_manage_current_file)
+        AuthFileRole.Linked -> stringResource(R.string.auth_linked_copy, profileTitle(profile))
+        AuthFileRole.Saved -> stringResource(R.string.auth_saved_file)
+    }
+    val expiry = profile.expires?.let {
+        if (it.isAfter(now)) {
+            val zone = java.time.ZoneId.systemDefault()
+            val skeleton = if (it.atZone(zone).year == now.atZone(zone).year) "MMMd" else "yMMMd"
+            val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton)
+            val day = java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(it.atZone(zone))
+            stringResource(R.string.account_expiry_short, day)
+        } else stringResource(R.string.account_access_expired)
+    }
+    var expanded by rememberSaveable(profile.id) { mutableStateOf(false) }
+    AccountDetailSection(heading, expanded, { expanded = !expanded },
+        icon = if (linked) LucideR.drawable.lucide_ic_copy else LucideR.drawable.lucide_ic_file_text,
+        value = expiry) {
+        if (linked && state.supportsManagement) {
+            val enabled = connected && state.busy == null && !state.switching
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AuthShareButton(profile, role, state, enabled)
+                AuthProfileFileMenu(profile, role, state, files, enabled, scope,
+                    alias = profile.takeIf { state.currentLibraryProfiles.size > 1 })
+            }
+        }
+        Text(stringResource(R.string.auth_profiles_expiry, date(profile.expires)), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.auth_profiles_refreshed, date(profile.refreshed)), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.auth_profiles_issued, date(profile.issued)), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.auth_profiles_modified, date(profile.modified)), style = MaterialTheme.typography.bodySmall)
+        SelectionContainer { Text(profile.path, style = MaterialTheme.typography.bodySmall) }
+        Text(stringResource(R.string.auth_profiles_refresh_token_note), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    // Keep failures and their recovery actions visible even with the file collapsed.
+    if (role != AuthFileRole.Current) AuthMaintenanceFailure(state.management?.entries?.firstOrNull { it.profile.id == profile.id })
+    AuthActionFeedback(state, "refreshToken:${profile.id}", connected, scope)
+    AuthActionFeedback(state, "file:${profile.id}", connected, scope)
+}
+
+@Composable
+internal fun AuthShareButton(profile: AuthProfile, role: AuthFileRole, state: AuthProfilesState, enabled: Boolean,
+    modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val shareScope = rememberCoroutineScope()
+    var share by remember(profile.id, profile.revision, state.authEditorHost) { mutableStateOf(false) }
+    FilledTonalButton(enabled = enabled, onClick = { share = true }, modifier = modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+        Icon(painterResource(LucideR.drawable.lucide_ic_share_2), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(stringResource(R.string.account_share))
+    }
+    if (share) {
+        val host = remember { state.authEditorHost }
+        val file = when (role) {
+            AuthFileRole.Current -> stringResource(R.string.auth_manage_current_file)
+            AuthFileRole.Linked -> stringResource(R.string.auth_linked_copy, profileTitle(profile))
+            AuthFileRole.Saved -> profileTitle(profile)
+        }
+        val account = profile.email?.takeIf { it.isNotBlank() } ?: profile.accountName
+        val label = listOfNotNull(file, account?.takeIf { it.isNotBlank() }).distinct().joinToString(" · ")
+        RemodexAlertDialog(
+            onDismissRequest = { share = false },
+            title = { Text(stringResource(R.string.auth_manage_share)) },
+            text = { Text(stringResource(R.string.auth_share_warning, label)) },
+            confirmButton = {
+                DialogConfirmButton(enabled = enabled, onClick = {
+                    share = false
+                    shareScope.launch {
+                        state.shareFile(profile, host) { bytes -> AuthShareProvider.openChooser(context, bytes) }
+                    }
+                }) { Text(stringResource(R.string.auth_share_choose)) }
+            },
+            dismissButton = { TextButton(onClick = { share = false }) { Text(stringResource(R.string.auth_profiles_cancel)) } },
+        )
+    }
+}
+
+@Composable
+internal fun AuthProfileFileMenu(profile: AuthProfile, role: AuthFileRole, state: AuthProfilesState,
+    files: AuthFileActions, enabled: Boolean, scope: kotlinx.coroutines.CoroutineScope,
+    alias: AuthProfile?, allowRefresh: Boolean = true, onRefreshed: suspend () -> Unit = {}) {
+    val renameTarget = alias?.takeIf { state.management?.nextProfileId != null }
+    val refreshable = allowRefresh && role.canRefresh(state)
+    if (!state.supportsManagement && !refreshable && renameTarget == null) return
+    var open by remember(profile.id, profile.revision) { mutableStateOf(false) }
+    var removing by remember(profile.id, profile.revision) { mutableStateOf(false) }
+    var renaming by remember(renameTarget?.id, renameTarget?.revision) { mutableStateOf(false) }
+    var refreshing by remember(profile.id, profile.revision) { mutableStateOf(false) }
+    val aliasTitle = if (renameTarget?.displayName.isNullOrBlank()) R.string.account_set_alias else R.string.account_edit_alias
     Box {
         IconButton(onClick = { open = true }, enabled = enabled) {
-            Icon(Icons.Default.MoreVert, stringResource(R.string.auth_manage_file))
+            Icon(painterResource(LucideR.drawable.lucide_ic_ellipsis), stringResource(R.string.auth_manage_file))
         }
         RemodexDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (profile.id != "current" && state.management?.nextProfileId != null) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.auth_library_rename)) }, onClick = { open = false; edit = profile })
-                if (!active) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.auth_editor_title)) }, onClick = {
-                        open = false; files.edit(profile)
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.auth_library_remove)) }, onClick = { open = false; removing = profile })
+            if (renameTarget != null) DropdownMenuItem(text = { Text(stringResource(aliasTitle)) },
+                enabled = enabled, onClick = { open = false; renaming = true })
+            if (refreshable) DropdownMenuItem(text = { Text(stringResource(R.string.auth_token_refresh)) },
+                enabled = enabled, onClick = { open = false; refreshing = true })
+            if (state.supportsManagement) {
+                if (role == AuthFileRole.Saved && state.supportsValidatedImport && state.management?.nextProfileId != null) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.auth_editor_title)) },
+                        enabled = enabled, onClick = { open = false; files.edit(profile) })
+                }
+                DropdownMenuItem(text = { Text(stringResource(R.string.auth_manage_check)) }, enabled = enabled, onClick = {
+                    open = false; scope.launch { state.checkFile(profile) }
+                })
+                DropdownMenuItem(text = { Text(stringResource(R.string.auth_manage_export)) }, enabled = enabled, onClick = {
+                    open = false; files.chooseExport(profile)
+                })
+                if (role == AuthFileRole.Saved && state.management?.nextProfileId != null) {
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text(stringResource(R.string.auth_library_remove), color = MaterialTheme.colorScheme.error) },
+                        enabled = enabled, onClick = { open = false; removing = true })
                 }
             }
-            DropdownMenuItem(text = { Text(stringResource(R.string.auth_manage_check)) }, onClick = {
-                open = false; scope.launch { state.checkFile(profile) }
-            })
-            DropdownMenuItem(text = { Text(stringResource(R.string.auth_manage_export)) }, onClick = {
-                open = false; files.chooseExport(profile)
-            })
         }
     }
-    edit?.let { original ->
-        ProfileNameDialog(R.string.auth_library_rename, original.displayName.orEmpty(), R.string.auth_library_save,
-            { edit = null }) { name ->
-                edit = null
-                scope.launch { state.rename(original, name) }
-            }
+    if (renaming && renameTarget != null) ProfileNameDialog(aliasTitle, renameTarget.displayName.orEmpty(),
+        R.string.auth_library_save, { renaming = false }) {
+        renaming = false
+        scope.launch { state.rename(renameTarget, it) }
     }
-    removing?.let { original ->
-        RemodexAlertDialog(onDismissRequest = { removing = null }, title = { Text(stringResource(R.string.auth_library_remove)) },
-            text = { Text(stringResource(R.string.auth_library_remove_confirm, profileTitle(original))) },
-            confirmButton = { TextButton(onClick = { removing = null; scope.launch { state.remove(original) } }) {
-                Text(stringResource(R.string.auth_library_remove))
-            } }, dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
+    if (refreshing && refreshable) RefreshTokenConfirmation(profile, state, enabled, scope, onRefreshed) { refreshing = false }
+    if (removing) {
+        RemodexAlertDialog(onDismissRequest = { removing = false }, title = { Text(stringResource(R.string.auth_library_remove)) },
+            text = { Text(stringResource(R.string.auth_library_remove_confirm, profileTitle(profile))) },
+            confirmButton = { DialogConfirmButton(enabled = enabled, destructive = true, onClick = {
+                removing = false; scope.launch { state.remove(profile) }
+            }) { Text(stringResource(R.string.auth_library_remove)) } },
+            dismissButton = { TextButton(onClick = { removing = false }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
     }
 }
 
@@ -255,14 +364,4 @@ internal fun AuthMaintenanceFailure(entry: AuthManagedEntry?) {
     if (expanded) AuthDiagnosticSheet(stringResource(R.string.questions_error_details), entry.diagnostic ?: entry.result) {
         expanded = false
     }
-}
-
-
-@Composable
-internal fun SettingsFileRow(label: String, profile: AuthProfile, state: AuthProfilesState, files: AuthFileActions, enabled: Boolean, scope: kotlinx.coroutines.CoroutineScope) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
-        AuthProfileFileMenu(profile, state, files, enabled, scope, active = true)
-    }
-    AuthActionFeedback(state, "file:${profile.id}", enabled, scope)
 }

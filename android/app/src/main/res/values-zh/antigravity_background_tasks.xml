@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agy_bg_tasks_foreground_single">%1$d 个当前执行任务正在运行</string>
+    <string name="agy_bg_tasks_foreground_with_title">%1$d 个当前执行任务 · %2$s</string>
+    <string name="agy_bg_tasks_background_single">%1$d 个后台任务正在运行</string>
+    <string name="agy_bg_tasks_background_with_title">%1$d 个后台任务正在运行 · %2$s</string>
+    <string name="agy_bg_tasks_mixed_summary">%1$d 个任务正在运行（%2$d 个当前执行 · %3$d 个挂在后台）</string>
+    <string name="agy_bg_tasks_sheet_title">运行中的任务（%1$d）</string>
+    <string name="agy_bg_tasks_mode_foreground">当前执行</string>
+    <string name="agy_bg_tasks_mode_daemon">后台常驻</string>
+    <string name="agy_bg_tasks_mode_background">挂在后台</string>
+    <string name="agy_bg_tasks_view_output">查看输出</string>
+    <string name="agy_bg_tasks_refresh_output">刷新输出</string>
+    <string name="agy_bg_tasks_hide_output">收起输出</string>
+    <string name="agy_bg_tasks_output_empty">暂无日志输出</string>
+    <string name="agy_bg_tasks_stop">停止任务</string>
+    <string name="agy_bg_tasks_stopping">正在停止…</string>
+    <string name="agy_bg_tasks_stop_confirm_title">确认停止该任务？</string>
+    <string name="agy_bg_tasks_stop_confirm_body">将终止正在运行的任务「%1$s」。</string>
+    <string name="agy_bg_tasks_stop_confirm_action">停止任务</string>
+</resources>

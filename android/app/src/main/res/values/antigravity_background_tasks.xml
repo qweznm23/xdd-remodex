@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agy_bg_tasks_foreground_single">%1$d active task running</string>
+    <string name="agy_bg_tasks_foreground_with_title">%1$d active task · %2$s</string>
+    <string name="agy_bg_tasks_background_single">%1$d background task running</string>
+    <string name="agy_bg_tasks_background_with_title">%1$d background task · %2$s</string>
+    <string name="agy_bg_tasks_mixed_summary">%1$d tasks running (%2$d active · %3$d in background)</string>
+    <string name="agy_bg_tasks_sheet_title">Running tasks (%1$d)</string>
+    <string name="agy_bg_tasks_mode_foreground">Active now</string>
+    <string name="agy_bg_tasks_mode_daemon">Background service</string>
+    <string name="agy_bg_tasks_mode_background">In background</string>
+    <string name="agy_bg_tasks_view_output">View output</string>
+    <string name="agy_bg_tasks_refresh_output">Refresh output</string>
+    <string name="agy_bg_tasks_hide_output">Hide output</string>
+    <string name="agy_bg_tasks_output_empty">No log output yet</string>
+    <string name="agy_bg_tasks_stop">Stop task</string>
+    <string name="agy_bg_tasks_stopping">Stopping…</string>
+    <string name="agy_bg_tasks_stop_confirm_title">Stop running task?</string>
+    <string name="agy_bg_tasks_stop_confirm_body">This will terminate "%1$s".</string>
+    <string name="agy_bg_tasks_stop_confirm_action">Stop</string>
+</resources>

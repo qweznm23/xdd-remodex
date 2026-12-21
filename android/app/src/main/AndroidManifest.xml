@@ -48,6 +48,12 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/attachment_camera_paths" />
         </provider>
 
+        <provider
+            android:name=".ui.settings.AuthShareProvider"
+            android:authorities="${applicationId}.auth-share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

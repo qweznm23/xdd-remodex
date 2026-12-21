@@ -27,5 +27,8 @@ class TurnActivityTimingTest {
         assertEquals(mapOf(chunks.last().stableKey to "turn"), completedTimingFooters(chunks))
         val group = TimelineListItem.AssistantWorkGroup("work", listOf(TimelineListItem.Single(reply.copy(id = "detail"))))
         assertEquals(emptyMap(), completedTimingFooters(listOf(group) + chunks))
+        val presentation = TimelinePresentation(items = listOf(group) + chunks)
+        assertEquals(mapOf(chunks.last().stableKey to "turn"), presentation.tokenFooterKeys)
+        assertEquals(emptyMap(), presentation.elapsedFooterKeys)
     }
 }

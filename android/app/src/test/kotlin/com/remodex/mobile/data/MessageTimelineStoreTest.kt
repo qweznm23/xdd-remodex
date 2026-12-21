@@ -1009,6 +1009,192 @@ class MessageTimelineStoreTest {
         )
     }
 
+    @Test
+    fun antigravityPendingSteerBubbleUpgradesInPlaceAfterOldTurnToolsWithoutDuplication() = runTest {
+        val store = MessageTimelineStore()
+        val threadId = "antigravity:desktop:steer-upgrade"
+        val turn100 = "$threadId:step:100"
+        val turn105 = "$threadId:step:105"
+
+        store.appendMirroredUser(
+            threadId = threadId,
+            turnId = turn100,
+            text = "跑完测试并汇报",
+            itemId = "$turn100:step:100:user",
+        )
+        store.completeSystemItem(
+            threadId = threadId,
+            turnId = turn100,
+            itemId = "$turn100:step:101:reasoning",
+            kind = CodexMessageKind.thinking,
+            text = "正在分析测试用例",
+        )
+        store.completeSystemItem(
+            threadId = threadId,
+            turnId = turn100,
+            itemId = "$turn100:step:102:cmd",
+            kind = CodexMessageKind.commandExecution,
+            text = "./gradlew test",
+        )
+        // Steer happens while step 102 is still busy: optimistic pending bubble is shown immediately.
+        store.appendMirroredUser(
+            threadId = threadId,
+            turnId = turn100,
+            text = "从原生协议修复立即插话",
+            itemId = "$turn100:agy-steer-pending:cid-1:user",
+        )
+        // Old turn appends one more file edit and focus before dequeuing Next Invocation at step 105.
+        store.completeSystemItem(
+            threadId = threadId,
+            turnId = turn100,
+            itemId = "$turn100:step:103:edit",
+            kind = CodexMessageKind.fileChange,
+            text = "Path: phodex-bridge/src/antigravity-runtime.js\nTotals: +10 -2",
+        )
+        store.completeSystemItem(
+            threadId = threadId,
+            turnId = turn100,
+            itemId = "$turn100:focus",
+            kind = CodexMessageKind.thinking,
+            text = "",
+            reasoningSummary = mapOf(0 to "收尾旧轮工具调用"),
+        )
+        // Authoritative turn 105 dequeues the steered prompt and replies.
+        store.appendMirroredUser(
+            threadId = threadId,
+            turnId = turn105,
+            text = "从原生协议修复立即插话",
+            itemId = "$turn105:step:105:user",
+        )
+        store.completeAssistantMessage(
+            threadId = threadId,
+            turnId = turn105,
+            itemId = "$turn105:step:106:message",
+            text = "已接入原生 Next Invocation 插话。",
+        )
+
+        val liveMessages = store.messagesByThread.value.getValue(threadId)
+        assertEquals(1, liveMessages.count { it.role == CodexMessageRole.user && it.text == "从原生协议修复立即插话" })
+        val upgradedUser = liveMessages.single { it.role == CodexMessageRole.user && it.text == "从原生协议修复立即插话" }
+        assertEquals(turn105, upgradedUser.turnId)
+        assertEquals("$turn105:step:105:user", upgradedUser.itemId)
+        assertEquals(
+            listOf(
+                "$turn100:step:100:user",
+                "$turn100:step:101:reasoning",
+                "$turn100:step:102:cmd",
+                "$turn100:step:103:edit",
+                "$turn100:focus",
+                "$turn105:step:105:user",
+                "$turn105:step:106:message",
+            ),
+            liveMessages.map { it.itemId },
+        )
+
+        // Late out-of-order pending item and full history reconciliation both preserve the single authoritative bubble & order.
+        store.appendMirroredUser(
+            threadId = threadId,
+            turnId = turn100,
+            text = "从原生协议修复立即插话",
+            itemId = "$turn100:agy-steer-pending:cid-1:user",
+        )
+        store.mergeThreadHistory(
+            threadId = threadId,
+            incoming = listOf(
+                CodexMessage(
+                    id = "hist-105",
+                    threadId = threadId,
+                    role = CodexMessageRole.user,
+                    kind = CodexMessageKind.chat,
+                    text = "从原生协议修复立即插话",
+                    createdAt = Instant.parse("2026-12-11T15:50:00Z"),
+                    turnId = turn105,
+                    itemId = "$turn105:step:105:user",
+                    deliveryState = CodexMessageDeliveryState.confirmed,
+                ),
+            ),
+            isItemPage = true,
+        )
+        val reconciled = store.messagesByThread.value.getValue(threadId)
+        assertEquals(1, reconciled.count { it.role == CodexMessageRole.user && it.text == "从原生协议修复立即插话" })
+        assertEquals("$turn105:step:105:user", reconciled.single { it.text == "从原生协议修复立即插话" }.itemId)
+        assertEquals(liveMessages.map { it.itemId }, reconciled.map { it.itemId })
+    }
+
+    @Test
+    fun antigravityPollutedCachedSystemMessageTail_isSanitizedOnInitAndHistoryMergeWhilePreservingCodeFence() =
+        runTest {
+            val threadId = "antigravity:desktop:12345678-abcd-4567-8123-0123456789ab"
+            val turnId = "$threadId:step:9173"
+            val itemId = "$turnId:step:9426:message"
+            val systemHeader =
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to."
+            val cleanPrefix = "`v1.0` 已安装到 `TestDevice`，正在检查 `DisplayAdapter` 的配置。"
+            val dirtyCachedText =
+                "$cleanPrefix\n用户\n$systemHeader\n\n<SYSTEM_MESSAGE>\n" +
+                    "105a670: 599d 1853 |032d: iput v13, v9, Lcom/android/server/display/DisplayDeviceInfo;.flags:I\n".repeat(400)
+            val fencedReply =
+                "说明：\n```text\n$systemHeader\n<SYSTEM_MESSAGE>示例</SYSTEM_MESSAGE>\n```\n保留。"
+
+            val store =
+                MessageTimelineStore(
+                    initialMessages =
+                        mapOf(
+                            threadId to
+                                listOf(
+                                    CodexMessage(
+                                        id = "cached-dirty",
+                                        threadId = threadId,
+                                        role = CodexMessageRole.assistant,
+                                        kind = CodexMessageKind.chat,
+                                        text = dirtyCachedText,
+                                        createdAt = Instant.parse("2026-12-11T16:25:00Z"),
+                                        turnId = turnId,
+                                        itemId = itemId,
+                                        deliveryState = CodexMessageDeliveryState.confirmed,
+                                    ),
+                                    CodexMessage(
+                                        id = "cached-fenced",
+                                        threadId = threadId,
+                                        role = CodexMessageRole.assistant,
+                                        kind = CodexMessageKind.chat,
+                                        text = fencedReply,
+                                        createdAt = Instant.parse("2026-12-11T16:26:00Z"),
+                                        turnId = turnId,
+                                        itemId = "$turnId:step:9427:message",
+                                        deliveryState = CodexMessageDeliveryState.confirmed,
+                                    ),
+                                ),
+                        ),
+                )
+
+            val normalizedOnLoad = store.messagesByThread.value.getValue(threadId)
+            assertEquals(cleanPrefix, normalizedOnLoad[0].text)
+            assertEquals(fencedReply, normalizedOnLoad[1].text)
+
+            // Subsequent history merge receives either the clean prefix or even a polluted snapshot;
+            // neither should resurrect the stripped hallucination tail.
+            store.mergeThreadHistory(
+                threadId = threadId,
+                incoming =
+                    listOf(
+                        CodexMessage(
+                            id = "hist-dirty-9426",
+                            threadId = threadId,
+                            role = CodexMessageRole.assistant,
+                            kind = CodexMessageKind.chat,
+                            text = dirtyCachedText,
+                            createdAt = Instant.parse("2026-12-11T16:25:00Z"),
+                            turnId = turnId,
+                            itemId = itemId,
+                            deliveryState = CodexMessageDeliveryState.confirmed,
+                        ),
+                    ),
+                isItemPage = true,
+            )
+            assertEquals(cleanPrefix, store.messagesByThread.value.getValue(threadId)[0].text)
+        }
+
     private fun userMessage(
         id: String,
         itemId: String,

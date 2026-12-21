@@ -723,5 +723,88 @@ test("phone thread/list discovers existing desktop AGY chats and history routes 
   const history = (await rpc('history','thread/items/list',{threadId:id})).result;
   assert.equal(history.data[0].item.text,'desktop answer');
   assert.equal(history.data[1].item.content[0].text,'desktop question');
+  // Android retains the receipt until a queue change prompts a fresh list over the socket.
+  const queued = await rpc('enqueue', 'remodex/queue/add', {
+    threadId: id, clientUserMessageId: 'mobile-draft', input: [{type: 'text', text: 'follow up'}],
+  });
+  assert.ok(queued.result.queuedSubmissionId);
+  const changes = () => replies.filter(m => m.method === 'thread/queue/changed' && m.params.threadId === id);
+  await waitFor(() => changes().length === 2);
+  assert.deepEqual(changes().map(m => m.params), [{threadId: id}, {threadId: id}]);
+  assert.deepEqual((await rpc('reconcile', 'thread/queue/list', {threadId: id})).result.data, []);
   assert.equal(fake.sent.some(m=>m.params?.threadId===id),false);
+});
+
+test("bridge preserves structured notSubmitted and errorCode metadata on AGY RPC failures", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remodex-agy-error-data-'));
+  const previous = process.env.REMODEX_DEVICE_STATE_DIR;
+  process.env.REMODEX_DEVICE_STATE_DIR = root;
+  const relay = new WebSocket.Server({port: 0});
+  await new Promise(resolve => relay.once('listening', resolve));
+  const replies = [];
+  let socket, bridge, agy;
+  relay.on('connection', value => {socket = value; value.on('message', raw => replies.push(JSON.parse(raw.toString())));});
+  const {acpError} = require('../src/acp-stdio-client');
+  const {createAntigravityRuntime} = require('../src/antigravity-runtime');
+  const {startBridge} = loadBridgeWithTestDoubles({
+    createCodexTransportImpl() {
+      const fake = createFakeCodexTransport();
+      const origSend = fake.send.bind(fake);
+      fake.send = raw => {
+        origSend(raw);
+        const msg = JSON.parse(raw);
+        if (msg.method === 'initialize') fake.emitMessage({id: msg.id, result: {userAgent: 'fixture'}});
+      };
+      return fake;
+    },
+    createAntigravityRuntimeImpl(options) {
+      agy = createAntigravityRuntime({
+        ...options,
+        desktopDataDir: null,
+        enableCliSource: true,
+        readNativeCatalog: async () => null,
+      });
+      const origHandle = agy.handleRequest.bind(agy);
+      agy.handleRequest = async req => {
+        if (req.method === 'turn/steer') {
+          throw acpError('TURN_NOT_ACTIVE', 'The active Antigravity turn has already finished', 'turn/steer', undefined, {notSubmitted: true});
+        }
+        return origHandle(req);
+      };
+      return agy;
+    },
+  });
+  t.after(async () => {
+    bridge?.stop();
+    await agy?.shutdown();
+    socket?.close();
+    relay.close();
+    if (previous === undefined) delete process.env.REMODEX_DEVICE_STATE_DIR;
+    else process.env.REMODEX_DEVICE_STATE_DIR = previous;
+    fs.rmSync(root, {recursive: true, force: true});
+  });
+  bridge = startBridge({
+    printPairingQr: false,
+    config: {
+      relayUrl: `ws://127.0.0.1:${relay.address().port}`,
+      pushServiceUrl: '', refreshEnabled: false, keepMacAwakeEnabled: false,
+      codexEndpoint: 'ws://test', desktopIpcLiveSyncEnabled: false,
+    },
+  });
+  await waitFor(() => socket?.readyState === WebSocket.OPEN);
+  const rpc = async (id, method, params = {}) => {
+    socket.send(JSON.stringify({id, method, params}));
+    return waitForMessage(replies, m => m.id === id);
+  };
+  await rpc('init', 'initialize', {clientInfo: {name: 'codexmobile_android'}});
+  const res = await rpc('steer-fail', 'turn/steer', {
+    threadId: 'antigravity:session-1',
+    expectedTurnId: 'antigravity:session-1:step:0',
+    input: [{type: 'text', text: 'hello'}],
+  });
+  assert.equal(res.error.code, -32000);
+  assert.equal(res.error.data.errorCode, 'TURN_NOT_ACTIVE');
+  assert.equal(res.error.data.notSubmitted, true);
+  assert.equal(res.error.data.stage, 'turn/steer');
+  assert.equal(res.error.data.diagnostic.code, 'TURN_NOT_ACTIVE');
 });

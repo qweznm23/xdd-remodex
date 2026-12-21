@@ -9,4 +9,5 @@
     <string name="activity_changes">正在检查改动…</string>
     <string name="activity_search">正在搜索…</string>
     <string name="activity_reading">正在读取文件…</string>
+    <string name="activity_waiting_answer">等待你的回答</string>
 </resources>

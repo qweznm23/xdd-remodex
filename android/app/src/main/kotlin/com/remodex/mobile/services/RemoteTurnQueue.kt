@@ -50,6 +50,25 @@ internal class QueueOutbox(private val directory: () -> File, private val key: (
     }
 }
 
+internal class SteerWaitingForAnswer : Exception("stage=steer_preflight WAITING_ON_USER_INPUT")
+
+internal fun Throwable.isUnsubmittedQuestionWait(): Boolean {
+    if (this is SteerWaitingForAnswer) return true
+    val data = (this as? CodexServiceError.RpcFailure)?.rpcError?.data?.objectValue ?: return false
+    return data["stage"]?.stringValue == "turn/steer" && data["notSubmitted"]?.boolValue == true &&
+        data["errorCode"]?.stringValue == "WAITING_ON_USER_INPUT"
+}
+
+internal class AgySteerTargetChanged(expected: String, actual: String?, status: String?) :
+    Exception("stage=steer_preflight expectedTurnId=$expected actualTurnId=$actual status=$status")
+
+internal fun Throwable.isUnsubmittedAgySteerChange(): Boolean {
+    if (this is AgySteerTargetChanged) return true
+    val data = (this as? CodexServiceError.RpcFailure)?.rpcError?.data?.objectValue ?: return false
+    return data["stage"]?.stringValue == "turn/steer" && data["notSubmitted"]?.boolValue == true &&
+        data["errorCode"]?.stringValue in setOf("TURN_MISMATCH", "TURN_NOT_ACTIVE")
+}
+
 internal class RemoteTurnQueue(
     private val outbox: QueueOutbox,
     private val device: () -> String?,
@@ -58,6 +77,7 @@ internal class RemoteTurnQueue(
     private val activeThread: () -> String?,
     private val request: suspend (String, JSONValue.Obj, String, Long) -> RPCMessage,
     private val diagnose: (String, Exception) -> Unit,
+    private val waitingForAnswer: (String) -> Boolean = { false },
 ) {
     private val mutex = Mutex()
     val wake = Channel<Unit>(Channel.CONFLATED)
@@ -112,17 +132,20 @@ internal class RemoteTurnQueue(
         wake.trySend(Unit)
         Unit
     }
-    private suspend fun rpc(method: String, fields: Map<String,JSONValue>, epoch: Long): Map<String,JSONValue> {
+    private suspend fun checkedRequest(method: String, fields: JSONValue.Obj, epoch: Long): RPCMessage {
         fun checkConnection() {
             if (host != device() || !connected() || epoch != generation()) throw CodexServiceError.Disconnected
         }
         checkConnection()
-        val reply = withTimeoutOrNull(30_000) { request(method, JSONValue.Obj(fields), requireNotNull(host), epoch) }
+        val reply = withTimeoutOrNull(30_000) { request(method, fields, requireNotNull(host), epoch) }
             ?: throw SocketTimeoutException("Timed out at $method")
         checkConnection()
         reply.error?.let { throw CodexServiceError.RpcFailure(it) }
-        return reply.result?.objectValue ?: throw CodexServiceError.InvalidResponse("$method: missing result")
+        return reply
     }
+    private suspend fun rpc(method: String, fields: Map<String,JSONValue>, epoch: Long): Map<String,JSONValue> =
+        checkedRequest(method, JSONValue.Obj(fields), epoch).result?.objectValue
+            ?: throw CodexServiceError.InvalidResponse("$method: missing result")
     private suspend fun submit(entry: OutgoingQueueEntry, epoch: Long): String {
         val draft = entry.draft
         val fields = mapOf("threadId" to JSONValue.Str(entry.thread), "clientUserMessageId" to JSONValue.Str(draft.id),
@@ -196,14 +219,63 @@ internal class RemoteTurnQueue(
         refresh(thread, epoch)
         val original = editable(thread, id) ?: throw CodexServiceError.InvalidInput("Queue item no longer present")
         require(original.editable) { "This input must be edited or steered on its source client" }
+        if (waitingForAnswer(thread)) throw SteerWaitingForAnswer()
+        // Never withdraw an AGY queue entry on the strength of a cached running indicator.
+        if (thread.startsWith("antigravity:")) {
+            val page = fetchThreadHistoryPage(thread, null, limit = 1, itemsView = "notLoaded") { method, fields ->
+                checkedRequest(method, fields, epoch)
+            }
+            val latest = page.turns.lastOrNull()?.objectValue
+            val actual = latest?.get("id")?.stringValue
+            val status = latest?.get("status")?.stringValue
+            if (latest != null && (actual.isNullOrBlank() || status.isNullOrBlank())) {
+                throw CodexServiceError.InvalidResponse("stage=steer_preflight thread/turns/list missing turn id or status")
+            }
+            if (waitingForAnswer(thread)) throw SteerWaitingForAnswer()
+            if (actual != turn || status != "inProgress") throw AgySteerTargetChanged(turn, actual, status)
+        }
         // Native steer does not consume queued items. Keep a recovery copy before claiming it.
         // After a lost acknowledgement neither operation is safe to repeat automatically.
         val held = OutgoingQueueEntry(thread, original.copy(id = java.util.UUID.randomUUID().toString()), held = true)
         save(local + held)
-        val draft = withdraw(thread, id) ?: throw CodexServiceError.InvalidInput("Queue item no longer present")
-        rpc("turn/steer", mapOf("threadId" to JSONValue.Str(thread), "expectedTurnId" to JSONValue.Str(turn),
-            "input" to JSONValue.Arr(makeTurnInputPayload(draft.text, draft.attachments, "url", draft.skillMentions, draft.fileMentions))), epoch)
-        save(local - held)
+        val draft = try {
+            withdraw(thread, id) ?: throw CodexServiceError.InvalidInput("Queue item no longer present")
+        } catch (failure: Throwable) {
+            save(local - held)
+            throw failure
+        }
+        try {
+            rpc(
+                "turn/steer",
+                mapOf(
+                    "threadId" to JSONValue.Str(thread),
+                    "expectedTurnId" to JSONValue.Str(turn),
+                    "clientUserMessageId" to JSONValue.Str(held.draft.id),
+                    "input" to JSONValue.Arr(
+                        makeTurnInputPayload(draft.text, draft.attachments, "url", draft.skillMentions, draft.fileMentions),
+                    ),
+                ),
+                epoch,
+            )
+            save(local - held)
+        } catch (failure: CodexServiceError.RpcFailure) {
+            val notSubmitted = failure.rpcError.code == -32601 ||
+                failure.rpcError.data?.objectValue?.get("notSubmitted")?.boolValue == true
+            if (notSubmitted) {
+                // Server confirmed the steer never entered the run; return it to the active queue instead of trapping it behind recovery.
+                try {
+                    save(local.map { if (it == held) it.copy(held = false, attempted = false) else it })
+                } catch (cancel: CancellationException) {
+                    cancel.addSuppressed(failure)
+                    throw cancel
+                } catch (storage: Exception) {
+                    failure.addSuppressed(storage)
+                    throw failure
+                }
+                wake.trySend(Unit)
+            }
+            throw failure
+        }
         Unit
     }
 

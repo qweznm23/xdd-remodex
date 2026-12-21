@@ -11,6 +11,42 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 class ThreadTurnSnapshotTest {
+    @Test fun onlyActiveWaitFlagsBlockWorkAndLateCatalogCannotUndoLiveQuestionChanges() {
+        fun thread(status: String, flag: String) = com.remodex.mobile.core.model.CodexThread.fromJsonObject(
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"id":"test","status":{"type":"$status","activeFlags":["$flag"]},"questions":[{"source":"async"}]}"""
+            ) as kotlinx.serialization.json.JsonObject
+        )
+        val running = thread("active", "waitingOnApproval")
+        val blocked = thread("active", "waitingOnUserInput")
+        assertTrue(blocked.waitingOnUserInput)
+        assertFalse(running.waitingOnUserInput)
+        assertFalse(thread("active", "").waitingOnUserInput)
+        assertFalse(thread("idle", "waitingOnUserInput").waitingOnUserInput)
+        fun delayed(before: com.remodex.mobile.core.model.CodexThread, live: com.remodex.mobile.core.model.CodexThread) =
+            com.remodex.mobile.services.mergeFetchedThreadsPreservingLocalRows(
+                listOf(before), listOf(live), emptySet(), listOf(before)
+            ).single().waitingOnUserInput
+        assertTrue(delayed(running, blocked))
+        assertFalse(delayed(blocked, running))
+    }
+
+    @Test fun activeAgyMetadataDoesNotHideTheLatestRunningTurnId() = runTest {
+        val thread = "antigravity:desktop:test"
+        val latest = "$thread:step:3015"
+        suspend fun snapshot(status: String) = fetchLatestTurnSnapshot(thread) { method, _ ->
+            val result = when (method) {
+                "thread/read" -> mapOf("thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str(thread),
+                    "status" to JSONValue.Obj(mapOf("type" to JSONValue.Str("active"))))))
+                "thread/turns/list" -> mapOf("data" to JSONValue.Arr(listOf(turn(latest, status))), "nextCursor" to JSONValue.Null)
+                else -> error(method)
+            }
+            RPCMessage(result = JSONValue.Obj(result))
+        }
+        assertEquals(latest, snapshot("inProgress").interruptibleTurnId)
+        assertNull(snapshot("completed").interruptibleTurnId)
+    }
+
     @Test
     fun fromThreadObject_returnsLatestInterruptibleTurn() {
         val snapshot =

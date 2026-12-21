@@ -654,6 +654,8 @@ internal class IncomingEventRouter(
                     }
                 handleItemCompleted(effectiveParams)
             }
+            rawType == "commandexecution" && item["status"]?.stringValue == "inProgress" &&
+                p["threadId"]?.stringValue?.startsWith("antigravity:") == true -> handleItemCompleted(p)
         }
     }
 
@@ -725,6 +727,7 @@ internal class IncomingEventRouter(
                                 text = text,
                                 attachments = decoded.attachments,
                                 itemId = itemId,
+                                mirrorId = itemObj["clientUserMessageId"]?.stringValue,
                                 createdAt = createdAt,
                             )
                         }
@@ -737,6 +740,11 @@ internal class IncomingEventRouter(
             -> {
                 val text = decoded.text.trim()
                 if (text.isEmpty()) return
+                // The AGY mirror sends command starts and subsequent output snapshots
+                // with an explicit inProgress status, even on item/completed.
+                val runningCommand = decoded.kind == CodexMessageKind.commandExecution &&
+                    threadId.startsWith("antigravity:") && itemObj["status"]?.stringValue == "inProgress"
+                if (runningCommand && (!isTurnStreamingActive(threadId, turnId) || itemId.isNullOrBlank())) return
                 if (decoded.kind == CodexMessageKind.commandExecution) {
                     val state =
                         CommandExecutionEventParser.parse(
@@ -753,6 +761,12 @@ internal class IncomingEventRouter(
                     )
                 }
                 scope.launch {
+                    if (runningCommand) {
+                        if (isTurnStreamingActive(threadId, turnId)) {
+                            messageTimeline.ensureStreamingSystemItem(threadId, turnId, itemId, decoded.kind, text)
+                        }
+                        return@launch
+                    }
                     val finalSummary = decoded.kind == CodexMessageKind.thinking && !summarySnapshot &&
                         p["remodexDesktopIpcMirror"]?.boolValue != true
                     messageTimeline.completeSystemItem(threadId, turnId, itemId, decoded.kind, text,

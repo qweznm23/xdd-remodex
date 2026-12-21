@@ -32,6 +32,28 @@ private fun currentConversationQuestions(threadId: String): List<CodexStructured
     }
 }
 
+/** Keep the running turn and its timeline key while the executor is suspended. */
+@Composable
+internal fun WaitingQuestionAction(threadId: String) {
+    val pending by LocalCodexRepository.current.pendingStructuredInputRequests.collectAsStateWithLifecycle()
+    val request = pending.values.firstOrNull { it.threadId == threadId }
+    var open by rememberSaveable(threadId, request?.id) { mutableStateOf(false) }
+    if (request == null) {
+        // A status can arrive before the form, or outlast the local reply.
+        // Never substitute an unrelated asynchronous or historical question.
+        Text(stringResource(R.string.activity_waiting_answer), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+        return
+    }
+    TextButton(onClick = { open = true }) {
+        Icon(Icons.Outlined.QuestionAnswer, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.activity_waiting_answer))
+        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
+    }
+    if (open) ConversationQuestionDialog(threadId, true, { open = false }, selected = ConversationQuestionCodec.fromPending(request))
+}
+
 /** Shared direct-to-form entry for the conversation, inline row and sidebar. */
 @Composable
 internal fun ConversationQuestionDialog(threadId: String, open: Boolean, onDismiss: () -> Unit,

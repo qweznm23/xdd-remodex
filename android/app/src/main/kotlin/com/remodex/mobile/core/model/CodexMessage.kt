@@ -67,6 +67,17 @@ data class CodexMessage(
     val reasoningSummaryFinal: Boolean = false,
     /** In-process presentation time, never part of history or the wire format. */
     @kotlinx.serialization.Transient val localSendNanos: Long? = null,
+    val retryContext: LocalSendContext? = null,
+)
+
+/** Local composer fields not recoverable from the rendered message. Never part of turn/start. */
+@Serializable
+data class LocalSendContext(
+    val composerText: String? = null,
+    val files: List<CodexFileAttachment> = emptyList(),
+    val skills: List<CodexTurnSkillMention> = emptyList(),
+    val mentions: List<CodexTurnMention> = emptyList(),
+    val mode: CodexCollaborationModeKind? = null,
 )
 
 internal fun CodexMessage.hasConversationContent(): Boolean =

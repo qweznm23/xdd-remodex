@@ -501,3 +501,462 @@ test('ListBackgroundTasks ignores orphaned bypassed or previous-turn tasks while
   assert.equal(trailing.hasBackgroundTask, true);
   assert.deepEqual(trailing.backgroundTaskStepIndices, [2133]);
 });
+
+test('sendOwnerMessage and createNativeMessageSender serialize deliveryStrategy and clientMessageId only when supplied', async t => {
+  const {sendOwnerMessage, createNativeMessageSender} = require('../src/antigravity-native-catalog');
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end('{}');
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const {port} = server.address();
+
+  const owner = {pid: process.pid, httpPort: port, csrfToken: 'tok-steer'};
+  await sendOwnerMessage(owner, 'cascade-steer-1', [{type: 'text', text: '普通发送'}]);
+  assert.equal('deliveryStrategy' in bodies[0], false);
+  assert.equal('clientMessageId' in bodies[0], false);
+
+  await sendOwnerMessage(owner, 'cascade-steer-1', [{type: 'text', text: '立即插话'}], {
+    planModel: 'MODEL_M533',
+    deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
+    clientMessageId: 'cid-steer-direct',
+  });
+  assert.equal(bodies[1].deliveryStrategy, 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION');
+  assert.equal(bodies[1].clientMessageId, 'cid-steer-direct');
+
+  const idleOwner = {pid: process.pid, httpPort: 44111, csrfToken: 'idle'};
+  const activeOwner = {pid: process.pid, httpPort: port, csrfToken: 'tok-active'};
+  const sender = createNativeMessageSender({
+    getOwners: async () => [idleOwner, activeOwner],
+    read: async o => ({
+      trajectorySummaries: {
+        'cascade-steer-1': row(o === activeOwner ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE'),
+      },
+    }),
+    readModels: async () => ({
+      clientModelConfigs: [{label: 'Gemini 4', modelOrAlias: {model: 'MODEL_M533'}, isRecommended: true}],
+    }),
+    send: async (o, cid, blocks, opts) => sendOwnerMessage(o, cid, blocks, opts),
+  });
+
+  await sender('cascade-steer-1', [{type: 'text', text: '通过活跃 owner 插话'}], {
+    deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
+    clientMessageId: 'cid-steer-sender',
+  });
+  assert.equal(bodies[2].deliveryStrategy, 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION');
+  assert.equal(bodies[2].clientMessageId, 'cid-steer-sender');
+});
+
+test('extractAllRunningTasksByConversation and classifyRunningTasksForRow distinguish foreground vs background/daemon tasks and redact logUri', () => {
+  const {
+    extractAllRunningTasksByConversation,
+    classifyRunningTasksForRow,
+  } = require('../src/antigravity-native-catalog');
+
+  const payload = {
+    tasks: [
+      {
+        conversationId: 'conv-mixed',
+        task: {
+          taskId: 'conv-mixed/task-102',
+          toolName: 'run_command',
+          toolSummary: 'Run Gradle release build',
+          description: './gradlew :app:assembleRelease',
+          startTime: '2026-12-14T01:00:00Z',
+          stepIndex: 102,
+          logUri: 'file:///root/.gemini/antigravity/brain/conv-mixed/.system_generated/tasks/task-102.log',
+          isDaemon: false,
+        },
+      },
+      {
+        conversationId: 'conv-mixed',
+        task: {
+          taskId: 'conv-mixed/task-50',
+          toolName: 'run_command',
+          toolSummary: '启动只读APK公网下载服务10021',
+          description: 'python3 -m http.server 10021 --bind 0.0.0.0',
+          startTime: '2026-12-13T06:52:17Z',
+          stepIndex: 50,
+          logUri: 'file:///root/.gemini/antigravity/brain/conv-mixed/.system_generated/tasks/task-50.log',
+          isDaemon: true,
+        },
+      },
+      {
+        conversationId: 'conv-mixed',
+        task: {
+          taskId: 'conv-mixed/task-10',
+          toolName: 'run_command',
+          toolSummary: 'Legacy background probe',
+          description: 'sleep 300',
+          startTime: '2026-12-13T05:00:00Z',
+          stepIndex: 10,
+          isDaemon: false,
+        },
+      },
+      {
+        conversationId: 'conv-finished',
+        status: 'DONE',
+        task: {taskId: 'conv-finished/task-9', stepIndex: 9, isDaemon: false},
+      },
+    ],
+  };
+
+  const map = extractAllRunningTasksByConversation(payload);
+  assert.equal(map.has('conv-finished'), false);
+  const rawList = map.get('conv-mixed');
+  assert.equal(rawList.length, 3);
+
+  const activeRow = row('CASCADE_RUN_STATUS_RUNNING', {lastUserInputStepIndex: 95, stepCount: 105});
+  const classifiedActive = classifyRunningTasksForRow(activeRow, rawList, {sessionActive: true});
+  assert.equal(classifiedActive.length, 3);
+  assert.equal(classifiedActive[0].taskId, 'conv-mixed/task-102');
+  assert.equal(classifiedActive[0].mode, 'foreground');
+  assert.equal(classifiedActive[0].isDaemon, false);
+  assert.equal(classifiedActive[0].hasLog, true);
+  assert.equal('logUri' in classifiedActive[0], false);
+
+  const prevBg = classifiedActive.find(t => t.taskId === 'conv-mixed/task-10');
+  const daemonBg = classifiedActive.find(t => t.taskId === 'conv-mixed/task-50');
+  assert.equal(prevBg.mode, 'background');
+  assert.equal(prevBg.isDaemon, false);
+  assert.equal(prevBg.hasLog, false);
+  assert.equal(daemonBg.mode, 'background');
+  assert.equal(daemonBg.isDaemon, true);
+  assert.equal(daemonBg.toolSummary, '启动只读APK公网下载服务10021');
+  assert.equal('logUri' in daemonBg, false);
+
+  const idleRow = row('CASCADE_RUN_STATUS_IDLE', {lastUserInputStepIndex: 95, stepCount: 105});
+  const classifiedIdle = classifyRunningTasksForRow(idleRow, rawList, {sessionActive: false});
+  assert.ok(classifiedIdle.every(t => t.mode === 'background'));
+});
+
+test('createNativeBackgroundTaskController reads bounded task logs safely and stops individual step via CancelCascadeSteps', async t => {
+  const {createNativeBackgroundTaskController} = require('../src/antigravity-native-catalog');
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bg-ctrl-'));
+  t.after(() => fs.rmSync(tmpHome, {recursive: true, force: true}));
+
+  const safeLogDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', 'c1', '.system_generated', 'tasks');
+  fs.mkdirSync(safeLogDir, {recursive: true});
+  const safeLogPath = path.join(safeLogDir, 'task-9764.log');
+  fs.writeFileSync(safeLogPath, 'line-1\nline-2\nserver listening on 10021\n');
+
+  const outsideSecret = path.join(tmpHome, 'secret.txt');
+  fs.writeFileSync(outsideSecret, 'TOP_SECRET');
+
+  let rpcRequests = [];
+  let tasksActive = true;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      rpcRequests.push({path: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8'))});
+      if (req.url === '/exa.language_server_pb.LanguageServerService/CancelCascadeSteps') {
+        tasksActive = false;
+      }
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end('{}');
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const {port} = server.address();
+
+  const owner = {pid: process.pid, httpPort: port, csrfToken: 'tok-bg-ctrl'};
+  const ctrl = createNativeBackgroundTaskController({
+    home: tmpHome,
+    maxLogBytes: 24,
+    getOwners: async () => [owner],
+    read: async () => ({
+      trajectorySummaries: {
+        c1: row('CASCADE_RUN_STATUS_IDLE', {lastUserInputStepIndex: 9700, stepCount: 9770}),
+      },
+    }),
+    readBackgroundTasks: async () => ({
+      tasks: tasksActive ? [
+        {
+          conversationId: 'c1',
+          task: {
+            taskId: 'c1/task-9764',
+            stepIndex: 9764,
+            toolName: 'run_command',
+            toolSummary: '启动下载服务10021',
+            isDaemon: true,
+            logUri: `file://${safeLogPath}`,
+          },
+        },
+        {
+          conversationId: 'c1',
+          task: {
+            taskId: 'c1/task-bad-log',
+            stepIndex: 9765,
+            isDaemon: true,
+            logUri: `file://${outsideSecret}`,
+          },
+        },
+      ] : [],
+    }),
+  });
+
+  const readRes = await ctrl.readTasks('c1', {logTaskId: 'c1/task-9764'});
+  assert.equal(readRes.tasks.length, 2);
+  assert.equal(readRes.tasks[0].mode, 'background');
+  assert.equal(readRes.taskLog.taskId, 'c1/task-9764');
+  assert.equal(readRes.taskLog.truncated, true);
+  assert.ok(readRes.taskLog.content.includes('10021'));
+
+  await assert.rejects(
+    ctrl.readTasks('c1', {logTaskId: 'c1/task-bad-log'}),
+    e => e.code === 'INVALID_INPUT',
+  );
+
+  const stopRes = await ctrl.stopTask('c1', {taskId: 'c1/task-9764', stepIndex: 9764});
+  assert.equal(stopRes.stopped, true);
+  assert.equal(stopRes.stepIndex, 9764);
+  assert.deepEqual(stopRes.tasks, []);
+  assert.equal(rpcRequests[0].path, '/exa.language_server_pb.LanguageServerService/CancelCascadeSteps');
+  assert.deepEqual(rpcRequests[0].body, {cascadeId: 'c1', stepIndices: [9764]});
+});
+
+test('isStandingDaemonCommand and normalizeNativeCatalog identify explicit and implicit daemon servers without matching finite commands', () => {
+  const {
+    isStandingDaemonCommand,
+    extractActiveBackgroundTasksByConversation,
+    extractAllRunningTasksByConversation,
+    normalizeNativeCatalog,
+  } = require('../src/antigravity-native-catalog');
+
+  // Standing daemons (even when IsDaemon was omitted)
+  assert.equal(isStandingDaemonCommand('socat TCP-LISTEN:15555,bind=127.0.0.1,reuseaddr,fork "EXEC:ssh -p 18022 127.0.0.1 nc"', 'run_command'), true);
+  assert.equal(isStandingDaemonCommand('nohup python3 -m http.server 10021 --bind 0.0.0.0', 'run_command'), true);
+  assert.equal(isStandingDaemonCommand('ssh -N -L 8080:127.0.0.1:8080 user@host', 'run_command'), true);
+  assert.equal(isStandingDaemonCommand('tail -f /var/log/syslog', 'run_command'), true);
+  assert.equal(isStandingDaemonCommand('npm run dev', 'run_command'), true);
+  assert.equal(isStandingDaemonCommand('/opt/android-sdk/platform-tools/adb logcat', 'run_command'), true);
+
+  // Finite build/test/inspection commands must NEVER be treated as standing daemons
+  assert.equal(isStandingDaemonCommand('make android-release', 'run_command'), false);
+  assert.equal(isStandingDaemonCommand('./gradlew testReleaseUnitTest', 'run_command'), false);
+  assert.equal(isStandingDaemonCommand('timeout 10 tail -f /var/log/syslog', 'run_command'), false);
+  assert.equal(isStandingDaemonCommand('ps aux | grep socat', 'run_command'), false);
+  assert.equal(isStandingDaemonCommand('adb logcat -d -t 50', 'run_command'), false);
+  assert.equal(isStandingDaemonCommand('socat TCP-LISTEN:15555', 'schedule'), false);
+
+  const payload = {
+    tasks: [
+      {
+        conversationId: 'c-daemon',
+        task: {
+          taskId: 'c-daemon/task-49',
+          stepIndex: 49,
+          toolName: 'run_command',
+          toolSummary: '启动15555到坚果投影仪5555的socat+SSH中继',
+          description: 'socat TCP-LISTEN:15555,bind=127.0.0.1,reuseaddr,fork "EXEC:ssh -p 18022 127.0.0.1"',
+          // Deliberately omit isDaemon to verify command-level fallback
+        },
+      },
+      {
+        conversationId: 'c-daemon',
+        task: {
+          taskId: 'c-daemon/task-50',
+          stepIndex: 50,
+          toolName: 'run_command',
+          toolSummary: '字符串形式 isDaemon',
+          description: './custom-proxy',
+          isDaemon: 'true',
+        },
+      },
+    ],
+  };
+  const activeBg = extractActiveBackgroundTasksByConversation(payload);
+  const allBg = extractAllRunningTasksByConversation(payload);
+  assert.equal(activeBg.has('c-daemon'), false);
+
+  const {sessions} = normalizeNativeCatalog({
+    trajectorySummaries: {
+      'c-daemon': row('CASCADE_RUN_STATUS_IDLE', {lastUserInputStepIndex: 45, stepCount: 53}),
+    },
+  }, {activeBackgroundTasks: activeBg, allRunningTasks: allBg});
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].status, 'idle');
+  assert.equal(sessions[0].hasBackgroundTask, false);
+  assert.deepEqual(sessions[0].daemonTaskStepIndices, [49, 50]);
+  assert.deepEqual(
+    sessions[0].runningTasks.map(t => ({stepIndex: t.stepIndex, isDaemon: t.isDaemon, mode: t.mode})),
+    [
+      {stepIndex: 49, isDaemon: true, mode: 'background'},
+      {stepIndex: 50, isDaemon: true, mode: 'background'},
+    ],
+  );
+});
+
+test('background task lookup observes native timeout before a slow task query settles', async t => {
+  const {createNativeBackgroundTaskController} = require('../src/antigravity-native-catalog');
+  const server = http.createServer((req, res) => {
+    req.resume();
+    if (req.url.endsWith('/GetAllCascadeTrajectories')) return; // Real request timer fires.
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const owner = {httpPort: server.address().port, csrfToken: 'test-only'};
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const fallback = setTimeout(() => release({}), 500);
+  t.after(() => { clearTimeout(fallback); release({}); });
+  let pending = true;
+  const ctrl = createNativeBackgroundTaskController({
+    getOwners: async () => [owner], timeoutMs: 35,
+    readBackgroundTasks: async () => { await slow; pending = false; return {}; },
+  });
+  await assert.rejects(ctrl.readTasks('demo'), e => {
+    assert.equal(pending, true);
+    assert.equal(e.code, 'RPC_TIMEOUT');
+    assert.equal(e.stage, 'antigravity/native-catalog');
+    assert.equal(e.cause.code, 'RPC_TIMEOUT');
+    assert.equal(e.cause.data.timeoutMs, 35);
+    assert.match(e.cause.stack, /Timeout/);
+    return true;
+  });
+});
+
+test('background lookup propagates cancellation and a failed task RPC cannot trigger a stop', async () => {
+  const {createNativeBackgroundTaskController} = require('../src/antigravity-native-catalog');
+  const failure = Object.assign(new Error('request failed'), {code: 'NATIVE_HTTP_ERROR', data: {httpStatus: 403}});
+  const aborted = Object.assign(new Error('cancelled'), {name: 'AbortError', code: 'ABORT_ERR'});
+  let cancelled = false, calls = 0;
+  const ctrl = createNativeBackgroundTaskController({
+    getOwners: async () => [{}, {}],
+    read: async () => ({trajectorySummaries: {demo: row()}}),
+    readBackgroundTasks: async () => { calls++; throw cancelled ? aborted : failure; },
+    cancelSteps: () => assert.fail('must not stop after lookup failed'),
+  });
+  await assert.rejects(ctrl.stopTask('demo', {stepIndex: 1}), e => e === failure && e.data.httpStatus === 403);
+  cancelled = true;
+  calls = 0;
+  await assert.rejects(ctrl.readTasks('demo'), e => e === aborted);
+  assert.equal(calls, 1);
+});
+
+test('catalog isolates malformed metadata across owners, bounds diagnostics and admits recovered sessions', async () => {
+  const badId = 'private-session-id';
+  const invalid = {[badId]: row(undefined, {workspaces: []}), broken: null,
+    old: row(undefined, {lastModifiedTime: 'unknown'}), noTitle: {}, bad1: [], bad2: 'invalid'};
+  const good = {valid: row(), other: row('CASCADE_RUN_STATUS_IDLE')};
+  const warnings = [];
+  const read = createNativeCatalogReader({
+    getOwners: async () => [invalid, good],
+    read: async trajectorySummaries => ({trajectorySummaries}),
+    onRowError: error => warnings.push(diagnostic(error)),
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual((await read()).sessions.map(s => [s.sessionId, s.status]), [['valid', 'active'], ['other', 'idle']]);
+  }
+  assert.equal(warnings.length, 1);
+  const [error] = warnings;
+  assert.equal(error.code, 'PROTOCOL_ERROR');
+  assert.equal(error.stage, 'antigravity/native-catalog');
+  assert.equal(error.cause.code, 'ERR_INVALID_ARG_TYPE');
+  assert.match(error.cause.stack, /fileURLToPath/);
+  assert.equal(error.data.skipped, 5);
+  assert.equal(error.data.truncated, true);
+  assert.equal(error.suppressed.length, 3);
+  assert.ok(!JSON.stringify(warnings).includes(badId));
+  assert.throws(() => normalizeNativeCatalog({trajectorySummaries: {...good, ...invalid}}), {code: 'PROTOCOL_ERROR'});
+  for (const key of Object.keys(invalid)) delete invalid[key];
+  invalid[badId] = row(undefined, {workspaces: [], trajectoryMetadata: {workspaceUris: ['file:///recovered']}});
+  assert.equal((await read()).sessions.find(s => s.sessionId === badId).cwd, '/recovered');
+  invalid[badId] = row(undefined, {workspaces: []});
+  await read();
+  assert.equal(warnings.length, 2);
+});
+
+test('catalog never converts an entirely corrupt response to a successful empty list', async () => {
+  for (const data of [{}, {trajectorySummaries: {broken: row(undefined, {workspaces: []})}}]) {
+    const read = createNativeCatalogReader({getOwners: async () => [{}], read: async () => data});
+    await assert.rejects(read(), e => e.code === 'PROTOCOL_ERROR' && e.stage === 'antigravity/native-catalog' &&
+      (!data.trajectorySummaries || (e.data.skipped === 1 && e.cause.code === 'ERR_INVALID_ARG_TYPE')));
+  }
+});
+
+async function projectFixture(t) {
+  const cwd = path.resolve('/projects/my workspace');
+  const uri = require('node:url').pathToFileURL(cwd).href;
+  const state = {projects: [{id: 'target', projectResources: {resources: [{folderUri: uri}]}}],
+    metadata: {workspaceUris: [uri], projectId: 'target'}, calls: [], mutations: []};
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const method = req.url.split('/').pop();
+    state.calls.push({method, params: JSON.parse(body)});
+    const reply = {
+      ListProjects: {projectIds: state.projects.map(p => p.id)},
+      ReadProjects: state.incomplete ? {failedIds: ['target']} : {projects: state.projects},
+      StartCascade: {cascadeId: 'new-id'},
+      GetConversationMetadata: {metadata: state.metadata},
+    };
+    if (method === state.reject) { res.writeHead(503); res.end('project service unavailable'); return; }
+    res.end(JSON.stringify(reply[method]));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const owner = {httpPort: server.address().port, csrfToken: 'test'};
+  const start = createNativeSessionStarter({appDataDir: 'antigravity', getOwners: async () => [owner],
+    onMutation: id => state.mutations.push(id)});
+  return {state, cwd, uri, start};
+}
+
+test('native desktop matches exact folder and Git project, then verifies created chat before returning', async t => {
+  const {state, cwd, uri, start} = await projectFixture(t);
+  for (const resource of [{folderUri: uri + '/'}, {gitFolder: {folderUri: uri}}]) {
+    state.projects[0].projectResources.resources = [resource];
+    state.calls.length = 0;
+    assert.deepEqual(await start(cwd), {sessionId: 'new-id'});
+    assert.deepEqual(state.calls.map(c => c.method), ['ListProjects','ReadProjects','StartCascade','GetConversationMetadata']);
+    assert.deepEqual(state.calls[2].params, {source:'CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE',
+      projectEnvConfig:{projectId:'target',defaultProjectEnvironment:{}}});
+    assert.deepEqual(state.calls[3].params, {conversationId:'new-id'});
+  }
+  assert.deepEqual(state.mutations, ['new-id','new-id']);
+});
+
+test('native desktop retains an unregistered directory without guessing its parent project', async t => {
+  const {state, cwd, uri, start} = await projectFixture(t);
+  state.metadata = {workspaceUris:[uri+'/child']};
+  await start(path.join(cwd,'child'));
+  assert.deepEqual(state.calls[2].params.workspaceUris, [uri+'/child']);
+  assert.equal(state.calls[2].params.projectEnvConfig, undefined);
+});
+
+test('ambiguous or unavailable project catalogs never fall back to an unbound chat', async t => {
+  const {state, cwd, start} = await projectFixture(t);
+  state.projects.push({...state.projects[0],id:'collision'});
+  await assert.rejects(start(cwd),e => e.code === 'AMBIGUOUS_PROJECT' && e.data.notSubmitted);
+  state.incomplete = true;
+  await assert.rejects(start(cwd),e => e.code === 'INCOMPLETE_PROJECTS' && e.data.failedIds[0] === 'target' && e.data.notSubmitted);
+  state.reject = 'ListProjects';
+  await assert.rejects(start(cwd), e => e.code === 'NATIVE_HTTP_ERROR' && e.cause?.data?.httpStatus === 503 &&
+    e.stage.endsWith('/project') && e.data.notSubmitted === true);
+  assert.equal(state.calls.some(c => c.method === 'StartCascade'),false);
+});
+
+test('wrong project, wrong directory or verification failure retains the created ID and never retries creation', async t => {
+  const {state, cwd, uri, start} = await projectFixture(t);
+  for (const metadata of [{workspaceUris:[uri]}, {workspaceUris:[uri],projectId:'other'},
+    {workspaceUris:[uri+'/other'],projectId:'target'}]) {
+    state.metadata = metadata;
+    await assert.rejects(start(cwd), e => e.code === 'PROJECT_MISMATCH' && e.data.created &&
+      e.data.sessionId === 'new-id' && !e.data.promptSubmitted);
+  }
+  state.reject = 'GetConversationMetadata';
+  await assert.rejects(start(cwd), e => e.code === 'NATIVE_HTTP_ERROR' && e.cause.data.httpStatus === 503 &&
+    e.data.sessionId === 'new-id' && e.stage.endsWith('/verify'));
+  assert.equal(state.calls.filter(c => c.method === 'StartCascade').length,4);
+  assert.equal(state.mutations.length,4);
+});

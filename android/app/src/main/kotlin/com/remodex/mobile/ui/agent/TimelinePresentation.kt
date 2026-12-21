@@ -26,6 +26,8 @@ internal data class TimelinePresentation(
     val activeAntigravitySteps: List<CodexPlanStep> = emptyList(),
 ) {
     val elapsedFooterKeys = completedTimingFooters(items)
+    val tokenFooterKeys = if (items.any { it is TimelineListItem.AssistantWorkGroup })
+        completedTimingFooters(items, includeGrouped = true) else elapsedFooterKeys
     val hasActivityRow: Boolean get() = statusText != null
 
     fun lastListIndex(headerCount: Int): Int =

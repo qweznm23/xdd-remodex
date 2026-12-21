@@ -100,6 +100,8 @@
     <string name="turn_attachment_camera_permission_denied">Camera permission is required to take a photo.</string>
     <string name="turn_send_cd">Send</string>
     <string name="turn_steer_cd">Steer next</string>
+    <string name="agy_steer_changed">The turn changed or ended. Check the queue before sending again.</string>
+    <string name="agy_steer_waiting">Answer the pending question from the top bar first. Your message stays queued.</string>
     <string name="turn_steer_edit_cd">Edit steering message</string>
     <string name="turn_steer_delete_cd">Delete steering message</string>
     <string name="turn_voice_mic_cd">Voice input</string>
@@ -239,6 +241,9 @@
         <item quantity="other">%d chats</item>
     </plurals>
     <string name="sidebar_tab_chats">Chats</string>
+    <string name="thread_link_missing">Conversation unavailable on this device. Check the connected server or archive.</string>
+    <string name="thread_link_disconnected">Reconnect to the server before opening this conversation.</string>
+    <string name="thread_link_failed">Could not open the conversation. Please try again.</string>
     <string name="sidebar_terminal">Terminal</string>
     <string name="sidebar_chat">Chat</string>
     <string name="sidebar_quick_chat">Quick chat</string>

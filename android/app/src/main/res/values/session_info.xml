@@ -7,6 +7,11 @@
     <string name="session_info_continue_desktop">Continue on computer</string>
     <string name="session_info_quota">Weekly remaining</string>
     <string name="session_info_context">Context used</string>
+    <string name="turn_tokens_short">This turn %1$s</string>
+    <string name="turn_tokens_title">Token usage</string>
+    <string name="turn_tokens_exact">This turn · %1$,d tokens</string>
+    <string name="turn_tokens_scope">Includes input and output across model calls in this turn, including cached context.</string>
+    <string name="session_info_total_tokens">Conversation total · %1$,d tokens</string>
     <string name="session_info_approval">Awaiting approval</string>
     <string name="session_info_refresh">Refresh chat</string>
     <string name="session_info_connecting">Connecting…</string>

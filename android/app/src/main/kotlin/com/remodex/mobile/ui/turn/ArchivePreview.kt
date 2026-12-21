@@ -132,7 +132,11 @@ private fun ArchiveMemberDialog(
             failure = error
         }
     }
-    ImagePreviewDialog(entry.name.substringAfterLast('/'), onDismiss, actions = {}) {
+    val markdown = text != null && isMarkdownFile(entry.name)
+    var showSource by remember { mutableStateOf(false) }
+    ImagePreviewDialog(entry.name.substringAfterLast('/'), onDismiss, actions = {
+        if (markdown) MarkdownViewToggle(showSource) { showSource = !showSource }
+    }) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val image = imageBytes
             val content = text
@@ -142,6 +146,7 @@ private fun ArchiveMemberDialog(
                     recordFileTransferError(context, "archive_image_decode_${entry.index}", file.path, image.size.toLong(), error)
                     failure = error
                 }
+                content != null && markdown -> MarkdownFilePreview(content, file.path, "archive_markdown_${entry.index}", showSource)
                 content != null -> SelectionContainer(Modifier.fillMaxSize()) {
                     Text(content, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = CodeFontFamily))

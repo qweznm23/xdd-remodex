@@ -54,6 +54,7 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
     var stage = "thread/read metadata"
     _olderHistoryErrorByThread.value = _olderHistoryErrorByThread.value - tid
     val refreshServerSnapshot = resetFromServer
+    val statusRead = beginAgyStatusRead(tid)
     try {
         val metadata = fetchThreadMetadata(tid, forceRefresh = false) { method, params ->
             readInitialThreadRpc(tid, method, params, ::sendRequestImpl).also { response ->
@@ -65,7 +66,11 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
         }
         requireCurrentRequest()
         val decoded = CodexThread.fromJsonObject(jsonObjectFromRpc(metadata))
-        publishThreads(upsertThreadRow(_threads.value, applyAuthoritativeProjectPathToServerThread(decoded)))
+        val live = _threads.value.firstOrNull { it.id == tid }
+        val fresh = if (statusRead == null || live == null || synchronized(runningTurnStateLock) {
+                threadStatusRefreshGuard.accepts(statusRead, tid)
+            }) decoded else decoded.copy(runtimeStatus = live.runtimeStatus, waitingOnUserInput = live.waitingOnUserInput)
+        publishThreads(upsertThreadRow(_threads.value, applyAuthoritativeProjectPathToServerThread(fresh)))
         stage = "thread/items/list initial"
         suspend fun readRecent() = fetchRecentThreadHistory(tid, forceRefresh = refreshServerSnapshot) { method, params ->
             requireCurrentRequest()
@@ -115,14 +120,16 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
         requireCurrentRequest()
         // For item-paginated threads, synthetic turn wrappers from thread/items/list omit turn status;
         // inspect only metadata.map so explicit active runtime status still restores without misreading idle turns.
-        rehydrateRunningTurnFromThreadRead(tid, if (page.itemPage) metadata.map else threadObject)
-        if (tid.startsWith("antigravity:") &&
-            decoded.runtimeStatus == com.remodex.mobile.core.model.ThreadRuntimeStatus.Idle &&
-            messagesByThread.value[tid].orEmpty().none { it.deliveryState == com.remodex.mobile.core.model.CodexMessageDeliveryState.pending } &&
-            (tid in _runningTurnIdByThread.value ||
-                tid in _protectedRunningFallbackThreadIds.value ||
-                messagesByThread.value[tid].orEmpty().any { it.isStreaming })) {
-            noteTurnFinished(tid)
+        applyIfCurrentStatus(tid, statusRead) {
+            rehydrateRunningTurnFromThreadRead(tid, if (page.itemPage) metadata.map else threadObject)
+            if (tid.startsWith("antigravity:") &&
+                decoded.runtimeStatus == com.remodex.mobile.core.model.ThreadRuntimeStatus.Idle &&
+                messagesByThread.value[tid].orEmpty().none { it.deliveryState == com.remodex.mobile.core.model.CodexMessageDeliveryState.pending } &&
+                (tid in _runningTurnIdByThread.value ||
+                    tid in _protectedRunningFallbackThreadIds.value ||
+                    messagesByThread.value[tid].orEmpty().any { it.isStreaming })) {
+                noteTurnFinished(tid)
+            }
         }
         ContextWindowUsageCodec.decodeFromThreadReadThreadObject(threadObject)?.let { applyLiveContextWindowUsage(tid, it) }
         markThreadHistoryPage(
@@ -168,6 +175,7 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
         recordThreadHistoryFailure(tid, stage, e)
         throw e
     } finally {
+        endAgyStatusRead(statusRead)
         codexSidebar.finish(sidebarRequest)
         loadingHistory.finish(tid, ticket)
     }
@@ -307,10 +315,44 @@ private fun CodexService.recordThreadHistoryFailure(threadId: String, stage: Str
     _olderHistoryErrorByThread.update { it + (threadId to "$stage: ${error.message ?: error.javaClass.name}") }
 }
 
+// History and status each span multiple RPCs. An AGY continuation may start
+// under the same turn ID while an earlier idle snapshot is still in flight.
+private fun CodexService.beginAgyStatusRead(tid: String): ThreadStatusRefreshGuard.Snapshot? =
+    if (tid.startsWith("antigravity:")) synchronized(runningTurnStateLock) { threadStatusRefreshGuard.begin() } else null
+
+private fun CodexService.endAgyStatusRead(snapshot: ThreadStatusRefreshGuard.Snapshot?) {
+    if (snapshot != null) synchronized(runningTurnStateLock) { threadStatusRefreshGuard.finish(snapshot) }
+}
+
+private inline fun CodexService.applyIfCurrentStatus(
+    tid: String, snapshot: ThreadStatusRefreshGuard.Snapshot?, apply: () -> Unit,
+): Boolean {
+    if (snapshot == null) {
+        apply()
+        return true
+    }
+    return synchronized(runningTurnStateLock) {
+        if (!threadStatusRefreshGuard.accepts(snapshot, tid)) return@synchronized false
+        apply()
+        true
+    }
+}
+
 internal suspend fun CodexService.refreshInFlightTurnStateInternal(threadId: String, propagateFailure: Boolean = false): Boolean {
     if (!sessionReady) return false
     val tid = threadId.trim().ifEmpty { return false }
     val generation = connectionGeneration
+    val statusRead = beginAgyStatusRead(tid)
+    try {
+        return readInFlightStatus(tid, generation, propagateFailure, statusRead)
+    } finally {
+        endAgyStatusRead(statusRead)
+    }
+}
+
+private suspend fun CodexService.readInFlightStatus(
+    tid: String, generation: Long, propagateFailure: Boolean, statusRead: ThreadStatusRefreshGuard.Snapshot?,
+): Boolean {
     val predictionCheck = if (_activeThreadId.value == tid) predictionStore.beginCheck(tid) else null
     val snapshot =
         try {
@@ -341,6 +383,17 @@ internal suspend fun CodexService.refreshInFlightTurnStateInternal(threadId: Str
             return false
         }
 
+    val applied = applyIfCurrentStatus(tid, statusRead) {
+        when (val action = ThreadTurnRecovery.actionFor(snapshot)) {
+            is ThreadTurnRecoveryAction.Running -> noteTurnStarted(tid, action.turnId)
+            ThreadTurnRecoveryAction.ProtectedFallback -> noteProtectedRunningFallback(tid, true)
+            ThreadTurnRecoveryAction.Idle -> noteTurnFinished(tid)
+        }
+    }
+    if (!applied) {
+        predictionCheck?.let { predictionStore.abandonCheck(tid, it) }
+        return false
+    }
     if (predictionCheck != null) {
         predictionStore.checked(
             tid,
@@ -349,20 +402,7 @@ internal suspend fun CodexService.refreshInFlightTurnStateInternal(threadId: Str
             snapshot.latestSuccessfulTurnRevision,
         )?.let { requestComposerPrediction(it) }
     }
-    return when (val action = ThreadTurnRecovery.actionFor(snapshot)) {
-        is ThreadTurnRecoveryAction.Running -> {
-            noteTurnStarted(tid, action.turnId)
-            true
-        }
-        ThreadTurnRecoveryAction.ProtectedFallback -> {
-            noteProtectedRunningFallback(tid, true)
-            true
-        }
-        ThreadTurnRecoveryAction.Idle -> {
-            noteTurnFinished(tid)
-            true
-        }
-    }
+    return true
 }
 
 internal suspend fun CodexService.catchUpThreadAfterSelectionOrReconnect(threadId: String): Boolean {

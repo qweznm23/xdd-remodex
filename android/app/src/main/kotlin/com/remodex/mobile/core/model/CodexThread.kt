@@ -161,7 +161,7 @@ data class CodexThread(
                 collaborationMode = collaborationMode,
                 syncState = sync,
                 runtimeStatus = ThreadRuntimeStatus.decode(obj["status"]?.let(JSONValue::fromJsonElement)),
-                waitingOnUserInput = obj["status"]?.let(JSONValue::fromJsonElement)?.objectValue?.get("activeFlags")?.arrayValue?.any { it.stringValue == "waitingOnUserInput" } == true,
+                waitingOnUserInput = ThreadRuntimeStatus.waitingForAnswer(obj["status"]?.let(JSONValue::fromJsonElement)),
             )
         }
 

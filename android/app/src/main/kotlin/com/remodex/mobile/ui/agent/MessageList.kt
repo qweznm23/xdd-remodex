@@ -1,6 +1,9 @@
 package com.remodex.mobile.ui.agent
 
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.remodex.mobile.ui.LocalCodexRepository
+import com.remodex.mobile.core.model.formatTokenCount
 import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -101,11 +104,13 @@ internal fun MessageList(
     showHistoryHeader: Boolean = onLoadEarlierMessages != null,
     reachedHistoryStart: Boolean = false,
     threadId: String = "",
+    waitingForAnswer: Boolean = false,
     liveMotionReady: Boolean = false,
     commandExecutionDetailsByItemId: Map<String, CommandExecutionDetails> = emptyMap(),
     onOpenFullMessage: ((CodexMessage) -> Unit)? = null,
     editableMessageId: String? = null,
     onEditMessage: ((CodexMessage) -> Unit)? = null,
+    failedActions: (@Composable (CodexMessage) -> Unit)? = null,
     onOpenPlanDetails: ((CodexMessage) -> Unit)? = null,
     onApplyPlan: ((CodexMessage) -> Unit)? = null,
     canApplyPlan: Boolean = true,
@@ -143,7 +148,9 @@ internal fun MessageList(
             CodexMessageRole.user ->
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
                     UserMessageBubble(message = msg, onOpenFullMessage = onOpenFullMessage)
-                    if (msg.id == editableMessageId && onEditMessage != null) {
+                    if (msg.deliveryState == CodexMessageDeliveryState.failed) {
+                        failedActions?.invoke(msg)
+                    } else if (msg.id == editableMessageId && onEditMessage != null) {
                         IconButton(onClick = { onEditMessage(msg) }) {
                             Icon(Icons.Outlined.Edit, stringResource(R.string.message_edit_title), Modifier.size(18.dp))
                         }
@@ -193,6 +200,8 @@ internal fun MessageList(
     val timelineItems = presentation.items
     val transientStatusText = presentation.statusText
     val resolvedThreadKey = threadId.ifBlank { messages.firstOrNull()?.threadId ?: "" }
+    val snapshots = if (threadId.isNotBlank() && !threadId.startsWith("antigravity:"))
+        LocalCodexRepository.current.contextWindowUsageByThread.collectAsStateWithLifecycle() else null
     val liveMotionController = rememberLiveTimelineMotionController(
         threadId = resolvedThreadKey,
         items = timelineItems,
@@ -320,8 +329,13 @@ internal fun MessageList(
                             commandExecutionDetailsByItemId = commandExecutionDetailsByItemId,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        presentation.elapsedFooterKeys[item.stableKey]?.takeUnless { it == activeTurnId }?.let { turn ->
-                            activityTimings[turn]?.finalDuration?.let { duration -> ActivityElapsedText(duration) }
+                        presentation.tokenFooterKeys[item.stableKey]?.takeUnless { it == activeTurnId }?.let { turn ->
+                            val duration = presentation.elapsedFooterKeys[item.stableKey]?.let { activityTimings[it]?.finalDuration }
+                            val usage = snapshots?.value?.get(threadId)
+                            val count = usage?.turnUsage?.get(turn)?.takeIf { it.completed }?.tokens
+                            if (count != null) {
+                                TurnTokenSummary(turn, count, usage?.sessionTokens, duration?.let { activityElapsedLabel(it) })
+                            } else if (duration != null) ActivityElapsedText(duration)
                         }
                         if (showTrailingActions && index == lastAssistantDisplayIndex) {
                             Row(
@@ -409,7 +423,10 @@ internal fun MessageList(
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            TransientActivityStatusRow(transientStatusText, activityTimings[activeTurnId], Modifier.fillMaxWidth())
+                            if (waitingForAnswer) {
+                                com.remodex.mobile.ui.turn.WaitingQuestionAction(threadId)
+                            } else TransientActivityStatusRow(transientStatusText, activityTimings[activeTurnId],
+                                snapshots?.value?.get(threadId)?.turnUsage?.get(activeTurnId)?.tokens, Modifier.fillMaxWidth())
                             if (presentation.activeSummary.isNotEmpty()) {
                                 ReasoningSummaryRow(presentation.activeSummary)
                             }
@@ -584,6 +601,7 @@ private fun AssistantWorkGroupRow(
 private fun TransientActivityStatusRow(
     statusText: TimelineActivityLabel,
     timing: TurnActivityTiming?,
+    tokens: Long?,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -605,6 +623,10 @@ private fun TransientActivityStatusRow(
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant.copy(alpha = 0.64f),
         )
+        if (tokens != null) {
+            Text(stringResource(R.string.turn_tokens_short, formatTokenCount(tokens)), Modifier.padding(start = 8.dp),
+                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        }
         if (timing?.start != null && timing.finalDuration == null) {
             RunningActivityElapsed(timing.start)
         }

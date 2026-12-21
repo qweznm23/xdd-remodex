@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +84,8 @@ import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexFileAttachment
 import com.remodex.mobile.core.model.CodexImageAttachment
+import com.remodex.mobile.core.model.CodexMessage
+import com.remodex.mobile.core.model.CodexMessageDeliveryState
 import com.remodex.mobile.core.model.CodexMessageKind
 import com.remodex.mobile.core.model.CodexMessageRole
 import com.remodex.mobile.core.model.CodexThread
@@ -103,6 +107,8 @@ import com.remodex.mobile.data.gitWorkingDirectoryForGitActions
 import com.remodex.mobile.data.loadGitBranchesWithStatus
 import com.remodex.mobile.services.AiChangeSetRevertService
 import com.remodex.mobile.services.CodexService
+import com.remodex.mobile.services.isUnsubmittedAgySteerChange
+import com.remodex.mobile.services.isUnsubmittedQuestionWait
 import com.remodex.mobile.services.GitActionsService
 import androidx.compose.runtime.DisposableEffect
 import com.remodex.mobile.ui.LocalAIChangeSetPersistence
@@ -231,6 +237,7 @@ fun TurnConversationPane(
     var goalsSupported by remember(repository, currentTrustedMacDeviceId, ready) { mutableStateOf(true) }
     var showGoal by remember(threadId) { mutableStateOf(false) }
     var lastError by remember(threadId) { mutableStateOf<String?>(null) }
+    var compactComposer by remember(threadId) { mutableStateOf(false) }
     var retryFailedSend by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf<FailedTurnSend?>(null) }
     var draft by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf("") }
     var loadedDraftKey by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf<String?>(null) }
@@ -355,6 +362,7 @@ fun TurnConversationPane(
         remember(threadId, runningTurnByThread, protectedRunningFallback) {
             runningTurnByThread.containsKey(threadId) || protectedRunningFallback.contains(threadId)
         }
+    val waitingForAnswer = isThreadRunning && activeThread?.waitingOnUserInput == true
     val activeTurnId =
         remember(threadId, runningTurnByThread) {
             runningTurnByThread[threadId]
@@ -567,8 +575,11 @@ fun TurnConversationPane(
         }
     }
 
-    LaunchedEffect(threadId, ready, connectionState) {
-        if (!threadId.startsWith("antigravity:") && ready && connectionState is ConnectionState.Connected && repository.contextWindowUsageByThread.value[threadId] == null) {
+    // Re-read the final rollout boundary even if the live watcher went idle during a long tool call.
+    LaunchedEffect(threadId, ready, connectionState, activeTurnId) {
+        if (!threadId.startsWith("antigravity:") && ready && connectionState is ConnectionState.Connected &&
+            (activeTurnId == null || repository.contextWindowUsageByThread.value[threadId] == null)
+        ) {
             repository.refreshContextWindowUsage(threadId)
         }
     }
@@ -909,10 +920,6 @@ fun TurnConversationPane(
     val followThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
     val latestMessageId = visibleMessages.lastOrNull()?.id
     var lastAutoScrollThreadId by remember { mutableStateOf<String?>(null) }
-    var emittedStreamingResponseMission by rememberSaveable(threadId) { mutableStateOf(false) }
-    var emittedCommandCardMission by rememberSaveable(threadId) { mutableStateOf(false) }
-    var emittedFileChangeCardMission by rememberSaveable(threadId) { mutableStateOf(false) }
-    var emittedLongThreadScrollMission by rememberSaveable(threadId) { mutableStateOf(false) }
     val shouldFollowBottom by remember(listState, followThresholdPx) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -993,67 +1000,12 @@ fun TurnConversationPane(
             }
     }
 
-    LaunchedEffect(threadId, visibleMessages, emittedStreamingResponseMission) {
-        if (emittedStreamingResponseMission) return@LaunchedEffect
-        val streamingAssistantVisible =
-            visibleMessages.any { message ->
-                message.role == CodexMessageRole.assistant &&
-                    message.kind == CodexMessageKind.chat &&
-                    message.isStreaming
-            }
-        if (!streamingAssistantVisible) return@LaunchedEffect
-        emittedStreamingResponseMission = true
-        AppContainer.betaEngagementRepository.recordMissionEvent(
-            eventType = "streaming_response_seen",
-            screen = "conversation",
-            refreshAfter = false,
-        )
-    }
-    LaunchedEffect(threadId, visibleMessages, emittedCommandCardMission) {
-        if (emittedCommandCardMission) return@LaunchedEffect
-        val hasCommandCard =
-            visibleMessages.any { message ->
-                message.kind == CodexMessageKind.commandExecution
-            }
-        if (!hasCommandCard) return@LaunchedEffect
-        emittedCommandCardMission = true
-        AppContainer.betaEngagementRepository.recordMissionEvent(
-            eventType = "command_card_checked",
-            screen = "conversation",
-            refreshAfter = false,
-        )
-    }
-    LaunchedEffect(threadId, visibleMessages, emittedFileChangeCardMission) {
-        if (emittedFileChangeCardMission) return@LaunchedEffect
-        val hasFileChangeCard =
-            visibleMessages.any { message ->
-                message.kind == CodexMessageKind.fileChange
-            }
-        if (!hasFileChangeCard) return@LaunchedEffect
-        emittedFileChangeCardMission = true
-        AppContainer.betaEngagementRepository.recordMissionEvent(
-            eventType = "file_change_card_checked",
-            screen = "conversation",
-            refreshAfter = false,
-        )
-    }
-    LaunchedEffect(threadId, listState, messages.size, emittedLongThreadScrollMission) {
-        if (emittedLongThreadScrollMission || messages.size < BETA_LONG_THREAD_MESSAGE_THRESHOLD) return@LaunchedEffect
-        val initialIndex = listState.firstVisibleItemIndex
-        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { (firstIndex, isScrolling) ->
-                if (!isScrolling || emittedLongThreadScrollMission) return@collect
-                val scrolledEnough = kotlin.math.abs(firstIndex - initialIndex) >= BETA_LONG_THREAD_SCROLL_DISTANCE_ITEMS
-                if (!scrolledEnough) return@collect
-                emittedLongThreadScrollMission = true
-                AppContainer.betaEngagementRepository.recordMissionEvent(
-                    eventType = "scroll_long_thread_checked",
-                    screen = "conversation",
-                    refreshAfter = false,
-                )
-            }
-    }
+    TurnConversationMissionEffects(
+        threadId = threadId,
+        visibleMessages = visibleMessages,
+        totalMessagesCount = messages.size,
+        listState = listState,
+    )
     // One owner for automatic following: never realign a visible tall row to its start.
     LaunchedEffect(threadId, listState) {
         snapshotFlow {
@@ -1236,6 +1188,13 @@ fun TurnConversationPane(
     LaunchedEffect(draft, composerAttachments, mentionChips, isPlanModeEnabled) { retryFailedSend = null }
 
 
+    val failedDraftWarning = stringResource(R.string.failed_send_draft)
+    fun draftMatches(saved: MissingThreadDraft): Boolean =
+        !editingSentMessage && reviewTarget == null && draft == saved.editableText &&
+            structuredSkillMentions == saved.skills && structuredFileMentions == saved.mentions &&
+            readyComposerImageAttachments == saved.images && readyComposerFileAttachments == saved.files &&
+            composerAttachments.size == saved.images.size + saved.files.size && isPlanModeEnabled == saved.plan
+
     fun dispatchTurn(
         text: String,
         attachments: List<com.remodex.mobile.core.model.CodexImageAttachment>,
@@ -1246,8 +1205,22 @@ fun TurnConversationPane(
         attempt: Int = 1,
         composerText: String? = null,
         files: List<com.remodex.mobile.core.model.CodexFileAttachment> = emptyList(),
+        failedRow: CodexMessage? = null,
     ) {
         if (sending) return
+        val clearComposer = failedRow == null || draftMatches(failedRow.unsentDraft())
+        val originalDraft = draft
+        val originalAttachments = composerAttachments
+        val originalMentions = mentionChips
+        fun finishSend() {
+            sending = false
+            if (!clearComposer || draft != originalDraft || composerAttachments != originalAttachments ||
+                mentionChips != originalMentions) return
+            draft = ""
+            composerAttachments = emptyList()
+            mentionChips = emptyList()
+            if (collaborationMode == CodexCollaborationModeKind.plan) setPlanModeEnabled(false)
+        }
         retryFailedSend = null
         lastError = null
         if (text.trim().isEmpty() &&
@@ -1279,19 +1252,14 @@ fun TurnConversationPane(
                         eventType = "queued_draft_used",
                         screen = "composer",
                     )
-                    sending = false
-                    draft = ""
-                    composerAttachments = emptyList()
-                    mentionChips = emptyList()
-                    if (collaborationMode == CodexCollaborationModeKind.plan) {
-                        setPlanModeEnabled(false)
-                    }
+                    finishSend()
                 }.onFailure { e ->
                     sending = false
                     if (e is CancellationException) throw e
                     Log.e("RemodexSend", "Message failed stage=enqueue-turn thread=$threadId request=$requestId attempt=$attempt", e)
                     lastError = com.remodex.mobile.ui.turn.formatTurnSendError(e, context)
-                    retryFailedSend = FailedTurnSend(text, attachments, skillMentions, fileMentions, collaborationMode, requestId, attempt, composerText, files)
+                    if (failedRow == null) retryFailedSend = FailedTurnSend(text, attachments, skillMentions,
+                        fileMentions, collaborationMode, requestId, attempt, composerText, files)
                 }
             }
             return
@@ -1300,15 +1268,10 @@ fun TurnConversationPane(
         sending = true
         scope.launch {
             runCatching {
-                repository.startTurn(
-                    threadId = threadId,
-                    text = text,
-                    attachments = attachments,
-                    skillMentions = skillMentions,
-                    fileMentions = fileMentions,
-                    collaborationMode = collaborationMode,
-                    localMessageId = requestId,
-                )
+                repository.startComposerTurn(threadId, currentTrustedMacDeviceId,
+                    com.remodex.mobile.data.QueuedTurnDraft(requestId, text, attachments, skillMentions,
+                        fileMentions, collaborationMode, composerText, files),
+                    retry = failedRow != null)
             }
                 .onSuccess {
                     AppContainer.betaEngagementRepository.recordMissionEvent(
@@ -1337,11 +1300,7 @@ fun TurnConversationPane(
                             screen = "composer",
                         )
                     }
-                    sending = false
-                    draft = ""
-                    composerAttachments = emptyList()
-                    mentionChips = emptyList()
-                    if (collaborationMode == CodexCollaborationModeKind.plan) setPlanModeEnabled(false)
+                    finishSend()
                 }
                 .onFailure { e ->
                     sending = false
@@ -1356,8 +1315,36 @@ fun TurnConversationPane(
                         return@onFailure
                     }
                     lastError = com.remodex.mobile.ui.turn.formatTurnSendError(e, context)
-                    retryFailedSend = FailedTurnSend(text, attachments, skillMentions, fileMentions, collaborationMode, requestId, attempt, composerText, files)
+                    if (failedRow == null) retryFailedSend = FailedTurnSend(text, attachments, skillMentions,
+                        fileMentions, collaborationMode, requestId, attempt, composerText, files)
                 }
+        }
+    }
+
+    fun changeFailedSend(message: CodexMessage, edit: Boolean) {
+        if (sending || message.threadId != threadId || repository.currentTrustedMacDeviceId.value != sourceDeviceId) return
+        val saved = message.unsentDraft()
+        if (edit && (editingSentMessage || missingDraft != null || (!canRestoreQueuedDrafts && !draftMatches(saved)))) {
+            android.widget.Toast.makeText(context, failedDraftWarning, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        sending = true
+        scope.launch {
+            try {
+                if (!repository.discardFailedSend(threadId, sourceDeviceId, message.id)) return@launch
+                if (retryFailedSend?.requestId == message.id) retryFailedSend = null
+                lastError = null
+                if (edit) {
+                    restoreUnsentDraft(saved)
+                    compactComposer = false
+                    editFocusId = message.id
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.e("RemodexSend", "stage=discard-failed thread=$threadId request=${message.id} edit=$edit", error)
+                lastError = formatTurnSendError(error, context)
+            } finally { sending = false }
         }
     }
 
@@ -1375,7 +1362,6 @@ fun TurnConversationPane(
     }
 
     val imeBottomInset = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    var compactComposer by remember(threadId) { mutableStateOf(false) }
     LaunchedEffect(editingSentMessage, sentEdit?.fingerprint, sentEditBlock) {
         if (editingSentMessage && sentEdit?.fingerprint != null && !sentEdit.submitted) {
             compactComposer = false
@@ -1482,8 +1468,21 @@ fun TurnConversationPane(
                     ConversationImageGalleryHost(threadId, messages) {
                     MessageList(
                         presentation = presentation,
+                        waitingForAnswer = waitingForAnswer,
                         activityTimings = activityTimings,
                         editableMessageId = if (!threadId.startsWith("antigravity:") && !isThreadRunning && !sending && !sentEditor.busy && ready) remember(messages) { latestEditableMessage(messages)?.id } else null,
+                        failedActions = { message ->
+                            FailedSendActions(message, enabled = !sending && !sentEditor.busy && !editingSentMessage &&
+                                loadedDraftKey == "${sourceDeviceId.orEmpty()}|$threadId" && sourceDeviceId != null,
+                                onRetry = {
+                                    val saved = message.unsentDraft()
+                                    dispatchTurn(saved.text, saved.images, saved.skills, saved.mentions,
+                                        message.retryContext?.mode, message.id, (retryFailedSend?.attempt ?: 1) + 1,
+                                        saved.composerText, saved.files, failedRow = message)
+                                },
+                                onEdit = { changeFailedSend(message, edit = true) },
+                                onDelete = { changeFailedSend(message, edit = false) })
+                        },
                         onEditMessage = { message ->
                             if (!isThreadRunning && !sending && !sentEditor.busy) {
                                 if (sentEditJson == null) saveSentEdit(SentMessageEditDraft(threadId, requireNotNull(message.turnId), message.itemId))
@@ -1639,8 +1638,8 @@ fun TurnConversationPane(
                     },
                     modifier =
                         Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp),
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 8.dp),
                 )
             }
             Column(
@@ -1649,6 +1648,14 @@ fun TurnConversationPane(
                         .fillMaxWidth()
                         .padding(bottom = TurnConversationComposerBottomLift),
             ) {
+        if (threadId.startsWith("antigravity:") && conversationVisible) {
+            AntigravityBackgroundTasksAccessory(
+                repository = repository,
+                threadId = threadId,
+                ready = ready && connectionState is ConnectionState.Connected,
+                isThreadRunning = isThreadRunning,
+            )
+        }
         if (ready && goalsSupported && conversationVisible) key(currentTrustedMacDeviceId) {
             ActiveGoalButton(repository, threadId, open = { showGoal = true }, unsupported = { goalsSupported = false })
         }
@@ -1689,7 +1696,16 @@ fun TurnConversationPane(
                 }
             }
         }
-        retryFailedSend?.let { retry ->
+        val retryRow = retryFailedSend?.let { retry -> messages.firstOrNull { it.id == retry.requestId } }
+        if (retryRow?.deliveryState == CodexMessageDeliveryState.confirmed) {
+            LaunchedEffect(retryRow.id) {
+                if (retryFailedSend?.requestId == retryRow.id) {
+                    retryFailedSend = null
+                    lastError = null
+                }
+            }
+        }
+        retryFailedSend?.takeIf { retryRow == null }?.let { retry ->
             TextButton(
                 onClick = {
                     dispatchTurn(
@@ -1756,7 +1772,15 @@ fun TurnConversationPane(
                     catch (cancel: CancellationException) { throw cancel }
                     catch (failure: Exception) {
                         Log.e("RemodexQueue", "queue action thread=$threadId", failure)
-                        lastError = formatTurnSendError(failure, context)
+                        if (failure.isUnsubmittedQuestionWait() && failure.suppressed.isEmpty()) {
+                            android.widget.Toast.makeText(context, R.string.agy_steer_waiting, android.widget.Toast.LENGTH_LONG).show()
+                        } else if (threadId.startsWith("antigravity:") && failure.isUnsubmittedAgySteerChange() &&
+                            failure.suppressed.isEmpty()
+                        ) {
+                            android.widget.Toast.makeText(context, R.string.agy_steer_changed, android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            lastError = formatTurnSendError(failure, context)
+                        }
                     } finally { sending = false }
                 }
             }
@@ -1765,10 +1789,12 @@ fun TurnConversationPane(
                 totalCount = queuedDraftCount,
                 canRestore = canRestoreQueuedDrafts && !editingSentMessage,
                 error = queueErrors[threadId], onRetry = repository::refreshTurnQueue,
-                canSteer = ready && activeTurnId != null && !sending, enabled = !sending,
-                onSteer = { id -> activeTurnId?.let { turn -> queueAction {
-                    repository.steerQueuedTurn(threadId, id, turn, currentTrustedMacDeviceId)
-                } } },
+                canSteer = ready && activeTurnId != null && !sending && !waitingForAnswer, enabled = !sending,
+                onSteer = { id -> activeTurnId?.let { turn ->
+                    queueAction {
+                        repository.steerQueuedTurn(threadId, id, turn, currentTrustedMacDeviceId)
+                    }
+                } },
                 onRestore = { draftId ->
                     queueAction {
                         if (!canRestoreQueuedDrafts || editingSentMessage) {
@@ -2250,7 +2276,13 @@ fun TurnConversationPane(
                     } else {
                         null
                     }
+                val retry = retryFailedSend?.takeIf { it.text.trim() == draftText.trim() &&
+                    it.attachments == attachmentsToSend && it.files == readyComposerFileAttachments &&
+                    it.skillMentions == structuredSkillMentions && it.fileMentions == structuredFileMentions &&
+                    it.collaborationMode == collaborationMode }
                 dispatchTurn(
+                    requestId = retry?.requestId ?: UUID.randomUUID().toString(),
+                    attempt = (retry?.attempt ?: 0) + 1,
                     text = draftText,
                     attachments = attachmentsToSend,
                     skillMentions = structuredSkillMentions,
@@ -2264,34 +2296,186 @@ fun TurnConversationPane(
             }
         }
     }
+    TurnConversationOverlaySheets(
+        repository = repository,
+        threadId = threadId,
+        activeThread = activeThread,
+        gitCwd = gitCwd,
+        isThreadRunning = isThreadRunning,
+        sending = sending,
+        scope = scope,
+        context = context,
+        showForkThreadSheet = showForkThreadSheet,
+        forkingThread = forkingThread,
+        onShowForkThreadSheetChange = { showForkThreadSheet = it },
+        onForkingThreadChange = { forkingThread = it },
+        onLastErrorChange = { lastError = it },
+        showFeedbackDialog = showFeedbackDialog,
+        onDismissFeedbackDialog = { showFeedbackDialog = false },
+        showWorktreeHandoffSheet = showWorktreeHandoffSheet,
+        isHandingOffWorktree = isHandingOffWorktree,
+        loadedGitBranchSummary = loadedGitBranchSummary,
+        defaultReviewBaseBranch = defaultReviewBaseBranch,
+        localWorktreeHandoffTargetPath = localWorktreeHandoffTargetPath,
+        worktreeHandoffError = worktreeHandoffError,
+        onDismissWorktreeHandoffSheet = {
+            if (!isHandingOffWorktree) showWorktreeHandoffSheet = false
+        },
+        onConfirmWorktreeHandoff = ::handoffCurrentThread,
+        showPlanDetailsSheet = showPlanDetailsSheet,
+        planDetailsMessage = planDetailsMessage,
+        visiblePlanAccessoryMessage = visiblePlanAccessoryMessage,
+        onDismissPlanDetailsSheet = {
+            showPlanDetailsSheet = false
+            planDetailsMessage = null
+        },
+        onApplyPlan = {
+            applyPlanToComposer()
+            if (!hasComposerDraftContent) {
+                showPlanDetailsSheet = false
+                planDetailsMessage = null
+            }
+        },
+        fullTimelineMessage = fullTimelineMessage,
+        onDismissFullTimelineMessage = { fullTimelineMessage = null },
+    )
+}
+}
+
+@Composable
+private fun TurnConversationMissionEffects(
+    threadId: String,
+    visibleMessages: List<com.remodex.mobile.core.model.CodexMessage>,
+    totalMessagesCount: Int,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+) {
+    var emittedStreamingResponseMission by rememberSaveable(threadId) { mutableStateOf(false) }
+    var emittedCommandCardMission by rememberSaveable(threadId) { mutableStateOf(false) }
+    var emittedFileChangeCardMission by rememberSaveable(threadId) { mutableStateOf(false) }
+    var emittedLongThreadScrollMission by rememberSaveable(threadId) { mutableStateOf(false) }
+
+    LaunchedEffect(threadId, visibleMessages, emittedStreamingResponseMission) {
+        if (emittedStreamingResponseMission) return@LaunchedEffect
+        val streamingAssistantVisible =
+            visibleMessages.any { message ->
+                message.role == CodexMessageRole.assistant &&
+                    message.kind == CodexMessageKind.chat &&
+                    message.isStreaming
+            }
+        if (!streamingAssistantVisible) return@LaunchedEffect
+        emittedStreamingResponseMission = true
+        AppContainer.betaEngagementRepository.recordMissionEvent(
+            eventType = "streaming_response_seen",
+            screen = "conversation",
+            refreshAfter = false,
+        )
+    }
+    LaunchedEffect(threadId, visibleMessages, emittedCommandCardMission) {
+        if (emittedCommandCardMission) return@LaunchedEffect
+        val hasCommandCard =
+            visibleMessages.any { message ->
+                message.kind == CodexMessageKind.commandExecution
+            }
+        if (!hasCommandCard) return@LaunchedEffect
+        emittedCommandCardMission = true
+        AppContainer.betaEngagementRepository.recordMissionEvent(
+            eventType = "command_card_checked",
+            screen = "conversation",
+            refreshAfter = false,
+        )
+    }
+    LaunchedEffect(threadId, visibleMessages, emittedFileChangeCardMission) {
+        if (emittedFileChangeCardMission) return@LaunchedEffect
+        val hasFileChangeCard =
+            visibleMessages.any { message ->
+                message.kind == CodexMessageKind.fileChange
+            }
+        if (!hasFileChangeCard) return@LaunchedEffect
+        emittedFileChangeCardMission = true
+        AppContainer.betaEngagementRepository.recordMissionEvent(
+            eventType = "file_change_card_checked",
+            screen = "conversation",
+            refreshAfter = false,
+        )
+    }
+    LaunchedEffect(threadId, listState, totalMessagesCount, emittedLongThreadScrollMission) {
+        if (emittedLongThreadScrollMission || totalMessagesCount < BETA_LONG_THREAD_MESSAGE_THRESHOLD) return@LaunchedEffect
+        val initialIndex = listState.firstVisibleItemIndex
+        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (firstIndex, isScrolling) ->
+                if (!isScrolling || emittedLongThreadScrollMission) return@collect
+                val scrolledEnough = kotlin.math.abs(firstIndex - initialIndex) >= BETA_LONG_THREAD_SCROLL_DISTANCE_ITEMS
+                if (!scrolledEnough) return@collect
+                emittedLongThreadScrollMission = true
+                AppContainer.betaEngagementRepository.recordMissionEvent(
+                    eventType = "scroll_long_thread_checked",
+                    screen = "conversation",
+                    refreshAfter = false,
+                )
+            }
+    }
+}
+
+@Composable
+private fun TurnConversationOverlaySheets(
+    repository: CodexRepository,
+    threadId: String,
+    activeThread: CodexThread?,
+    gitCwd: String?,
+    isThreadRunning: Boolean,
+    sending: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    showForkThreadSheet: Boolean,
+    forkingThread: Boolean,
+    onShowForkThreadSheetChange: (Boolean) -> Unit,
+    onForkingThreadChange: (Boolean) -> Unit,
+    onLastErrorChange: (String?) -> Unit,
+    showFeedbackDialog: Boolean,
+    onDismissFeedbackDialog: () -> Unit,
+    showWorktreeHandoffSheet: Boolean,
+    isHandingOffWorktree: Boolean,
+    loadedGitBranchSummary: com.remodex.mobile.data.GitBranchDisplaySummary?,
+    defaultReviewBaseBranch: String?,
+    localWorktreeHandoffTargetPath: String?,
+    worktreeHandoffError: String?,
+    onDismissWorktreeHandoffSheet: () -> Unit,
+    onConfirmWorktreeHandoff: (String?) -> Unit,
+    showPlanDetailsSheet: Boolean,
+    planDetailsMessage: com.remodex.mobile.core.model.CodexMessage?,
+    visiblePlanAccessoryMessage: com.remodex.mobile.core.model.CodexMessage?,
+    onDismissPlanDetailsSheet: () -> Unit,
+    onApplyPlan: () -> Unit,
+    fullTimelineMessage: com.remodex.mobile.core.model.CodexMessage?,
+    onDismissFullTimelineMessage: () -> Unit,
+) {
     com.remodex.mobile.ui.turn.ForkThreadActionSheet(
         visible = showForkThreadSheet,
         projectPath = activeThread?.cwd,
         inProgress = forkingThread,
         onDismiss = {
-            if (!forkingThread) showForkThreadSheet = false
+            if (!forkingThread) onShowForkThreadSheetChange(false)
         },
         onConfirm = {
             scope.launch {
-                forkingThread = true
+                onForkingThreadChange(true)
                 runCatching {
                     val forked = repository.forkThread(threadId, targetProjectPath = activeThread?.cwd)
                     repository.setActiveThreadId(forked.id)
-                    showForkThreadSheet = false
-                    lastError = null
+                    onShowForkThreadSheetChange(false)
+                    onLastErrorChange(null)
                 }.onFailure { e ->
-                    lastError = com.remodex.mobile.ui.turn.formatTurnSendError(e, context)
+                    onLastErrorChange(com.remodex.mobile.ui.turn.formatTurnSendError(e, context))
                 }
-                forkingThread = false
+                onForkingThreadChange(false)
             }
         },
     )
     if (showFeedbackDialog) {
         com.remodex.mobile.ui.turn.TurnFeedbackDialog(
-            onDismiss = { showFeedbackDialog = false },
-            onSubmit = {
-                showFeedbackDialog = false
-            },
+            onDismiss = onDismissFeedbackDialog,
+            onSubmit = { onDismissFeedbackDialog() },
         )
     }
     com.remodex.mobile.ui.turn.WorktreeHandoffActionSheet(
@@ -2306,34 +2490,20 @@ fun TurnConversationPane(
         associatedWorktreePath = repository.associatedManagedWorktreePathFor(threadId),
         hasAssociatedWorktree = repository.associatedManagedWorktreePathFor(threadId) != null,
         errorMessage = worktreeHandoffError,
-        onDismiss = {
-            if (!isHandingOffWorktree) showWorktreeHandoffSheet = false
-        },
-        onConfirm = { selectedBaseBranch ->
-            handoffCurrentThread(selectedBaseBranch)
-        },
+        onDismiss = onDismissWorktreeHandoffSheet,
+        onConfirm = onConfirmWorktreeHandoff,
     )
     com.remodex.mobile.ui.turn.PlanDetailsActionSheet(
         visible = showPlanDetailsSheet,
         message = planDetailsMessage ?: visiblePlanAccessoryMessage,
         canApplyPlan = !isThreadRunning && !sending,
-        onDismiss = {
-            showPlanDetailsSheet = false
-            planDetailsMessage = null
-        },
-        onApplyPlan = {
-            applyPlanToComposer()
-            if (!hasComposerDraftContent) {
-                showPlanDetailsSheet = false
-                planDetailsMessage = null
-            }
-        },
+        onDismiss = onDismissPlanDetailsSheet,
+        onApplyPlan = onApplyPlan,
     )
     FullTimelineMessageSheet(
         message = fullTimelineMessage,
-        onDismiss = { fullTimelineMessage = null },
+        onDismiss = onDismissFullTimelineMessage,
     )
-}
 }
 
 @Composable
@@ -2348,29 +2518,41 @@ private fun FullTimelineMessageSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+        val chunks =
+            remember(message) {
+                val raw = message.visibleAssistantText().trim()
+                val full = if (message.role == CodexMessageRole.user) displayUserMessageBody(raw, message.attachments) else raw
+                if (full.isBlank()) {
+                    emptyList()
+                } else {
+                    com.remodex.mobile.ui.agent.splitAssistantMarkdownForTimeline(full)
+                }
+            }
+        val assistantProse = message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.turn_message_full_sheet_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            TurnRichMarkdownBody(
-                markdown = remember(message) {
-                    val text = message.visibleAssistantText().trim()
-                    if (message.role == CodexMessageRole.user) displayUserMessageBody(text) else text
-                },
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth(),
-                keyPrefix = "full-${message.id}",
-                assistantProse = message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat,
-            )
+            item(key = "full-sheet-title") {
+                Text(
+                    text = stringResource(R.string.turn_message_full_sheet_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            itemsIndexed(
+                items = chunks,
+                key = { index, _ -> "full-${message.id}-chunk-$index" },
+            ) { index, chunk ->
+                TurnRichMarkdownBody(
+                    markdown = chunk,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyPrefix = "full-${message.id}-$index",
+                    assistantProse = assistantProse,
+                )
+            }
         }
     }
 }

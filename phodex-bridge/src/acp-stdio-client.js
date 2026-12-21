@@ -8,9 +8,10 @@ function acpError(code, message, stage, cause, data) {
 }
 
 class AcpStdioClient extends EventEmitter {
-  constructor({command, args = ['acp'], cwd, env = process.env, timeoutMs = 30000, maxFrameBytes = 2 * 1024 * 1024}) {
+  constructor({command, args = ['acp'], cwd, env = process.env, timeoutMs = 30000, maxFrameBytes = 2 * 1024 * 1024,
+    maxImagePromptBytes = maxFrameBytes}) {
     super();
-    Object.assign(this, {command, args, cwd, env, timeoutMs, maxFrameBytes});
+    Object.assign(this, {command, args, cwd, env, timeoutMs, maxFrameBytes, maxImagePromptBytes});
     this.pending = new Map();
     this.sequence = 0;
     this.stderr = '';
@@ -109,7 +110,11 @@ class AcpStdioClient extends EventEmitter {
     if (this.failure) throw this.failure;
     if (!this.child || this.child.stdin.destroyed) throw acpError('NOT_CONNECTED', 'ACP is not connected', 'write');
     const frame = JSON.stringify(message) + '\n';
-    if (Buffer.byteLength(frame) > this.maxFrameBytes) throw acpError('FRAME_TOO_LARGE', 'Outgoing ACP frame exceeds limit', 'write');
+    const imagePrompt = message.method === 'session/prompt' && Array.isArray(message.params?.prompt)
+      && message.params.prompt.some(block => block?.type === 'image');
+    if (Buffer.byteLength(frame) > (imagePrompt ? this.maxImagePromptBytes : this.maxFrameBytes)) {
+      throw acpError('FRAME_TOO_LARGE', 'Outgoing ACP frame exceeds limit', 'write');
+    }
     this.child.stdin.write(frame, cause => { if (cause) this.fail(acpError('WRITE_FAILED', 'Cannot write ACP frame', 'write', cause)); });
   }
   request(method, params = {}, {timeoutMs = this.timeoutMs} = {}) {

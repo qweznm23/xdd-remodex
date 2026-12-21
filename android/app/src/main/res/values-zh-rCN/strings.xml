@@ -100,6 +100,8 @@
     <string name="turn_attachment_camera_permission_denied">拍照需要相机权限。</string>
     <string name="turn_send_cd">发送</string>
     <string name="turn_steer_cd">追加指令</string>
+    <string name="agy_steer_changed">当前轮次已切换或结束，未插入指令。请先查看队列，避免重复发送。</string>
+    <string name="agy_steer_waiting">请先点顶栏的问答按钮回答问题，消息会保留在队列中。</string>
     <string name="turn_steer_edit_cd">编辑追加指令</string>
     <string name="turn_steer_delete_cd">删除追加指令</string>
     <string name="turn_voice_mic_cd">语音输入</string>
@@ -238,6 +240,9 @@
         <item quantity="other">%d 个会话</item>
     </plurals>
     <string name="sidebar_tab_chats">会话</string>
+    <string name="thread_link_missing">当前服务器没有找到这条会话，请核对连接的设备或查看归档。</string>
+    <string name="thread_link_disconnected">请先连接服务器，再打开会话。</string>
+    <string name="thread_link_failed">打开会话失败，请稍后重试。</string>
     <string name="sidebar_terminal">终端</string>
     <string name="sidebar_chat">聊天</string>
     <string name="sidebar_quick_chat">快速聊天</string>

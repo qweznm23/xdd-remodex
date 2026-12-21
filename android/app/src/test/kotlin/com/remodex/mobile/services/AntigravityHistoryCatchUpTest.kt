@@ -331,6 +331,36 @@ class AntigravityHistoryCatchUpTest {
         }
     }
 
+    @Test
+    fun oldIdleHistoryAndStatusCannotClearLiveContinuationWithSameTurnId() = runTest {
+        val id = "antigravity:desktop:continued"
+        val turn = "$id:step:15"
+        val service = createTestService(id)
+        try {
+            service.testRpcRequestHandler = { method, _ ->
+                when (method) {
+                    "thread/read" -> RPCMessage.success(null, JSONValue.Obj(mapOf(
+                        "thread" to JSONValue.Obj(mapOf("id" to JSONValue.Str(id),
+                            "status" to JSONValue.Obj(mapOf("type" to JSONValue.Str("idle"))))),
+                    )))
+                    "thread/items/list", "thread/turns/list" -> {
+                        service.noteTurnStarted(id, turn)
+                        RPCMessage.success(null, JSONValue.Obj(mapOf(
+                            "data" to JSONValue.Arr(emptyList()), "nextCursor" to JSONValue.Null,
+                        )))
+                    }
+                    else -> error("Unexpected RPC $method")
+                }
+            }
+            service.syncThreadHistoryInternal(id, force = true)
+            assertEquals(turn, service.runningTurnIdByThread.value[id])
+            assertFalse(service.refreshInFlightTurnStateInternal(id, propagateFailure = true))
+            assertEquals(turn, service.runningTurnIdByThread.value[id])
+        } finally {
+            service.scope.cancel()
+        }
+    }
+
     private fun createTestService(threadId: String): CodexService {
         val type = Class.forName("sun.misc.Unsafe")
         val unsafe = type.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)

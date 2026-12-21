@@ -7,6 +7,11 @@
     <string name="session_info_continue_desktop">在电脑上继续</string>
     <string name="session_info_quota">本周剩余</string>
     <string name="session_info_context">上下文已用</string>
+    <string name="turn_tokens_short">本轮 %1$s</string>
+    <string name="turn_tokens_title">Token 用量</string>
+    <string name="turn_tokens_exact">本轮消耗 %1$,d Token</string>
+    <string name="turn_tokens_scope">包含本轮各次模型调用的输入和输出，输入中包括命中缓存的上下文。</string>
+    <string name="session_info_total_tokens">本会话累计 %1$,d Token</string>
     <string name="session_info_approval">等待授权</string>
     <string name="session_info_refresh">刷新会话</string>
     <string name="session_info_connecting">正在连接…</string>

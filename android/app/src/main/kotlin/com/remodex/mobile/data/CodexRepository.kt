@@ -373,6 +373,12 @@ interface CodexRepository {
     fun associatedManagedWorktreePathFor(threadId: String): String?
 
     /** Invia messaggio utente con `turn/start` (input item `type: text`). */
+    suspend fun startComposerTurn(threadId: String, deviceId: String?, turn: QueuedTurnDraft, retry: Boolean) {
+        startTurn(threadId, turn.text, turn.attachments, turn.skillMentions, turn.fileMentions, turn.collaborationMode, turn.id)
+    }
+
+    suspend fun discardFailedSend(threadId: String, deviceId: String?, messageId: String): Boolean = false
+
     suspend fun startTurn(
         threadId: String,
         text: String,

@@ -31,6 +31,7 @@ internal suspend fun CodexService.ensureThreadResumedInternal(
         return _threads.value.find { it.id == tid }
     }
 
+    val beforeResume = _threads.value.firstOrNull { it.id == tid }
     val generation = expectedGeneration
     val normalizedPreferred =
         CodexThread.normalizeProjectPath(preferredProjectPath?.trim()?.takeIf { it.isNotEmpty() })
@@ -80,10 +81,16 @@ internal suspend fun CodexService.ensureThreadResumedInternal(
     if (threadEl.map["runtimeSettings"]?.objectValue == null) synchronized(threadRuntimeSelection) {
         threadRuntimeSelection.observeSnapshot(tid, runtimeSelectionForThread(tid), result.map, settingsBefore)
     }
-    val live = applyAuthoritativeProjectPathToServerThread(decoded.copy(syncState = CodexThreadSyncState.live))
+    val current = _threads.value.firstOrNull { it.id == tid }
+    val statusChanged = current != null && (current.waitingOnUserInput != beforeResume?.waitingOnUserInput ||
+        current.runtimeStatus != beforeResume?.runtimeStatus)
+    val resumed = if (statusChanged && current != null) {
+        decoded.copy(runtimeStatus = current.runtimeStatus, waitingOnUserInput = current.waitingOnUserInput)
+    } else decoded
+    val live = applyAuthoritativeProjectPathToServerThread(resumed.copy(syncState = CodexThreadSyncState.live))
     publishThreads(upsertThreadRow(_threads.value, live))
     confirmAuthoritativeProjectPathIfNeeded(tid, live.normalizedProjectPath, authoritativeProjectPathByThreadId)
-    rehydrateRunningTurnFromThreadRead(tid, threadEl.map)
+    if (!statusChanged || current?.runtimeStatus == com.remodex.mobile.core.model.ThreadRuntimeStatus.Active && decoded.runtimeStatus == current.runtimeStatus) rehydrateRunningTurnFromThreadRead(tid, threadEl.map)
     resumedThreadIds.add(tid)
     return live
 

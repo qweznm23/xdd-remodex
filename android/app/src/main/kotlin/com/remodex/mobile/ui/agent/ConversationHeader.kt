@@ -99,6 +99,7 @@ fun ConversationHeader(
     onRefreshConversation: (() -> Unit)? = null,
     environment: (@Composable () -> Unit)? = null,
     refreshingConversation: Boolean = false,
+    waitingForAnswer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var overflowExpanded by remember { mutableStateOf(false) }
@@ -135,13 +136,13 @@ fun ConversationHeader(
                 }
                 if (pathSubtitle != null) {
                     Text(pathSubtitle, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.StartEllipsis)
                 }
             }
         },
         actions = {
             ConversationQuestionAction(threadId) {
-                if (running) {
+                if (running && !waitingForAnswer) {
                     val thinking = stringResource(R.string.turn_top_bar_thinking)
                     CircularProgressIndicator(
                         modifier = Modifier.padding(end = 6.dp).size(16.dp).semantics { contentDescription = thinking },

@@ -700,6 +700,18 @@ fix171 将内存行的已用量和系统可用总量固定为 GiB，保留一位
 - 构建／依赖 → 未调整 Android 工具链、JVM、依赖或资源限制。`fix217`／234，桥接侧 9 个核心测试套件共 187 项单测全通过（含 `antigravity-prediction.test.js` 同 `turnId` 续跑刷新与早期进度剔除验证），并已热更新 `antigravity-prediction.js` 与 `antigravity-runtime.js` 重启 `remodex-test-bridge.service`（PID `2147405`）；Android 新增 `ComposerPredictionsTest`（2 项）与 `ThreadTurnSnapshotTest.fetchLatestTurnSnapshot_extractsTurnRevisionFromSummaryMetadata`（1 项），全量 Release 192 套件 1194 项单测（含跨语言 Node 联测）全通过、零失败零错误零跳过，`lintVitalRelease`、R8 压缩与签名打包通过（`app-release.apk`，`8,564,205` 字节）；未重跑完整 lint，未做真机实测。
 - 待验收 → 实体手机升级 `fix217` 后重新打开已由后台唤醒完成交付的 `CarPlay` 等 AGY 会话及新建长后台任务轮次，确认不再提示向助手索要已交付的安装包，而是围绕最终交付结果预测真机测试／提交等后续操作。
 
+### fix218：接入 Antigravity 运行中原生立即插话（`turn/steer`）并修复排队异常恢复卡死（2026-12-11）
+
+- 入口／选择 → 双端协同实现 Antigravity 运行中立即插话与排队队列容错（未改动 UI 控件样式）：① 桥接 `antigravity-native-catalog.js` 在 `sendOwnerMessage` 与 `createNativeMessageSender` 接入 `SendUserCascadeMessage` 原生 `deliveryStrategy`（插话传 `MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION`）与 `clientMessageId`，并增强多 owner 查找（优先唯一 active、多 active 明确拒发带 `notSubmitted: true`）；② `bridge.js` 转发 `antigravityRuntime.handleRequest` 错误时完整保留 `error.data`（含 `notSubmitted` 与 `errorCode`）；③ `antigravity-runtime.js` 抽取共享 `probeSubmittedUserStep` 并新增 `steerTurnForSession` 接管 `turn/steer`（校验会话/状态/`expectedTurnId` 且失败必带 `notSubmitted: true`；发送后 150ms 内若新 `USER_INPUT` 已出队则收尾旧 mirror 并切换新 `:step:<N>` turn；若长工具尚未结束则先广播 `:agy-steer-pending:` 乐观气泡，待 Next Invocation 出现后自然切换权威 turn）；④ Android `RemoteTurnQueue.steer` 保护 `withdraw` 异常不残余 `held` 副本、附带 `clientUserMessageId`，且对 `-32601` 或明确 `notSubmitted = true` 拒绝自动回退为普通待排队项重入同步队列（仅网络超时等未知状态保留 `held = true`「请核对会话后再恢复」）；⑤ `HistoryMessageMerge` 与 `MessageTimelineStore.appendMirroredUser` 新增 `:agy-steer-pending:` 至权威 `:step:<N>:user` 单向升级匹配，并在升级时规范重排确保插话气泡位于旧轮工具行之后、新轮回复之前。
+- 构建／依赖 → 未调整 Android 工具链、JVM、依赖或资源限制。`fix218`／235，`make test-server` 全通过（`phodex-bridge` 1125 项中通过 1116 项、跳过 9 项、失败 0 项，含新增 `sendOwnerMessage`、`turn/steer` 立即/延迟/拒绝 3 用例及 `bridge` `error.data` 集成用例；`auth-profiles-test.py` 83 项全通过；`relay` 51 项全通过），并已备份至 `backup-pre-fix218/` 后热部署重启 `remodex-test-bridge.service`（PID `3771116`，`active/running`）；Android 新增 `TurnDraftQueueStoreTest.unsubmittedSteerRejectionRestoresItemToActiveQueueWithoutRecoveryLock` 与 `MessageTimelineStoreTest.antigravityPendingSteerBubbleUpgradesInPlaceAfterOldTurnToolsWithoutDuplication`，全量 Release 193 套件 1208 项单测（含跨语言 Node 联测）全通过、零失败零错误零跳过，`lintVitalRelease`、R8 压缩与签名打包通过（`app-release.apk`，`8,568,697` 字节），并经 `publish-android.sh --publish` 发布本机更新通道；未重跑完整 lint，未做真机实测。
+- 待验收 → 实体手机升级 `fix218` 后在 Antigravity 会话执行长命令期间发送队列消息并点击「立即插话（Steer）」，确认：① 不再报 `-32601: Antigravity does not support turn/steer` 且不再卡死在「请核对会话后再恢复」；② 插话气泡立即可见，且在长工具步骤结束后单条原地衔接新轮回复无重复。
+
+### fix219：消除 Antigravity 模型越界 `<SYSTEM_MESSAGE>` 幻觉刷屏、长回复分块重复截断与回到底部按钮遮挡步骤卡片（2026-12-12）
+
+- 入口／选择 → ① 服务端 `antigravity-runtime.js`（`HISTORY_FORMAT_VERSION = 10`）新增 `sanitizeAgyAssistantReply`，在 `readStorage`、`applyDesktopSteps` 实时轮询与 `projectDesktopStepSlice` 历史切片投影中识别并剥离 `!inFence` 状态下的角色越界前缀与系统唤醒信封（可选 `用户`/`User`/`USER` + `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.` 及流式尾部半截前缀），并在实时流命中完整越界头时立即将对应 `agentMessage` 收口为 `completed` 结束无谓等待；② Android `HistoryMessageMerge` 新增 `stripHallucinatedAntigravitySystemTail` 并在 `normalize`/`merge`/`mergeAssistantChatDuplicate` 自动净化本地已落盘的 `antigravity:` 脏缓存；③ `TimelineMessageGrouping` 新增 `TIMELINE_ASSISTANT_INLINE_COLLAPSE_CHARS = 24_000`，仅在超过 2.4 万字时保留单个 `Single` 供折叠，不再为巨型内容拆出几十个 `MessageChunk`；④ `TurnMessageRow` 新增 `isAssistantTimelineChunkId` 禁止对已分块内容二次截断（消除「18 行 → 查看更多 → 18 行 → 查看更多」碎片），同时将单条长回复折叠阈值调至 160 行 / 24,000 字（折叠预览 36 行 / 3,200 字，闭合代码围栏）；⑤ `TurnConversationPane` 将 `JumpToLatestButton` 从 `Alignment.BottomCenter` 移至 `Alignment.BottomEnd`（避让 `AntigravityStepsCard` 步骤正文），并将 `FullTimelineMessageSheet` 升级为 `LazyColumn` 分块懒渲染 `TurnRichMarkdownBody`。
+- 构建／依赖 → 未调整 Android 工具链、JVM、依赖或资源限制。`fix219`／236，`make test-server` 全通过（`phodex-bridge` 1126 项中通过 1117 项、跳过 9 项、失败 0 项，含新增 `antigravity-sync.test.js` 越界系统消息净化与代码围栏保留用例；`auth-profiles-test.py` 83 项全通过；`relay` 51 项全通过），已备份至 `backup-pre-fix219/` 并热部署重启 `remodex-test-bridge.service`（PID `3856105`，`active/running`）；Android 更新/新增 `TimelineMarkdownCacheTest`、`TimelineMessageGroupingTest` 与 `MessageTimelineStoreTest` 用例，带 `REMODEX_TEST_NODE=/usr/local/bin/node` 全量 Release 193 套件 1210 项单测全通过、零失败零错误零跳过，`lintVitalRelease`、R8 压缩与签名打包通过（`app-release.apk`，`8,585,077` 字节），并经 `publish-android.sh --publish` 发布至本机更新通道（`sha256: 8d795dad62ee7a03866c87e539e29bcc8cb8be5477bfbec81794e2bc0938897e`）；未重跑完整 `lint`，未做真机实测与 TalkBack 核验。
+- 待验收 → 实体手机升级 `fix219` 后在浅深色模式与大字体下重新打开 `carplya功能开发` 等会话验证：① 此前 170KB 伪造 `dexdump` 幻觉尾巴与多余碎片「查看更多」消失，只保留正常回复；② 24~160 行正常长回复连续展示，超过 160 行或 2.4 万字的消息仅在文末出现唯一一个「查看更多」，点开底部弹层流畅懒加载；③ 存在 `AntigravityStepsCard` 且上滑查看历史时，右下角回到底部 `↓` 按钮不再遮挡步骤文字。
+
 ### fix192：AGY 访问权限、对话顶栏标识、审批归属与官方风格模型选择（2026-12-07）
 
 - 入口／选择 → `ConversationHeader` 在 AGY 会话标题前复用侧栏同款 `Icons.Outlined.AutoAwesome`（✦）紧凑标识（不写死 Gemini，兼容 Claude）；`MainShell` 审批弹窗顶部补充 `Codex / Antigravity · 会话标题` 归属行；`SessionEnvironmentSections` 对 AGY 会话隐藏 Codex Cloud 入口并开放访问权限切换（`On-Request` / `Full Access`）；`ComposerModelSheet` 在新建草稿双来源时以原生 `FilterChip` 切换 `Codex / Antigravity`，并按官方 ACP `configOptions` 将 AGY 20 个平铺项合并为基座模型行 + 复用底部 `ComposerEffortSlider`（`Low / Medium / High / Extra`）。
@@ -710,3 +722,100 @@ fix171 将内存行的已用量和系统可用总量固定为 GiB，保留一位
 
 - 侧栏会话长按菜单复用 DropdownMenuItem，已归档会话页在恢复按钮旁使用独立的 IconButton。永久删除使用主题错误色和 DeleteForever 图标，本机移除保留独立入口。两处共用 RemodexAlertDialog 和 DialogConfirmButton，展示目标标题、影响范围与不可恢复提示。
 - fix217 / 234，未修改依赖或工具链。Release 单测 1,203 项通过，lintVitalRelease 通过。小米真机覆盖安装本地签名 Release（含 #1），在配对主机上创建两条临时会话，验证长按归档、移出归档、取消删除、普通与已归档会话永久删除。刷新列表后两条会话均未再出现，主机索引及会话文件已移除。未验收完整 lint、浅深色切换、大字体、TalkBack、滚动与流式更新。
+
+### 账户与授权 · 分享授权文件
+
+- 当前授权和编号库授权在「令牌时间与文件」沿用同一 RemodexDropdownMenu，新增 DropdownMenuItem。RemodexAlertDialog 展示目标、登录风险和 5 分钟读取时限，DialogConfirmButton 确认后调用 Android 系统分享，进度与错误复用对应文件的 AuthActionFeedback。
+- 2026-12-12，未改工具链和版本号。Release 单测 1,216 项通过，lintVitalRelease 通过。Android 15 ReDroid 用两个临时测试应用和编译后的分享组件验证跨应用读取 64 KiB 样本、重复读取和拒绝写入，覆盖无法挂载代理描述符时的只读流。未使用真实凭据，未在真机验收分享面板、正常挂载路径、浅深色、大字体或 TalkBack，未执行完整 lint。
+
+### 账户与授权 · 单账号详情审计
+
+- 列表按一个当前账号展示，关联库副本在详情分开展开。两类账号在同一底部弹层内使用额度卡、余额与重置卡、授权文件卡。原生 IconButton 分享，DropdownMenuItem 保留检查和导出，移除操作单独分区。刷新令牌与切换账号使用 RemodexAlertDialog，取消后保留详情。
+- 刷新当前文件或导出关联副本后只读回查库版本。回查失败独立提示，旧版本的文件、额度操作提示随版本切换清理。运行邮箱与文件冲突时不将运行额度显示到磁盘文件名下。
+- 2026-12-12，make android-check 通过，Release 单测 1,219 项，lintVitalRelease 通过。Android 15 ReDroid 采用独立测试包和模拟数据，检查浅深色、1.5 倍字号、文件菜单以及分享、刷新和切换确认框。浅深色取消切换前后详情截图分别一致。未执行真实账号切换、刷新、卡券使用、真机 TalkBack、完整 lint 或发布。
+
+### 账户与授权 · 方案 A 半屏详情
+
+- 账号列表从独立当前卡和多行操作区改为统一列表。每行保留身份和周剩余量，右侧可查询备用授权额度。待核验账号不显示当前标识和运行额度，未查询与 0% 分开显示。
+- 单账号详情改用随内容调整高度的 RemodexModalBottomSheet。两列显示周与 5 小时剩余量，保留其他有效窗口。余额、重置卡、文件与登录信息使用可展开行，文件错误及恢复入口留在折叠区外。备用账号底部并列分享与切换，当前文件和库副本分别提供分享确认。别名、刷新 Token、编辑和维护操作按角色与桥接能力使用锚定菜单。
+- Android 15 ReDroid 独立测试包使用虚拟账号。验证浅色、深色及 1.5 倍字号下的列表、当前与备用详情、取消切换保留原弹层，检查未查额度到手动查询、文件信息和余额展开、菜单、分享及刷新确认。中途模拟器低内存回收过测试进程，错峰重测通过。没有执行真实凭据分享、轮换、切换或重置卡操作。未做实体手机、TalkBack、完整 lint 或发布。
+- 2026-12-12，指定 REMODEX_TEST_NODE 后 make android-check 通过。Release 单测 1,220 项全部通过，含 39 项授权状态测试和跨端握手测试，lintVitalRelease 通过。未修改构建工具或依赖。
+
+### 2026-12-13 Markdown 文件预览
+
+- 工作区文本弹层与 ZIP 内的 Markdown 从等宽源码显示改用现有 M3 Markdown 渲染器和懒加载列表，复用聊天的横滑表格。原生 TextButton 在源码与预览间切换，复用已读取的文本。普通文本仍显示原文。长文件按原分页独立解析，跨页块可能不完整。
+- make android-check 通过，Release 单测 1,222 项通过，lintVitalRelease 通过。ReDroid 独立 debug 测试包用模拟的数据接口打开仓库 README，验证浅色、1.5 倍字号、源码往返和普通 txt。深色 ZIP 条目验证标题、列表、表格、代码和源码切换。未验证真实桥接传输、实体机、TalkBack 或完整 lint，未发布。
+
+### 2026-12-13 Markdown 预览顶部精简
+
+- 工作区 MD 预览从文件名、路径和大小的多行布局改成单行。文件名用 TextButton 打开项目锚定弹层，查看可选取的完整路径与文件大小。源码切换、下载、分享、关闭保留独立 IconButton。ZIP 成员沿用已有的单行顶栏。
+- Android 15 ReDroid 独立 debug 测试包使用模拟接口，浅色 README 在 320 dpi 下正文标题顶部从 533 px 上移到 397 px。1.5 倍字号下从 542 px 上移到 397 px。已验证深色长路径详情、返回收起、源码往返、普通文本和 ZIP 内 Markdown。未做实体手机、TalkBack 或真实下载分享测试。
+- make android-check 通过，Release 单测 1,222 项全部通过，lintVitalRelease 通过。未跑完整 lint，未发布。
+- 后续发布 fix222（239）到 App 内更新。make android-release 通过，1,222 项单测无失败或跳过，lintVitalRelease 与签名验证通过。10004/updates 与 19093 的更新清单、完整 APK 和分段下载均已回读验证。
+
+### 2026-12-14 Codex 对话页累计 Token
+
+- ConversationHeader 在标题下用 M3 labelSmall 与工作目录同行显示会话累计用量，保留路径点击和中间省略。会话信息菜单显示完整数字，独立保留上下文百分比。未报告累计值时隐藏，Antigravity 沿用原界面。沿用 Material 3 1.5.0-alpha14。
+- Android 15 ReDroid（720 × 1600，320 dpi）独立 debug 测试包 com.remodex.mobile.tokenusageqa 使用模拟数据验证浅色、深色和 1.5 倍字号。确认相同上下文下累计值更新、31 亿以上完整数值、无障碍节点包含精确数字、切换至无数据会话后隐藏。已卸载测试包。
+- 真实 Codex 日志与本地桥接读取的累计值和窗口值分别一致。make test-server 首次继承服务端口导致 EADDRINUSE，隔离运行环境后桥接 1,121 项通过、9 项跳过，授权 83 项和中继 51 项通过。make android-check 通过，Release 单测 1,227 项全部通过，lintVitalRelease 通过。未验完整 lint、实体机、TalkBack、真实连接下的 Release 滚动和流式更新。未部署或发布。
+
+### 2026-12-14 对话页按轮查看 Token
+
+- 取代上节标题栏用量布局。ConversationHeader 为项目路径保留整行，超宽时从开头省略，仍可点击查看完整路径。MessageList 在运行状态行显示本轮进度，回复结束后在最后一个分段下方显示一次本轮简写。有工具分组时用时沿用活动详情行。使用 M3 TextButton 和项目 RemodexAlertDialog，点开查看精确的本轮消耗与会话累计。右上角会话信息仍显示累计值。
+- 用同一会话的真实日志对照累计差值与按轮统计，重复报告不叠加。历史按最近的日志窗口恢复，最多保留 128 轮，缺少可信边界或并行归属不明时不展示完成数。统计包含上下文及缓存输入，无法单独计量当轮输入的文字。
+- Android 15 ReDroid（720 × 1600，320 dpi）用独立 debug 包 com.remodex.mobile.tokenusageqa 模拟普通回复、工具分组和运行中状态。浅色、深色和 1.5 倍字号均验证简写及点击后精确数字。浅色验证运行中 110K 更新至 220K，切换会话后未串用量。已卸载测试包。未验实体机、TalkBack、完整 lint 或真实连接下的 Release 流式与滚动。未部署或发布。
+- 隔离线上服务端口后 make test-server 通过，桥接 1,125 项通过、9 项跳过，授权 83 项及中继 51 项通过。make android-check 通过，Release 单测 1,230 项无失败或跳过，lintVitalRelease 通过。构建期间调整的路径开头省略效果另由最终 debug 包验证。
+
+### fix224：Antigravity 运行中任务状态提示、前后台区分与单任务管控（2026-12-14）
+
+- 入口／选择 → 双端接入 Antigravity 原生 `ListBackgroundTasks` 与 `CancelCascadeSteps`：① 输入栏上方挂载 `AntigravityBackgroundTasksAccessory`，复用紧凑 `Surface` 状态横幅与原生 `Icon`／`CircularProgressIndicator` 实时展示当前执行／后台挂起任务数量与标题；② 点击横幅弹出 `RemodexModalBottomSheet`（`AntigravityBackgroundTasksSheet`），以语义徽章区分「当前执行」（`foreground`）、「后台常驻」（`background` 且 `isDaemon = true`）与「挂在后台」（`background` 且已从当前轮次脱离），展示运行时长、16 KiB 有界任务输出预览（服务端限制仅读取会话 `.system_generated/tasks/` 目录），并以 `RemodexAlertDialog` 确认单任务停止，同时确保 `background` 任务不阻塞 `idle` 会话继续发送或预测；③ 同步将 `TurnConversationPane` 拆出 `TurnConversationMissionEffects` 与 `TurnConversationOverlaySheets` 两个私有 `@Composable` 子组件，缓解单函数过大引起的 Kotlin 编译优化内存峰值。
+- 构建／依赖 → 未调整 Android 工具链、JDK、Gradle、依赖或 JVM 内存参数。`fix224`／`241`（`0.1.7-ws-fix224`），`REMODEX_TEST_NODE=/usr/local/bin/node make android-release` 全通过：Release 197 套件 1,230 项单测（含新增 `AntigravityBackgroundTasksAccessoryTest` 2 项与跨端 `SecureHistoryReceiveTest` 17 项）全部通过、0 失败 0 错误 0 跳过，`lintVitalRelease`、R8 压缩与签名打包通过（`app-release.apk`，`8,643,826` 字节，`sha256: c493cccd5e5be4f02b1c8feb8dbde51e91618b817183d618c0c3c10669b938d1`），已热更新部署 `phodex-bridge` 并重启 `remodex-test-bridge.service`（PID `3808985`，`active/running`），且经 `publish-android.sh --publish` 发布本机更新通道；未重跑完整 `lint`，未做实体真机与 TalkBack 核验。
+- 待验收 → 实体手机更新至 `0.1.7-ws-fix224` 后，打开含后台常驻服务（如 10021 下载服务）或当前执行命令的 Antigravity 会话，确认输入栏上方显示对应分类提示、点开底部弹层可预览实时耗时与日志片段、确认停止单个任务不干扰常驻后台且在空闲会话中可正常续发对话。
+
+### 2026-12-16 · AGY 会话队列追加指令
+
+- 入口与状态 → 会话队列的「追加指令」。原先先撤下队列项，轮次不一致后在输入栏上方常驻 RPC 文本。
+- 交互 → 沿用队列图标与顶栏问答入口。存在待答请求时用系统短提示引导处理，保留队列。插话前只请求最新一轮的状态和编号，目标变化时停止操作并刷新状态。仅对明确未提交的轮次冲突显示短提示，原始异常保留在诊断日志中。
+- 验证 → 31 项定向测试通过。make android-check 通过，Release 单测 1,237 项通过，lintVitalRelease 通过。未调整构建依赖，未做完整 lint、签名打包、真机亮暗色、大字体或 TalkBack 验收。
+
+### 2026-12-16 · fix226 阻塞问答与异步问答
+
+- 会话活动行曾在等待用户回答时继续播放处理动画。现在由会话的 activeFlags 标记决定显示状态，沿用原活动行的列表标识。等待时使用带文字的 M3 TextButton，图标继承内容色，点按直达当前会话的实时问答。没有表单时显示静态提示，避免跳到历史问题。异步问答保留顶栏入口和正常活动提示。
+- 阻塞期间保留停止、排队、队列编辑，收起插话操作。恢复执行后可继续插话。旧状态、过期轮次和已明确拒收的插话有单独的回归测试。
+- 验证结果为 Android Release 单测 1,240 项通过，lintVitalRelease 通过，按本机桥接部署内容验证的 63 项 Antigravity 测试通过。没有做完整 lint、真机交互、浅深色、大字体、TalkBack 或帧时间验收。
+
+### 2026-12-16 · 会话列表单行显示
+
+- 置顶、最近、项目分组、搜索和归档共用 SidebarThreadRow。保留 M3 ListItem 和点击、长按、问答操作。原标题可换行，辅助信息另占一行，现改为单行 Text，标题在前，辅助信息使用较弱的字阶和颜色，末尾省略。时间和状态图标固定在右侧。
+- fix227（244）已发布到 App 内更新。Release 单测 1,240 项通过，含 35 项侧栏测试。lintVitalRelease、签名、两个更新入口的完整和分段下载校验均通过。未跑完整 lint、真机布局、浅深色、大字体、TalkBack 和滚动性能验收。
+
+### 2026-12-16 · fix228 仅限制会话标题为单行
+
+- 修正 fix227 对布局要求的误解。SidebarThreadRow 恢复 fix226 的 M3 ListItem 辅助信息行和右侧状态布局。仅标题 Text 禁止换行并在末尾省略，原有项目名、当前会话信息和归档提示按原条件在第二行展示。
+- fix228（245）已发布到 App 内更新。Release 单测 1,240 项、lintVitalRelease、签名和两个下载入口的完整及分段下载验证通过。未跑完整 lint、真机浅深色、大字体、TalkBack 或帧时间测试。
+
+### 2026-12-19 · Antigravity 交互页面与 Markdown 引用
+
+- 聊天正文独占一行的本地 HTML agent-embed 从标签文字改为现有交互页面卡片，点击后使用应用内 WebView。代码示例保持原样。
+- 工作区 Markdown 预览沿用现有文件底部弹层。图片使用会话图片加载器，纯图片 carousel 使用相册，关联文件可点开并返回原文，源码和下载保留原文。
+- make android-check 通过，Release 单测 1,245 项及 lintVitalRelease 通过。ReDroid 独立测试包用模拟文件接口加载原始 GT HTML，验证动画与模式切换。测试文档验证浅色、深色大字、图片引用、图组第二张全屏、文档与 HTML 跳转及返回。另用已部署的桥接模块离线核对 HTML 和同级、子目录图片读取。未测手机端到端连接、TalkBack 或完整 lint。
+- fix229（246）已发布至 App 内更新。签名与 fix228 一致，两处入口的清单、完整 APK 及分段下载核验通过。
+
+### 2026-12-19 · fix230 聊天正文跳转会话
+
+- 聊天正文原先无法打开 AGY 和 Codex 会话链接。沿用 Markdown 行内链接的样式与点击区，在当前设备内切换会话，未列出时刷新一次。AGY 明确标为无项目的独立会话沿用侧栏「会话」分组。
+- Release 单测 1,249 项、lintVitalRelease 通过。ReDroid 独立测试包使用模拟会话列表和实际正文组件，在浅色及深色 1.5 倍字体下均能点击跨行 AGY 链接，刷新列表并选中目标。另用真实 AGY 目录核对导入、历史和重新加载。未测真机端到端点击、TalkBack 或完整 lint。
+- fix230（247）已发布至 App 内更新，两个入口的清单、完整及分段下载均通过校验。
+
+### 2026-12-20 · fix231 发送失败的消息
+
+- 刷新历史后曾把本地失败气泡追加在末尾。现在按发送时间放回原位置，同一时间保持已有顺序。气泡下使用 M3 TextButton 重试、IconButton 编辑与删除，删除前使用 RemodexAlertDialog 确认。收到可对应到原消息的回执后撤掉失败操作，避免相同文本误匹配。
+- Release 单测 1,253 项、lintVitalRelease 通过。ReDroid 独立测试包使用实际消息行和消息存储，模拟发送回执，检查浅色、深色 1.5 倍字体、重试成功、编辑取回原文、取消删除和确认删除。未在真机验证完整输入法、在线发送、TalkBack 或帧时间，未跑完整 lint。
+- fix231（248）已发布至 App 内更新，两个入口均核对更新清单、完整 APK 与分段下载，已存档前一版更新清单。
+
+### 2026-12-20 · fix232 聊天中的 Antigravity 插件卡片
+
+- 原 Markdown 渲染没有处理独占一行的 plugin-card。现在使用可点击的 Material 3 Card 保留原段落顺序，RemodexAlertDialog 展示插件目录标识及电脑端添加方法。仅按用户操作复制名称，不执行安装或授权。
+- CarPlay 中 Gemini API 和 Kling AI 的标签已在 AGY 原始响应、桥接缓存及本机市场目录交叉核对。用相同标签及示例段落在 ReDroid 独立调试包验证浅色、深色 1.5 倍字体，检查两卡顺序、点击详情、点击复制名称和关闭。未核对系统剪贴板内容、真机、TalkBack 或帧时间。
+- make android-check 通过，含 Release 单测 1,256 项及 lintVitalRelease。未执行完整 lint。
+- fix232（249）正式包已发布至 App 内更新，签名与 fix231 一致。两个入口的更新清单、完整包和分段下载均已验证。

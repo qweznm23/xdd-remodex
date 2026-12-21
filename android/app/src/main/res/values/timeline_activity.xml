@@ -9,4 +9,5 @@
     <string name="activity_changes">Checking changes…</string>
     <string name="activity_search">Searching…</string>
     <string name="activity_reading">Reading files…</string>
+    <string name="activity_waiting_answer">Waiting for your answer</string>
 </resources>

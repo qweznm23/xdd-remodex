@@ -8,6 +8,7 @@ import com.remodex.mobile.core.model.visibleSummaryParts
 
 /** More than this many identical tool rows in a row → one collapsible group. */
 internal const val TIMELINE_TOOL_GROUP_THRESHOLD = 3
+internal const val TIMELINE_ASSISTANT_INLINE_COLLAPSE_CHARS = 24_000
 private const val TIMELINE_ASSISTANT_CHUNK_TARGET_CHARS = 3_200
 private const val TIMELINE_ASSISTANT_CHUNK_MIN_CHARS = 1_600
 
@@ -274,6 +275,7 @@ internal fun CodexMessage.containsOnlyQuestionPrompt(): Boolean {
 private fun CodexMessage.toAssistantTimelineChunks(): List<TimelineListItem.MessageChunk>? {
     if (role != CodexMessageRole.assistant || kind != CodexMessageKind.chat) return null
     if (containsOnlyQuestionPrompt()) return null
+    if (text.length > TIMELINE_ASSISTANT_INLINE_COLLAPSE_CHARS) return null
     val chunks = splitAssistantMarkdownForTimeline(text)
     if (chunks.size <= 1) return null
     return chunks.mapIndexed { index, chunk ->
@@ -539,7 +541,7 @@ private fun collapseAntigravitySystemWorkSegments(
 }
 
 /** For a plain reply, place the duration once after its final chunk. Groups carry their own label. */
-internal fun completedTimingFooters(items: List<TimelineListItem>): Map<String, String> {
+internal fun completedTimingFooters(items: List<TimelineListItem>, includeGrouped: Boolean = false): Map<String, String> {
     val grouped = mutableSetOf<String>()
     val lastReply = mutableMapOf<String, String>()
     for (item in items) {
@@ -556,5 +558,5 @@ internal fun completedTimingFooters(items: List<TimelineListItem>): Map<String, 
             lastReply[message.turnId] = item.stableKey
         }
     }
-    return lastReply.filterKeys { it !in grouped }.entries.associate { (turn, key) -> key to turn }
+    return lastReply.filterKeys { includeGrouped || it !in grouped }.entries.associate { (turn, key) -> key to turn }
 }

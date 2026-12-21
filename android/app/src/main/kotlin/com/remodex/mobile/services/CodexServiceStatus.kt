@@ -8,7 +8,34 @@ import com.remodex.mobile.core.model.UsageStatusRefreshPolicy
 import com.remodex.mobile.core.transport.ConnectionState
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal fun CodexService.handleQuotaProfileResponse(
+    method: String,
+    result: Map<String, JSONValue>,
+    generation: Long,
+) {
+    synchronized(rateLimitRefreshGuard) {
+        if (!sessionReady || generation != connectionGeneration) return
+        when (method) {
+            "account/profiles/switch", "account/profiles/restart", "account/profiles/adopt" -> {
+                if (result["status"]?.stringValue != "restart_scheduled") return
+                val retry = method != "account/profiles/switch"
+                if (retry && rateLimitRefreshGuard.pendingSwitch == null) return
+                val operation = result["operationId"]?.stringValue?.takeIf { it.isNotBlank() } ?: return
+                val profile = (result[if (retry) "expectedProfile" else "profile"]?.stringValue
+                    ?: rateLimitRefreshGuard.pendingSwitch?.profile?.takeIf { retry })?.takeIf { it.isNotBlank() } ?: return
+                clearCodexQuota(RateLimitRefreshGuard.PendingSwitch(operation, profile))
+            }
+            "account/profiles/list" -> {
+                if (!rateLimitRefreshGuard.confirmSwitch(result)) return
+                scope.launch { refreshRateLimitsInternal(expectedGeneration = generation) }
+            }
+        }
+    }
+}
 
 /**
  * Account rate limits (`account/rateLimits/read`, `account/rateLimits/updated`).
@@ -18,7 +45,7 @@ internal fun CodexService.handleRateLimitsUpdatedParams(params: Map<String, JSON
     if (params == null) return
     synchronized(rateLimitRefreshGuard) {
         try {
-            if (!sessionReady || rateLimitRefreshGuard.awaitingReconnect) return
+            if (!sessionReady || rateLimitRefreshGuard.pendingSwitch != null) return
             val incoming = RateLimitPayloadCodec.decodeRateLimitBuckets(params)
             if (incoming.isEmpty()) return
             _rateLimitBuckets.value = RateLimitPayloadCodec.mergeRateLimitBuckets(_rateLimitBuckets.value, incoming)
@@ -55,16 +82,36 @@ internal fun CodexService.shouldAutoRefreshUsageStatusForRepository(threadId: St
         hasResolvedRateLimitsSnapshot = _hasResolvedRateLimitsSnapshot.value,
     )
 
-internal suspend fun CodexService.refreshRateLimitsInternal(force: Boolean = false) {
+internal suspend fun CodexService.refreshRateLimitsInternal(
+    force: Boolean = false,
+    expectedGeneration: Long = connectionGeneration,
+) {
     val ticket = synchronized(rateLimitRefreshGuard) {
-        if (!sessionReady) return
-        val request = rateLimitRefreshGuard.begin(connectionGeneration, force) ?: return
+        if (!sessionReady || expectedGeneration != connectionGeneration) return
+        val request = rateLimitRefreshGuard.begin(expectedGeneration, force) ?: return
         _isLoadingRateLimits.value = true
         request
     }
     var stage = "request"
     var attempts = 0
     try {
+        // Settings may have been closed before its restart poll completed. Reuse the next
+        // foreground/manual refresh to verify the switch, without adding a polling job.
+        if (ticket.verification != null) {
+            stage = "account/profiles/list after switch"
+            attempts = 1
+            val reply = withTimeoutOrNull(30_000L) {
+                sendRequestImpl("account/profiles/list", JSONValue.Obj(emptyMap()))
+            } ?: throw java.util.concurrent.TimeoutException("Timed out at $stage")
+            reply.error?.let { throw CodexServiceError.RpcFailure(it) }
+            val result = reply.result?.objectValue ?: throw CodexServiceError.InvalidResponse("Missing profile list after switch")
+            synchronized(rateLimitRefreshGuard) {
+                if (!sessionReady || !rateLimitRefreshGuard.isCurrent(ticket, connectionGeneration) ||
+                    !rateLimitRefreshGuard.confirmSwitch(result, ticket)) return
+            }
+            stage = "request"
+            attempts = 0
+        }
         val response = fetchRateLimitsWithCompatRetry { params ->
             attempts++
             sendRequestImpl("account/rateLimits/read", params)
@@ -181,15 +228,19 @@ internal suspend fun CodexService.refreshAntigravityAccountInternal(force: Boole
     }
 }
 
-internal fun CodexService.clearAccountQuota(waitForReconnect: Boolean = false) {
+private fun CodexService.clearCodexQuota(switch: RateLimitRefreshGuard.PendingSwitch? = null) {
     synchronized(rateLimitRefreshGuard) {
-        rateLimitRefreshGuard.reset(waitForReconnect)
+        rateLimitRefreshGuard.reset(switch)
         _accountUsageDetails.value = com.remodex.mobile.core.model.AccountUsageDetails()
         _rateLimitBuckets.value = emptyList()
         _isLoadingRateLimits.value = false
         _rateLimitsErrorMessage.value = null
         _hasResolvedRateLimitsSnapshot.value = false
     }
+}
+
+internal fun CodexService.clearAccountQuota() {
+    clearCodexQuota()
     synchronized(antigravityAccountLock) {
         antigravityAccountInFlight = false
         antigravityAccountLastFetchMs = 0L

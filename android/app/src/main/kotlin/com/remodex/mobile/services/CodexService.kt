@@ -360,6 +360,7 @@ class CodexService(
                 throw CodexServiceError.Disconnected
         } },
         { stage, failure -> Log.e("RemodexQueue", stage, failure) },
+        waitingForAnswer = { id -> _threads.value.any { it.id == id && it.waitingOnUserInput } },
     )
 
     internal val pendingApprovalQueue = linkedMapOf<String, PendingApprovalRequest>()
@@ -577,7 +578,7 @@ class CodexService(
             },
             onAccountUpdated = {
                 synchronized(rateLimitRefreshGuard) {
-                    if (!rateLimitRefreshGuard.awaitingReconnect) {
+                    if (rateLimitRefreshGuard.pendingSwitch == null) {
                         clearAccountQuota()
                         scope.launch(Dispatchers.IO) { refreshRateLimitsInternal() }
                     }
@@ -652,6 +653,9 @@ class CodexService(
             threadStatusRefreshGuard.changed(th)
             _runningTurnIdByThread.value = _runningTurnIdByThread.value.filterKeys { it != th }
             _protectedRunningFallbackThreadIds.value = _protectedRunningFallbackThreadIds.value - th
+            if (_threads.value.any { it.id == th && it.waitingOnUserInput }) {
+                _threads.value = _threads.value.map { if (it.id == th) it.copy(waitingOnUserInput = false) else it }
+            }
         }
         scope.launch {
             messageTimelineStore.finishStreamingMessages(th, turnId)
@@ -805,10 +809,8 @@ class CodexService(
         }
         val generation = connectionGeneration
         val response = sendRequestImpl(method, params)
-        if (method == "account/profiles/switch" && response.result?.objectValue?.get("status")?.stringValue == "restart_scheduled") {
-            synchronized(rateLimitRefreshGuard) {
-                if (connectionGeneration == generation) clearAccountQuota(waitForReconnect = true)
-            }
+        if (method.startsWith("account/profiles/") && response.error == null) {
+            response.result?.objectValue?.let { handleQuotaProfileResponse(method, it, generation) }
         }
         return response
     }
@@ -924,7 +926,38 @@ class CodexService(
     override suspend fun removeQueuedTurnDraft(threadId: String, draftId: String, deviceId: String?, forEdit: Boolean) =
         withContext(Dispatchers.IO) { hostQueue.take(requireNotNull(deviceId), threadId, draftId, forEdit) }
     override suspend fun steerQueuedTurn(threadId: String, draftId: String, turnId: String, deviceId: String?) =
-        withContext(Dispatchers.IO) { hostQueue.steer(requireNotNull(deviceId), threadId, draftId, turnId) }
+        withContext(Dispatchers.IO) {
+            val generation = connectionGeneration
+            try {
+                hostQueue.steer(requireNotNull(deviceId), threadId, draftId, turnId)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                if (threadId.startsWith("antigravity:") && failure.isUnsubmittedAgySteerChange()) {
+                    // Reconcile the indicator only. An explicit user action must target the new turn.
+                    scope.launch(Dispatchers.IO) {
+                        if (connectionGeneration == generation && currentTrustedMacDeviceId.value == deviceId &&
+                            sessionReady && activeThreadId.value == threadId
+                        ) refreshInFlightTurnStateInternal(threadId)
+                    }
+                }
+                throw failure
+            }
+        }
+
+    override suspend fun startComposerTurn(threadId: String, deviceId: String?, turn: QueuedTurnDraft, retry: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (deviceId != currentTrustedMacDeviceId.value) throw CodexServiceError.Disconnected
+            val context = com.remodex.mobile.core.model.LocalSendContext(
+                turn.composerText, turn.files, turn.skillMentions, turn.fileMentions, turn.collaborationMode)
+            startTurnInternal(threadId, turn.text, turn.attachments, turn.skillMentions, turn.fileMentions,
+                turn.collaborationMode, turn.id, context, retry)
+        }
+
+    override suspend fun discardFailedSend(threadId: String, deviceId: String?, messageId: String): Boolean =
+        messageTimelineStore.discardFailedUserMessage(threadId, messageId) {
+            if (deviceId == null || deviceId != currentTrustedMacDeviceId.value) throw CodexServiceError.Disconnected
+        }
 
     override suspend fun startTurn(
         threadId: String,

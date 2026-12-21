@@ -98,7 +98,6 @@ import com.remodex.mobile.services.WorkspaceTextFileService
 import com.remodex.mobile.ui.LocalCodexRepository
 import com.remodex.mobile.ui.agent.ConversationHeader
 import com.remodex.mobile.ui.agent.SidebarDrawerContent
-import com.remodex.mobile.ui.agent.truncatePathMiddle
 import com.remodex.mobile.ui.home.BridgeUpdateSheet
 import com.remodex.mobile.ui.home.GitActionProgressBannerState
 import com.remodex.mobile.ui.home.GitActionProgressPhase
@@ -110,6 +109,8 @@ import com.remodex.mobile.ui.pet.PetCompanionOverlay
 import com.remodex.mobile.ui.sidebar.SidebarActiveChatMetadata
 import com.remodex.mobile.ui.sidebar.rememberSidebarColorPalette
 import com.remodex.mobile.ui.turn.LocalOpenRepoDiffForMarkdownLink
+import com.remodex.mobile.ui.turn.LocalOpenConversationLink
+import com.remodex.mobile.ui.turn.rememberConversationLinkHandler
 import com.remodex.mobile.ui.turn.RepoMarkdownFileLink
 import com.remodex.mobile.ui.turn.WorkspaceTextFilePreviewDialog
 import com.remodex.mobile.ui.turn.WorkspaceTextFilePreviewRequest
@@ -163,6 +164,8 @@ fun MainShell(
     val currentReady by rememberUpdatedState(ready)
     var backgroundedWhileReady by remember { mutableStateOf(false) }
     val activeThreadId by repository.activeThreadId.collectAsStateWithLifecycle()
+    val linkDevice by repository.currentTrustedMacDeviceId.collectAsStateWithLifecycle()
+    val openConversationLink = rememberConversationLinkHandler(repository, activeThreadId, linkDevice)
     val environment = remember(activeThreadId) { com.remodex.mobile.ui.turn.SessionEnvironmentHost(activeThreadId) }
     val shareInbox = com.remodex.mobile.LocalShareInbox.current
     val pendingShare = shareInbox?.first
@@ -245,10 +248,6 @@ fun MainShell(
     val threadPathFull =
         remember(activeThread) {
             activeThread?.cwd?.trim()?.takeIf { it.isNotEmpty() }
-        }
-    val pathSubtitle =
-        remember(threadPathFull) {
-            threadPathFull?.let { truncatePathMiddle(it) }
         }
     // The shell only needs chat bodies for Git summaries, never for navigation or connection state.
     val threadMessages = if (FeatureFlags.gitIntegrationEnabled) {
@@ -432,6 +431,7 @@ fun MainShell(
         workspaceTextFilePreviewRequest =
             WorkspaceTextFilePreviewRequest(
                 path = previewPath,
+                projectRoot = threadProjectRoot ?: activeThread?.cwd ?: gitCwd,
                 cwd =
                     cwdFromAbsoluteLink
                         ?: threadProjectRoot?.trim()?.takeIf { it.isNotEmpty() }
@@ -1118,12 +1118,13 @@ fun MainShell(
                                 }
                             }
                         },
-                        pathSubtitle = pathSubtitle,
+                        pathSubtitle = threadPathFull,
                         onPathClick =
                             threadPathFull?.let {
                                 { showPathDialog = true }
                             },
                         running = isActiveTurnRunning,
+                        waitingForAnswer = activeThread?.waitingOnUserInput == true,
                         repoDiffTotals = repoDiffTotals,
                         isLoadingRepoDiff = isLoadingRepoDiff,
                         canViewRepoDiff =
@@ -1178,6 +1179,7 @@ fun MainShell(
                     com.remodex.mobile.LocalChooseShareThread provides { scope.launch { drawerState.moveToSessionDrawer(DrawerValue.Open) }; Unit },
                     com.remodex.mobile.ui.turn.LocalSessionEnvironment provides environment,
                     LocalOpenRepoDiffForMarkdownLink provides ::openRepoDiffSheetFromMarkdown,
+                    LocalOpenConversationLink provides openConversationLink,
                     com.remodex.mobile.ui.turn.LocalConversationVisible provides (drawerState.isClosed && !drawerState.isAnimationRunning),
                     com.remodex.mobile.ui.turn.LocalTimelineRenderingEnabled provides timelineRenderingEnabled,
                     com.remodex.mobile.ui.turn.LocalHistoryPresentationReceipt provides { receipt ->

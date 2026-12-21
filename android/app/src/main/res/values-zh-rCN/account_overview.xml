@@ -13,4 +13,21 @@
     <string name="account_sign_in_details">登录信息</string>
     <string name="account_section_expanded">已展开</string>
     <string name="account_section_collapsed">已收起</string>
+    <string name="auth_linked_copy">授权库副本 · %1$s</string>
+    <string name="auth_saved_file">授权库文件</string>
+    <string name="auth_file_more">签发时间与路径</string>
+    <string name="auth_switch_no_restart">当前无法重启 Codex，暂时不能切换账号。请返回授权列表查看运行选项。</string>
+    <string name="auth_token_confirm">将为“%1$s”请求新的登录凭据，并更新电脑上的授权文件。仅查看额度无需手动刷新 Token。\n\n%2$s</string>
+    <string name="auth_share_unavailable">系统分享面板未打开，请检查手机上是否有可接收文件的应用。</string>
+    <string name="auth_balance_and_cards">余额与重置卡 · %1$d 张可用</string>
+    <string name="account_week_left">本周剩余</string>
+    <string name="account_short_left">5 小时剩余</string>
+    <string name="account_count">已添加 %1$d 个账号</string>
+    <string name="account_active">当前</string>
+    <string name="account_update_quota">刷新额度</string>
+    <string name="account_share">分享授权</string>
+    <string name="account_switch_here">切换到此账号</string>
+    <string name="account_expiry_short">%1$s到期</string>
+    <string name="account_access_expired">访问令牌已到期</string>
+    <string name="account_cards_left">%1$d 张可用</string>
 </resources>

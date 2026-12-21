@@ -122,7 +122,7 @@ internal class MessageTimelineStore(
     init {
         val normalizedInitialMessages =
             initialMessages.mapValues { (_, messages) ->
-                HistoryMessageMerge.normalize(messages)
+                positionFailedSends(HistoryMessageMerge.normalize(messages))
             }
         _conversationQuestionsByThread.value = normalizedInitialMessages.mapValues { (_, rows) -> rows.mapNotNull { it.structuredUserInputRequest } }.filterValues { it.isNotEmpty() }
         _questionThreadIds.value = normalizedInitialMessages.filterValues(::hasOpenAsyncQuestion).keys
@@ -164,7 +164,7 @@ internal class MessageTimelineStore(
         mutex.withLock {
             val normalized =
                 messagesByThread.mapValues { (_, messages) ->
-                    HistoryMessageMerge.normalize(messages)
+                    positionFailedSends(HistoryMessageMerge.normalize(messages))
                 }
             _conversationQuestionsByThread.value = normalized.mapValues { (_, rows) -> rows.mapNotNull { it.structuredUserInputRequest } }.filterValues { it.isNotEmpty() }
             _questionThreadIds.value = normalized.filterValues(::hasOpenAsyncQuestion).keys
@@ -216,7 +216,7 @@ internal class MessageTimelineStore(
                     HistoryMessageMerge.mergeOlderPage(existing, incoming, olderPageBeforeTurnId)
                 } else {
                     HistoryMessageMerge.mergeRecentPage(existing, incoming)
-                }).map(::resolveSubagentMessageIdentities).let(ConversationQuestionCodec::reconcile)
+                }).let(::positionFailedSends).map(::resolveSubagentMessageIdentities).let(ConversationQuestionCodec::reconcile)
             publishQuestionMessages(map, threadId, retainPage = true)
         }
     }
@@ -228,7 +228,7 @@ internal class MessageTimelineStore(
             requireCurrentRequest()
             val map = _messagesByThread.value.toMutableMap()
             val live = map[threadId].orEmpty().filter { it.id !in baselineIds }
-            val rows = HistoryMessageMerge.mergeRecentPage(live, incoming)
+            val rows = HistoryMessageMerge.mergeRevertedPage(reconcileDesktopTurnAliases(live, incoming), incoming)
             rebuildSubagentIdentityDirectory(rows)
             map[threadId] = rows.map(::resolveSubagentMessageIdentities).let(ConversationQuestionCodec::reconcile)
             publishQuestionMessages(map, threadId)
@@ -252,6 +252,7 @@ internal class MessageTimelineStore(
             val reconciled = reconcileDesktopTurnAliases(protectedLive, incoming)
             rebuildSubagentIdentityDirectory(incoming + reconciled)
             map[threadId] = HistoryMessageMerge.mergeItemPage(incoming, reconciled, older = false)
+                .let(::positionFailedSends)
                 .map(::resolveSubagentMessageIdentities)
                 .let(ConversationQuestionCodec::reconcile)
             publishQuestionMessages(map, threadId, retainPage = true)
@@ -444,6 +445,10 @@ internal class MessageTimelineStore(
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
             val list = map[threadId].orEmpty().toMutableList()
+            // A late AGY command start can race the terminal snapshot for the same step.
+            if (threadId.startsWith("antigravity:") && itemId != null && kind == CodexMessageKind.commandExecution &&
+                list.any { it.itemId == itemId && it.kind == kind && !it.isStreaming &&
+                    it.text.substringBefore('>').trim() in setOf("completed", "failed", "stopped") }) return
             val existing =
                 list.any { m ->
                     m.role == CodexMessageRole.system &&
@@ -1213,6 +1218,8 @@ internal class MessageTimelineStore(
         text: String,
         attachments: List<CodexImageAttachment> = emptyList(),
         localMessageId: String? = null,
+        retryContext: com.remodex.mobile.core.model.LocalSendContext? = null,
+        requireFailed: Boolean = false,
     ): String {
         val trimmed = text.trim()
         val id = localMessageId ?: UUID.randomUUID().toString()
@@ -1222,6 +1229,9 @@ internal class MessageTimelineStore(
             val map = _messagesByThread.value.toMutableMap()
             val list = map[threadId].orEmpty().toMutableList()
             val existingIndex = list.indexOfFirst { it.id == id }
+            if (requireFailed && list.getOrNull(existingIndex)?.deliveryState != CodexMessageDeliveryState.failed) {
+                throw IllegalStateException("Retry target is no longer a failed send")
+            }
             if (existingIndex >= 0) {
                 val existing = list[existingIndex]
                 require(existing.role == CodexMessageRole.user && existing.kind == CodexMessageKind.chat &&
@@ -1231,7 +1241,8 @@ internal class MessageTimelineStore(
                 // Preserve the stable row, ordering and attachments throughout a retry.
                 // A confirmed server echo is authoritative even if its RPC acknowledgement failed.
                 if (existing.deliveryState != CodexMessageDeliveryState.confirmed) {
-                    list[existingIndex] = existing.copy(deliveryState = CodexMessageDeliveryState.pending)
+                    list[existingIndex] = existing.copy(deliveryState = CodexMessageDeliveryState.pending,
+                        retryContext = retryContext ?: existing.retryContext)
                     map[threadId] = list
                     publishMessages(map)
                 }
@@ -1247,6 +1258,7 @@ internal class MessageTimelineStore(
                     createdAt = Instant.now(),
                     deliveryState = CodexMessageDeliveryState.pending,
                     localSendNanos = System.nanoTime(),
+                    retryContext = retryContext,
                     isStreaming = false,
                     attachments = attachments,
                 ),
@@ -1262,17 +1274,19 @@ internal class MessageTimelineStore(
             it.id == id && it.role == CodexMessageRole.user && it.deliveryState == CodexMessageDeliveryState.confirmed
         }
 
-    /** Called only after this exact retry has been durably staged in the send queue. */
-    suspend fun discardFailedUserMessage(threadId: String, id: String) {
+    /** Only a failed local send can be removed, even if a receipt races the UI. */
+    suspend fun discardFailedUserMessage(threadId: String, id: String, requireCurrent: () -> Unit = {}): Boolean {
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
             val rows = map[threadId].orEmpty()
+            requireCurrent()
             val retained = rows.filterNot {
                 it.id == id && it.role == CodexMessageRole.user && it.deliveryState == CodexMessageDeliveryState.failed
             }
-            if (retained.size == rows.size) return@withLock
+            if (retained.size == rows.size) return false
             map[threadId] = retained
             publishMessages(map)
+            return true
         }
     }
 
@@ -1305,6 +1319,7 @@ internal class MessageTimelineStore(
                 list[idx] =
                     m.copy(
                         deliveryState = deliveryState,
+                        retryContext = m.retryContext.takeUnless { deliveryState == CodexMessageDeliveryState.confirmed },
                         turnId = turnId ?: m.turnId,
                     )
             }
@@ -1343,6 +1358,7 @@ internal class MessageTimelineStore(
                     (turnId == null && m.turnId == null && m.userMirrorId == null && mirrorId == null &&
                         m.text == t && m.createdAt == createdAt && compatibleUserAttachments(m.attachments, attachments))
             }
+            var upgradedFromPending = false
             if (existingIdx >= 0) {
                 val existing = list[existingIdx]
                 val nextText =
@@ -1353,13 +1369,33 @@ internal class MessageTimelineStore(
                     } else {
                         existing.text
                     }
+                val pendingUpgrade =
+                    HistoryMessageMerge.isAntigravityPendingSteerUpgrade(
+                        existingTurnId = existing.turnId,
+                        existingItemId = existing.itemId,
+                        incomingTurnId = turnId,
+                        incomingItemId = itemId,
+                    )
+                val keepExistingAuthority =
+                    pendingUpgrade && !HistoryMessageMerge.isPendingAntigravitySteerItemId(existing.itemId)
+                upgradedFromPending =
+                    pendingUpgrade && HistoryMessageMerge.isPendingAntigravitySteerItemId(existing.itemId)
+                val resolvedTurnId = if (keepExistingAuthority) existing.turnId else (turnId ?: existing.turnId)
+                val resolvedItemId =
+                    when {
+                        keepExistingAuthority -> existing.itemId
+                        upgradedFromPending -> itemId
+                        itemId == "$turnId:input" -> existing.itemId ?: itemId
+                        else -> itemId ?: existing.itemId
+                    }
                 val next =
                     existing.copy(
                         text = nextText,
-                        itemId = if (itemId == "$turnId:input") existing.itemId ?: itemId else itemId ?: existing.itemId,
+                        itemId = resolvedItemId,
                         userMirrorId = mirrorId ?: existing.userMirrorId,
+                        retryContext = null,
                         deliveryState = CodexMessageDeliveryState.confirmed,
-                        turnId = turnId ?: existing.turnId,
+                        turnId = resolvedTurnId,
                         attachments = UserChatAttachmentMatcher.merge(existing.attachments, attachments),
                     )
                 if (next != existing) {
@@ -1378,7 +1414,13 @@ internal class MessageTimelineStore(
                     reassignOrderIndexesInCurrentOrder(list)
                 }
             }
-            map[threadId] = ConversationQuestionCodec.reconcile(list)
+            val reconciled = ConversationQuestionCodec.reconcile(list)
+            map[threadId] =
+                if (upgradedFromPending) {
+                    HistoryMessageMerge.normalize(reconciled).toMutableList().also(::reassignOrderIndexesInCurrentOrder)
+                } else {
+                    reconciled
+                }
             publishQuestionMessages(map, threadId)
         }
     }
@@ -1498,6 +1540,7 @@ internal class MessageTimelineStore(
             list[idx] =
                 message.copy(
                     deliveryState = CodexMessageDeliveryState.confirmed,
+                    retryContext = null,
                     turnId = resolvedTurnId,
                 )
             map[threadId] = list

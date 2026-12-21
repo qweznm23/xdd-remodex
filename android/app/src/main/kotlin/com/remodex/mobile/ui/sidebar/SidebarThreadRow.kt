@@ -84,9 +84,9 @@ fun SidebarThreadRow(
             if (thread.id.startsWith("antigravity:")) Icon(Icons.Outlined.AutoAwesome,
                 contentDescription = "Antigravity", modifier = Modifier.size(16.dp).align(Alignment.CenterVertically))
             Text(thread.displayTitle, modifier = Modifier.weight(1f).alignByBaseline(),
-                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             if (relativeTime != null || showQuestion || isRunning || isUnread) {
-                // Align the whole status group using the time's first baseline, including on wrapped titles.
+                // Align the whole status group using the time's first baseline.
                 Row(modifier = if (relativeTime != null) Modifier.alignByBaseline() else Modifier.align(Alignment.Top),
                     horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (showQuestion) QuestionReplyIndicator(onAnswerRequest ?: onSelect)

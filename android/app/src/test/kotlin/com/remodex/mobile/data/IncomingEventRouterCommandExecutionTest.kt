@@ -250,9 +250,37 @@ class IncomingEventRouterCommandExecutionTest {
             assertEquals("completed> npm test", row?.text)
         }
 
+    @Test
+    fun agyCommandAppearsOnStartAndStaysLiveUntilTerminalSnapshot() = runTest {
+        val timeline = MessageTimelineStore()
+        val thread = "antigravity:desktop:checks"
+        val turn = "$thread:step:1"
+        val router = newRouter(messageTimeline = timeline, activeTurn = turn)
+        fun event(method: String, status: String) {
+            router.dispatchNotification(method, JSONValue.Obj(mapOf(
+                "threadId" to JSONValue.Str(thread), "turnId" to JSONValue.Str(turn),
+                "item" to JSONValue.Obj(mapOf(
+                    "type" to JSONValue.Str("commandExecution"), "status" to JSONValue.Str(status),
+                    "id" to JSONValue.Str("$turn:step:2:cmd"), "command" to JSONValue.Str("./gradlew test"),
+                )),
+            )))
+        }
+        fun row() = timeline.messagesByThread.value.getValue(thread).single()
+        event("item/started", "inProgress")
+        assertTrue(row().isStreaming)
+        assertEquals("running> ./gradlew test", row().text)
+        event("item/completed", "inProgress")
+        assertTrue(row().isStreaming)
+        event("item/completed", "completed")
+        event("item/started", "inProgress")
+        assertEquals("completed> ./gradlew test", row().text)
+        assertEquals(false, row().isStreaming)
+    }
+
     private fun newRouter(
         messageTimeline: MessageTimelineStore = MessageTimelineStore(),
         commandDetailsStore: CommandExecutionDetailsStore = CommandExecutionDetailsStore(),
+        activeTurn: String? = null,
     ): IncomingEventRouter =
         IncomingEventRouter(
             scope = CoroutineScope(UnconfinedTestDispatcher()),
@@ -264,7 +292,7 @@ class IncomingEventRouterCommandExecutionTest {
             onHydrateThread = {},
             onTurnLifecycle = { _, _ -> },
             onTurnFinished = {},
-            isTurnStreamingActive = { _, _ -> false },
+            isTurnStreamingActive = { _, turn -> activeTurn != null && activeTurn == turn },
             shouldAutoApproveRequests = { false },
             onApprovalRequest = { _: PendingApprovalRequest, _: (PendingApprovalDecision) -> Unit -> },
             onStructuredInputRequest = { _: PendingStructuredInputRequest, _: (Map<String, List<String>>) -> Unit -> },

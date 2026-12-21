@@ -50,12 +50,14 @@ internal fun AuthActionFeedback(state: AuthProfilesState, slot: String, connecte
     val result = state.result(slot)
     val operation = (busy ?: result?.operation ?: return).substringBefore(':')
     val actionLabel = when (operation) {
+        "sync" -> R.string.auth_profiles_refresh
         "refreshToken" -> R.string.auth_token_refresh
         "query", "runtime-quota" -> R.string.auth_profiles_query
         "switch" -> R.string.auth_profiles_switch
         "restart" -> R.string.auth_restart_action
         "check" -> R.string.auth_manage_check
         "export" -> R.string.auth_manage_export
+        "share" -> R.string.auth_manage_share
         "import" -> R.string.auth_library_replace
         "add", "file_selection" -> R.string.auth_manage_import
         "remove" -> R.string.auth_library_remove

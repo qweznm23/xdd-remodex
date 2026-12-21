@@ -1,28 +1,21 @@
 package com.remodex.mobile.ui.settings
-import androidx.lifecycle.repeatOnLifecycle
 
-import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.remodex.mobile.R
-import com.remodex.mobile.ui.turn.AccountUsageDetailsContent
-import com.remodex.mobile.ui.turn.UsageRateLimitRowDetail
-import com.remodex.mobile.ui.turn.formatUsageCalendarTime
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.remodex.mobile.R
+import com.remodex.mobile.ui.shared.DialogConfirmButton
+import com.remodex.mobile.ui.theme.RemodexAlertDialog
+import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
 
 @Composable
 internal fun ObserveAuthProfiles(state: AuthProfilesState, connected: Boolean) {
@@ -57,8 +50,7 @@ internal fun ObserveAuthProfiles(state: AuthProfilesState, connected: Boolean) {
 internal fun AuthProfilesSection(state: AuthProfilesState, files: AuthFileActions, connected: Boolean,
     scope: kotlinx.coroutines.CoroutineScope, adding: Boolean, dismissAdd: () -> Unit,
     currentFiles: List<AuthProfile>, currentName: String, identity: String?, verification: String?,
-    hasCurrent: Boolean, currentFile: AuthProfile?, plan: String?, openCurrent: (String) -> Unit, verifyCurrent: () -> Unit) {
-    var selection by remember { mutableStateOf<AuthProfile?>(null) }
+    hasCurrent: Boolean, currentFile: AuthProfile?, openCurrent: (String) -> Unit, verifyCurrent: () -> Unit) {
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -67,99 +59,105 @@ internal fun AuthProfilesSection(state: AuthProfilesState, files: AuthFileAction
             while (true) { now = Instant.now(); delay(60_000) }
         }
     }
-    val locale = LocalConfiguration.current.locales[0]
-    fun date(value: Instant?) = value?.let { formatUsageCalendarTime(it, now, locale = locale) } ?: "—"
+    LaunchedEffect(state.initialListSettled, state.profiles, detailId) {
+        if (state.initialListSettled && state.profiles.none { it.id == detailId }) detailId = null
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val activeIds = currentFiles.map { it.id }.toSet()
         val rows = state.profiles.filterNot { it.id in activeIds }
-        val currentWeekly = com.remodex.mobile.ui.turn.currentWeeklyQuota().takeUnless { state.verifyingIdentity }
+        val currentWeekly = com.remodex.mobile.ui.turn.currentWeeklyQuota().takeIf { verification == null }
         val recoveryFirst = state.verifyingIdentity || state.failedSwitch != null
         val verify = verifyCurrent.takeIf { verification != null && !state.switching }
         if (recoveryFirst) AuthRestartSection(state, connected, scope, verify)
         if (connected && !state.initialListSettled && !state.verifyingIdentity) {
-            CurrentAccountOverview("—", null, null, null, currentWeekly, null, now) { openCurrent("current") }
+            LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
-        if (currentFiles.isEmpty() && hasCurrent) {
-            CurrentAccountOverview(currentName, identity, plan, currentFile, currentWeekly, verification, now) { openCurrent("current") }
-        }
-        currentFiles.forEach { profile -> key(profile.id) {
-            CurrentAccountOverview(profileTitle(profile), profile.accountIdentity() ?: identity, plan,
-                currentFile ?: profile, currentWeekly, verification, now) { openCurrent(profile.id) }
-            AuthSwitchFeedback(state, profile.id, connected, scope)
-        } }
-        if (rows.isNotEmpty()) {
-            Text(stringResource(R.string.account_saved_group), Modifier.padding(start = 12.dp),
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
+        val showCurrent = hasCurrent || currentFiles.isNotEmpty()
+        val count = rows.size + if (showCurrent) 1 else 0
+        if (count > 0) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(stringResource(R.string.account_count, count), Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.account_week_left), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface) {
                 Column {
+                    if (showCurrent) {
+                        AccountOverview(currentName, identity, currentFile, currentWeekly, now,
+                            current = true, verification = verification) { openCurrent("current") }
+                        currentFiles.forEach { profile -> key(profile.id) {
+                            AuthSwitchFeedback(state, profile.id, connected, scope)
+                        } }
+                    }
                     rows.forEachIndexed { index, profile -> key(profile.id) {
-                        SavedAccountOverview(profile, state.quota[profile.id], now, state.switching && state.switchProfileId == profile.id,
-                            connected && state.busy == null && !state.switching, state.busy == "query:${profile.id}",
-                            open = { detailId = profile.id }, query = { scope.launch { state.query(profile) } })
+                        if (showCurrent || index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))
+                        val result = state.quota[profile.id]
+                        AccountOverview(profileTitle(profile), profile.accountIdentity(result?.email), profile,
+                            result?.weekly, now, pending = state.switching && state.switchProfileId == profile.id,
+                            querying = state.busy == "query:${profile.id}",
+                            canQuery = connected && state.busy == null && !state.switching,
+                            query = { scope.launch { state.query(profile) } }, open = { detailId = profile.id })
                         if (detailId != profile.id) AuthActionFeedback(state, "query:${profile.id}", connected, scope)
                         AuthSwitchFeedback(state, profile.id, connected, scope)
-                        if (index < rows.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     } }
                 }
             }
         }
         AuthActionFeedback(state, "list", connected, scope)
+        AuthActionFeedback(state, "sync", connected, scope)
         if (state.available == false) Text(stringResource(R.string.auth_profiles_unavailable))
         else if (state.available == true && currentFiles.isEmpty() && !hasCurrent && rows.isEmpty()) Text(stringResource(R.string.auth_profiles_empty))
         if (currentFiles.isEmpty() && !hasCurrent) TextButton(onClick = { openCurrent("current") }) {
             Text(stringResource(R.string.settings_current_account))
         }
         if (!recoveryFirst) AuthRestartSection(state, connected, scope, verify)
-        state.profiles.firstOrNull { it.id == detailId }?.let { profile -> key(profile.id) {
-            var expanded by rememberSaveable { mutableStateOf(false) }
+        rows.firstOrNull { it.id == detailId }?.let { profile -> key(profile.id) {
             val result = state.quota[profile.id]
-            var quotaDetails by rememberSaveable { mutableStateOf(false) }
             val enabled = connected && state.busy == null && !state.switching
+            val canSwitch = enabled && (state.runtimeControl.isEmpty() || state.runtimeControl["action"]?.stringValue == "restart")
+            var confirmSwitch by remember(profile.revision) { mutableStateOf(false) }
             AccountDetailSheet({ detailId = null }) {
-                AccountDetailHeader(stringResource(R.string.account_saved_detail), profileTitle(profile),
-                    profile.accountIdentity(result?.email), result?.plan, profile.takeIf { state.management?.nextProfileId != null },
-                    enabled) { file, name -> scope.launch { state.rename(file, name) } }
-                AuthActionFeedback(state, "file:${profile.id}", connected, scope)
-                AuthMaintenanceFailure(state.management?.entries?.firstOrNull { it.profile.id == profile.id })
-                AccountDetailQuota(result?.weekly?.takeIf { it.resetsAt?.isAfter(now) != false },
-                    result?.let { stringResource(R.string.account_last_query, date(it.at)) },
-                    stringResource(if (result == null) R.string.account_quota_not_read else R.string.weekly_quota_unknown)) {
-                    TextButton(onClick = { scope.launch { state.query(profile) } }, enabled = enabled) {
-                        Text(stringResource(if (state.busy == "query:${profile.id}") R.string.auth_profiles_querying else R.string.auth_profiles_query))
-                    }
+                AccountDetailHeader(profileTitle(profile), profile.accountIdentity(result?.email), result?.plan) {
+                    AuthProfileFileMenu(profile, AuthFileRole.Saved, state, files, enabled, scope, alias = profile)
+                }
+                // A reset confirmation belongs to one connected credential revision.
+                key(profile.revision, connected) {
+                    AccountDetailQuota(result?.weekly, result?.rows.orEmpty(), result?.details, now, enabled,
+                        state.busy == "query:${profile.id}", query = { state.query(profile) },
+                        reset = { id, ticket -> state.resetCard(profile, id, ticket) }, queryScope = scope)
                 }
                 AuthActionFeedback(state, "query:${profile.id}", connected, scope)
-                FilledTonalButton(onClick = { selection = profile; detailId = null }, enabled = enabled &&
-                    (state.runtimeControl.isEmpty() || state.runtimeControl["action"]?.stringValue == "restart")) {
-                    Text(stringResource(R.string.auth_profiles_switch))
-                }
-                result?.let {
-                    AccountDetailSection(stringResource(R.string.settings_section_usage), quotaDetails, { quotaDetails = !quotaDetails }) {
-                        if (it.rows.isEmpty()) Text(stringResource(R.string.usage_rate_limits_empty))
-                        it.rows.forEach { row -> UsageRateLimitRowDetail(row, now) }
-                        key(profile.id, profile.revision, connected) {
-                            AccountUsageDetailsContent(it.details, enabled,
-                                request = { id, ticket -> state.resetCard(profile, id, ticket) },
-                                refresh = { state.query(profile) })
-                        }
+                AuthFileDetails(profile, AuthFileRole.Saved, state, files, connected, scope, now)
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp).height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (state.supportsManagement) AuthShareButton(profile, AuthFileRole.Saved, state, enabled,
+                        Modifier.weight(1f).fillMaxHeight())
+                    Button(onClick = { confirmSwitch = true }, enabled = canSwitch,
+                        modifier = Modifier.weight(if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) 1.2f else 1.55f).heightIn(min = 48.dp).fillMaxHeight(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(stringResource(R.string.account_switch_here))
                     }
                 }
-                AccountDetailSection(stringResource(R.string.auth_profiles_token_details), expanded, { expanded = !expanded }) {
-                    if (state.supportsManagement) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(stringResource(R.string.auth_manage_file), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        AuthProfileFileMenu(profile, state, files, enabled, scope)
-                    }
-                    Text(stringResource(R.string.auth_profiles_expiry, date(profile.expires)), style = MaterialTheme.typography.bodySmall,
-                        color = if (profile.expires?.isBefore(now) == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    SelectionContainer { Text(profile.path, style = MaterialTheme.typography.bodySmall) }
-                    Text(stringResource(R.string.auth_profiles_issued, date(profile.issued)), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.auth_profiles_refreshed, date(profile.refreshed)), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.auth_profiles_modified, date(profile.modified)), style = MaterialTheme.typography.bodySmall)
-                    if (state.supportsTokenRefresh) RefreshTokenAction(profile, state, connected, scope)
-                    Text(stringResource(R.string.auth_profiles_refresh_token_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.runtimeControl.isNotEmpty() && state.runtimeControl["action"]?.stringValue != "restart") {
+                    Text(stringResource(R.string.auth_switch_no_restart), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (confirmSwitch) RemodexAlertDialog(onDismissRequest = { confirmSwitch = false },
+                    title = { Text(stringResource(R.string.auth_library_switch, profileTitle(profile))) },
+                    text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfileAccountLine(profile, result?.email)
+                        Text(stringResource(R.string.auth_profiles_switch_body))
+                    } },
+                    confirmButton = { DialogConfirmButton(enabled = canSwitch, onClick = {
+                        confirmSwitch = false
+                        detailId = null
+                        scope.launch { state.switch(profile) }
+                    }) { Text(stringResource(R.string.auth_profiles_switch_confirm)) } },
+                    dismissButton = { TextButton(onClick = { confirmSwitch = false }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
             }
         } }
         // During a restart the target may temporarily be absent from both lists.
@@ -170,31 +168,21 @@ internal fun AuthProfilesSection(state: AuthProfilesState, files: AuthFileAction
         if (state.supportsManagement) AuthManagementPanel(state, files, connected, now, adding, dismissAdd, scope)
         AuthActionFeedback(state, "removed", connected, scope)
     }
-    selection?.let { profile ->
-        RemodexAlertDialog(onDismissRequest = { selection = null }, title = { Text(stringResource(R.string.auth_library_switch, profileTitle(profile))) },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProfileAccountLine(profile, state.quota[profile.id]?.email)
-                Text(stringResource(R.string.auth_profiles_switch_body))
-            } },
-            confirmButton = { TextButton(onClick = { selection = null; scope.launch { state.switch(profile) } }) {
-                Text(stringResource(R.string.auth_profiles_switch_confirm))
-            } }, dismissButton = { TextButton(onClick = { selection = null }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
-    }
 }
 
 @Composable
-internal fun RefreshTokenAction(profile: AuthProfile, state: AuthProfilesState, connected: Boolean,
-    scope: kotlinx.coroutines.CoroutineScope, onRefreshed: suspend () -> Unit = {}) {
-    val refreshing = state.busy == "refreshToken:${profile.id}"
-    Column {
-        OutlinedButton(onClick = {
+internal fun RefreshTokenConfirmation(profile: AuthProfile, state: AuthProfilesState, enabled: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope, onRefreshed: suspend () -> Unit, dismiss: () -> Unit) {
+    val name = if (profile.id == "current") stringResource(R.string.auth_manage_current_file) else profileTitle(profile)
+    RemodexAlertDialog(onDismissRequest = { dismiss() },
+        title = { Text(stringResource(R.string.auth_token_refresh)) },
+        text = { Text(stringResource(R.string.auth_token_confirm, name, profile.accountIdentity().orEmpty()).trim()) },
+        confirmButton = { DialogConfirmButton(enabled = enabled, onClick = {
+            dismiss()
             scope.launch {
                 state.refreshToken(profile)
                 if (state.lastRefreshed?.id == profile.id && state.failure == null) onRefreshed()
             }
-        }, enabled = connected && state.busy == null && !state.switching) {
-            Text(stringResource(if (refreshing) R.string.auth_token_refreshing else R.string.auth_token_refresh))
-        }
-        AuthActionFeedback(state, "refreshToken:${profile.id}", connected, scope)
-    }
+        }) { Text(stringResource(R.string.auth_token_refresh)) } },
+        dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
 }

@@ -16,6 +16,9 @@ import java.time.Instant
 import com.remodex.mobile.services.WorkspaceFileUploadService
 import com.remodex.mobile.services.WorkspaceFileTransferService
 import com.remodex.mobile.services.WorkspaceFileInfo
+import com.remodex.mobile.services.FileTransferFailure
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -58,7 +61,7 @@ internal data class FailedAccountSwitch(val target: String, val runtime: String?
 internal data class AuthActionResult(val operation: String, val error: Exception?, val validity: String?)
 
 internal fun authActionSlot(operation: String): String = when (operation.substringBefore(':')) {
-    "check", "rename", "export", "import", "remove" -> "file:" + operation.substringAfter(':')
+    "check", "rename", "export", "share", "import", "remove" -> "file:" + operation.substringAfter(':')
     "add", "file_selection" -> "add"
     else -> operation
 }
@@ -357,6 +360,17 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
             results.remove("refreshToken:current")
             results.remove("file:current")
         }
+        val oldEntries = management?.entries.orEmpty().associateBy { it.profile.id }
+        for (entry in updated.entries) {
+            val id = entry.profile.id
+            val old = oldEntries[id] ?: continue
+            if (old.active != entry.active || old.profile.revision != entry.profile.revision) {
+                results.remove("refreshToken:$id")
+                results.remove("file:$id")
+                results.remove("query:$id")
+            }
+        }
+        results.remove("sync")
         management = updated
         val inactive = updated.entries.filterNot { it.active }.map { it.profile }
         quota = quota.filterKeys { id -> profiles.any { old -> old.id == id && inactive.any { it.id == id && it.revision == old.revision } } }
@@ -376,7 +390,10 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
         }
 
     private fun applyProfile(updated: AuthProfile) {
-        if (updated.id == "current") currentProfile = updated
+        if (updated.id == "current") {
+            // The management snapshot also describes disk-only files without runtime control.
+            if (currentProfile != null) currentProfile = updated
+        }
         else profiles = profiles.map { if (it.id == updated.id) updated else it }
         management = management?.let { status -> status.copy(
             current = if (updated.id == "current") updated else status.current,
@@ -461,9 +478,39 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
       return saved
     }
 
-    suspend fun exportFile(profile: AuthProfile, save: suspend (WorkspaceFileTransferService, WorkspaceFileInfo, String) -> Unit) = fileOperation("export:${profile.id}") {
+    suspend fun exportFile(profile: AuthProfile, save: suspend (WorkspaceFileTransferService, WorkspaceFileInfo, String) -> Unit) {
+        val host = authEditorHost
+        fileOperation("export:${profile.id}") { readSnapshot(profile, host, save) }
+    }
+
+    suspend fun shareFile(profile: AuthProfile, host: String?, launch: (ByteArray) -> Unit) = fileOperation("share:${profile.id}") {
+        if (host.isNullOrBlank()) throw FileTransferFailure("auth_share", "missing_host", "No paired host selected")
+        readSnapshot(profile, host) { transfer, info, cwd ->
+            val bytes = ByteArray(info.byteLength.toInt())
+            try {
+                val buffer = java.nio.ByteBuffer.wrap(bytes)
+                val output = object : java.io.OutputStream() {
+                    override fun write(b: Int) { buffer.put(b.toByte()) }
+                    override fun write(b: ByteArray, off: Int, len: Int) { buffer.put(b, off, len) }
+                }
+                transfer.copyTo(info, cwd, output) {}
+                currentCoroutineContext().ensureActive()
+                verifySnapshotHost(host)
+                if (buffer.hasRemaining()) throw FileTransferFailure("auth_share", "short_read", "Incomplete authorization file")
+                launch(bytes)
+            } finally { bytes.fill(0) }
+        }
+    }
+
+    private fun verifySnapshotHost(host: String?) {
+        if (authEditorHost != host) throw FileTransferFailure("auth_export", "host_changed", "Paired host changed during export")
+    }
+
+    private suspend fun readSnapshot(profile: AuthProfile, host: String?, save: suspend (WorkspaceFileTransferService, WorkspaceFileInfo, String) -> Unit) {
+        verifySnapshotHost(host)
         check(supportsManagement && !switching) { "File management unavailable or account switch still pending" }
         val result = request("export", profile)
+        verifySnapshotHost(host)
         require(result["profile"]?.stringValue == profile.id) { "stage=export_response: profile mismatch" }
         val path = result["path"]?.stringValue ?: error("stage=export_response: missing path")
         val cwd = result["cwd"]?.stringValue ?: error("stage=export_response: missing cwd")
@@ -471,8 +518,27 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
         require(size in 1..65536) { "stage=export_response: invalid credential size" }
         val transfer = WorkspaceFileTransferService(repository)
         val info = transfer.info(path, cwd)
+        verifySnapshotHost(host)
         require(info.byteLength == size && info.path == path) { "stage=export_metadata: snapshot mismatch" }
         save(transfer, info, cwd)
+        // Exporting an active library copy can write newer Codex credentials back to that copy.
+        if (currentLibraryProfiles.any { it.id == profile.id }) reloadLinkedCopies(host)
+    }
+
+    private suspend fun reloadLinkedCopies(host: String?) {
+        try {
+            verifySnapshotHost(host)
+            val snapshot = AuthManagementStatus.decode(request("status"))
+            verifySnapshotHost(host)
+            applyManagement(snapshot, currentProfile != null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // The preceding action succeeded. Report this read separately, never retry token rotation.
+            val error = IllegalStateException("stage=reload_linked_profiles: cannot read updated library", failure)
+            rememberResult("sync", error)
+            android.util.Log.w("RemodexAuthProfiles", "operation=sync stage=reload_linked_profiles", error)
+        }
     }
 
     suspend fun resetCard(profile: AuthProfile, creditId: String, ticket: String?) =
@@ -500,6 +566,7 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
 
     suspend fun refreshToken(profile: AuthProfile) = operation("refreshToken:${profile.id}") {
         check(!switching && supportsTokenRefresh) { "Token refresh unavailable" }
+        val host = authEditorHost
         lastRefreshed = null
         val result = request("refreshToken", profile)
         require(result["status"]?.stringValue == "refreshed" && result["profile"]?.stringValue == profile.id) {
@@ -507,6 +574,7 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
         }
         val updated = AuthProfile.decode(result["profileInfo"] ?: error("refreshToken: profileInfo missing"))
         require(updated.id == profile.id) { "refreshToken: authorization file mismatch" }
+        results.remove("file:${updated.id}")
         applyProfile(updated)
         // The acknowledged refresh verifies and saves this credential. Updating only
         // profileInfo left the old lastMaintenance failure attached to the same card.
@@ -519,6 +587,7 @@ internal class AuthProfilesState(private val repository: CodexRepository) {
             },
         ) }
         lastRefreshed = updated
+        if (updated.id == "current" && supportsManagement && currentLibraryProfiles.isNotEmpty()) reloadLinkedCopies(host)
     }
 
     suspend fun switch(profile: AuthProfile) = operation("switch:${profile.id}") {

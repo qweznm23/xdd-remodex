@@ -7,6 +7,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { createTurnTokenTracker } = require("./turn-token-usage");
 const { readLastActiveThread } = require("./session-state");
 
 const DEFAULT_WATCH_INTERVAL_MS = 1_000;
@@ -16,7 +17,7 @@ const DEFAULT_TRANSIENT_ERROR_RETRY_LIMIT = 2;
 const DEFAULT_INITIAL_USAGE_SCAN_BYTES = 128 * 1024;
 const DEFAULT_TURN_LOOKUP_SCAN_BYTES = 16 * 1024;
 const DEFAULT_THREAD_LOOKUP_SCAN_BYTES = 512 * 1024;
-const DEFAULT_CONTEXT_READ_SCAN_BYTES = 512 * 1024;
+const DEFAULT_CONTEXT_READ_SCAN_BYTES = 4 * 1024 * 1024;
 const DEFAULT_CONTEXT_READ_CANDIDATE_LIMIT = 128;
 const DEFAULT_RECENT_ROLLOUT_CANDIDATE_LIMIT = 24;
 const DEFAULT_RECENT_ROLLOUT_LOOKBACK_MS = 15 * 60 * 1000;
@@ -57,6 +58,7 @@ function createThreadRolloutActivityWatcher({
   let usageScanOffset = 0;
   let partialUsageLine = "";
   let lastUsageSignature = null;
+  const tracker = createTurnTokenTracker();
 
   const tick = () => {
     if (isStopped) {
@@ -90,6 +92,7 @@ function createThreadRolloutActivityWatcher({
         const initialScanStart = Math.max(0, lastSize - initialUsageScanBytes);
         const initialUsageResult = readRolloutUsageChunk({
           filePath: rolloutPath,
+          tracker,
           start: initialScanStart,
           endExclusive: lastSize,
           carry: "",
@@ -115,6 +118,7 @@ function createThreadRolloutActivityWatcher({
         lastGrowthAt = currentTime;
         const usageResult = readRolloutUsageChunk({
           filePath: rolloutPath,
+          tracker,
           start: usageScanOffset,
           endExclusive: nextSize,
           carry: partialUsageLine,
@@ -160,7 +164,7 @@ function createThreadRolloutActivityWatcher({
       return;
     }
 
-    const nextSignature = `${usage.tokensUsed}|${usage.tokenLimit}`;
+    const nextSignature = JSON.stringify(usage);
     if (nextSignature === lastUsageSignature) {
       return;
     }
@@ -737,6 +741,7 @@ function readRolloutUsageChunk({
   carry = "",
   fsModule = fs,
   skipLeadingPartial = false,
+  tracker = createTurnTokenTracker(),
 } = {}) {
   if (!filePath || endExclusive <= start) {
     return { partialLine: carry, usage: null };
@@ -755,18 +760,14 @@ function readRolloutUsageChunk({
     lines.shift();
   }
 
-  let latestUsage = null;
   for (const line of lines) {
-    const usage = extractContextUsageFromRolloutLine(line);
-    if (usage) {
-      latestUsage = usage;
-    }
+    if (!/"(?:token_count|task_started|task_complete|turn_aborted|error)"/.test(line)) continue;
+    const payload = rolloutEventPayload(line);
+    if (!payload) continue;
+    tracker.observe(payload, payload.type === "token_count" ? contextUsageFromTokenCountPayload(payload) : null);
   }
 
-  return {
-    partialLine,
-    usage: latestUsage,
-  };
+  return { partialLine, usage: tracker.snapshot() };
 }
 
 function readFileSlice(filePath, start, endExclusive, fsModule = fs) {
@@ -785,29 +786,13 @@ function readFileSlice(filePath, start, endExclusive, fsModule = fs) {
   }
 }
 
-function extractContextUsageFromRolloutLine(rawLine) {
-  const trimmed = rawLine.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  let parsed = null;
+function rolloutEventPayload(rawLine) {
   try {
-    parsed = JSON.parse(trimmed);
+    const parsed = JSON.parse(rawLine);
+    return parsed?.type === "event_msg" ? parsed.payload : null;
   } catch {
     return null;
   }
-
-  if (parsed?.type !== "event_msg") {
-    return null;
-  }
-
-  const payload = parsed.payload;
-  if (!payload || typeof payload !== "object" || payload.type !== "token_count") {
-    return null;
-  }
-
-  return contextUsageFromTokenCountPayload(payload);
 }
 
 function contextUsageFromTokenCountPayload(payload) {
@@ -816,27 +801,31 @@ function contextUsageFromTokenCountPayload(payload) {
     return null;
   }
 
-  // Prefer the last-turn snapshot over cumulative totals so the UI shows the
-  // active context load, not the lifetime token count of the whole session file.
-  const usageRoot = info.last_token_usage || info.lastTokenUsage || info.total_token_usage || info.totalTokenUsage;
+  // These are independent snapshots. A cumulative total can exceed the window.
+  const usageRoot = info.last_token_usage ?? info.lastTokenUsage;
+  const total = info.total_token_usage ?? info.totalTokenUsage;
+  const rawTotal = total?.total_tokens ?? total?.totalTokens;
+  const sessionTokens = typeof rawTotal === "string" && /^\d+$/.test(rawTotal) ? Number(rawTotal) : rawTotal;
+  const usage = Number.isSafeInteger(sessionTokens) && sessionTokens >= 0 ? { sessionTokens } : null;
   const tokenLimit = readPositiveInteger(
     info.model_context_window ?? info.modelContextWindow ?? info.context_window ?? info.contextWindow
   );
   if (!tokenLimit) {
-    return null;
+    return usage;
   }
 
+  // Reasoning tokens are already included in output tokens.
   const tokensUsed = readPositiveInteger(usageRoot?.total_tokens ?? usageRoot?.totalTokens)
     ?? sumPositiveIntegers([
       usageRoot?.input_tokens ?? usageRoot?.inputTokens,
       usageRoot?.output_tokens ?? usageRoot?.outputTokens,
-      usageRoot?.reasoning_output_tokens ?? usageRoot?.reasoningOutputTokens,
     ]);
   if (tokensUsed == null) {
-    return null;
+    return usage;
   }
 
   return {
+    ...usage,
     tokensUsed: Math.min(tokensUsed, tokenLimit),
     tokenLimit,
   };

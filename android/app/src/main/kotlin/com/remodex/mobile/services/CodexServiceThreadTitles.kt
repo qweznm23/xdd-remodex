@@ -87,6 +87,8 @@ internal fun automaticThreadTitleSeedCandidate(
     thread: CodexThread,
     hasExistingUserChatMessage: Boolean,
 ): String? {
+    // AGY titles belong to the native desktop session. Never send its prompt to the Codex title generator.
+    if (thread.id.startsWith("antigravity:")) return null
     if (!thread.name.isNullOrBlank() && !CodexThread.isGenericPlaceholderTitle(thread.name)) return null
     val generic =
         CodexThread.isGenericPlaceholderTitle(thread.title) ||

@@ -5,6 +5,9 @@
     <string name="auth_manage_file">Manage authorization file</string>
     <string name="auth_manage_check">Check file and expiry</string>
     <string name="auth_manage_export">Export to selected location</string>
+    <string name="auth_manage_share">Share authorization file</string>
+    <string name="auth_share_warning">%1$s\n\nauth.json contains sign-in credentials that may give the recipient access to this account. Share only with a trusted app or device.\n\nAccess lasts 5 minutes. Copies saved by the recipient will remain available.</string>
+    <string name="auth_share_choose">Choose recipient</string>
     <string name="auth_manage_schedule">Daily at 04:00 Beijing time · one automatic attempt per inactive account</string>
     <string name="auth_manage_last_check">Last server check: %1$s</string>
     <string name="auth_manage_last_run">Last daily maintenance: %1$s</string>

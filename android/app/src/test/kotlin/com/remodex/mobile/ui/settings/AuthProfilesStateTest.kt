@@ -3,6 +3,7 @@ package com.remodex.mobile.ui.settings
 import com.remodex.mobile.core.model.*
 import com.remodex.mobile.core.error.CodexServiceError
 import com.remodex.mobile.data.CodexRepository
+import com.remodex.mobile.services.FileTransferFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -248,6 +249,148 @@ class AuthProfilesStateTest {
         assertFalse(saved)
         assertTrue(state.failure!!.message!!.contains("export_response"))
         assertSame(state.failure, state.result("file:1")?.error)
+    }
+
+    @Test fun shareReadsOnlyTheConfirmedCurrentOrLibrarySnapshotAndWipesTemporaryBytes() = runTest {
+        val path = JSONValue.Str("/private/export/auth.json")
+        val metadata = mapOf("path" to path, "fileName" to JSONValue.Str("auth.json"),
+            "byteLength" to JSONValue.NumLong(2), "revision" to JSONValue.Str("a".repeat(64)))
+        val requests = mutableListOf<Pair<String?, String?>>()
+        var mismatch = false
+        val state = AuthProfilesState(repo { method, params -> when (method) {
+            "account/profiles/list" -> managedList()
+            "account/profiles/status" -> managedStatus()
+            "account/profiles/export" -> {
+                val id = params?.objectValue?.get("profile")?.stringValue
+                requests += id to params?.objectValue?.get("revision")?.stringValue
+                JSONValue.Obj(metadata + mapOf("profile" to JSONValue.Str(if (mismatch) "99" else requireNotNull(id)),
+                    "cwd" to JSONValue.Str("/private/export")))
+            }
+            "workspace/fileInfo" -> JSONValue.Obj(metadata)
+            "workspace/readFileChunk" -> JSONValue.Obj(metadata + mapOf(
+                "offset" to JSONValue.NumLong(0), "nextOffset" to JSONValue.NumLong(2), "eof" to JSONValue.Bool(true),
+                "dataBase64" to JSONValue.Str("e30="),
+                "sha256" to JSONValue.Str("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")))
+            else -> error("Unexpected request: $method")
+        } })
+        state.refresh()
+        val library = state.profiles.single()
+        val current = requireNotNull(state.management?.current)
+        state.shareFile(library, "another-host") { fail() }
+        assertEquals("host_changed", (state.failure as FileTransferFailure).code)
+        assertTrue(requests.isEmpty())
+        for (row in listOf(library, current)) {
+            var received: ByteArray? = null
+            state.shareFile(row, "test-host") {
+                assertArrayEquals("{}".toByteArray(), it)
+                received = it
+            }
+            assertNull(state.failure)
+            assertEquals(row.id to row.revision, requests.last())
+            assertEquals("share:${row.id}", state.result("file:${row.id}")?.operation)
+            assertArrayEquals(ByteArray(2), received)
+        }
+        val cause = IllegalStateException("No receiver")
+        state.shareFile(current, "test-host") { throw FileTransferFailure("auth_share_chooser", "launch_failed", "Unavailable", cause) }
+        val failure = state.result("file:current")?.error as FileTransferFailure
+        assertSame(cause, failure.cause)
+        assertEquals("auth_share_chooser", failure.stage)
+        assertEquals("launch_failed", failure.code)
+        val cancel = CancellationException("Dismissed")
+        try {
+            state.shareFile(current, "test-host") { throw cancel }
+            fail("Cancellation must propagate")
+        } catch (error: CancellationException) { assertSame(cancel, error) }
+        assertNull(state.busy)
+        mismatch = true
+        state.shareFile(library, "test-host") { fail() }
+        assertTrue(state.result("file:1")!!.error!!.message!!.contains("export_response"))
+    }
+
+    @Test fun currentTokenRefreshReconcilesLinkedFilesWithoutRotatingAgainOnReadFailure() = runTest {
+        for (failRead in listOf(false, true)) {
+            var rotations = 0
+            val readFailure = CodexServiceError.RpcFailure(RPCError(-32000, "snapshot unavailable"))
+            fun current(revision: String) = JSONValue.Obj(profile.map + mapOf(
+                "id" to JSONValue.Str("current"), "revision" to JSONValue.Str(revision)))
+            val state = AuthProfilesState(repo { method, params -> when (method.substringAfterLast('/')) {
+                "list" -> JSONValue.Obj(managedList().map + mapOf("currentProfile" to current("1:1"),
+                    "supportsTokenRefresh" to JSONValue.Bool(true)))
+                "status" -> {
+                    if (rotations > 0 && failRead) throw readFailure
+                    val linked = JSONValue.Obj(profile.map + mapOf("active" to JSONValue.Bool(true),
+                        "revision" to JSONValue.Str(if (rotations > 0) "4:1" else "2:1")))
+                    JSONValue.Obj(managedStatus().map + mapOf(
+                        "currentProfile" to current(if (rotations > 0) "3:1" else "1:1"),
+                        "profiles" to JSONValue.Arr(listOf(linked))))
+                }
+                "refreshToken" -> {
+                    assertEquals("current", params?.objectValue?.get("profile")?.stringValue)
+                    rotations++
+                    JSONValue.Obj(mapOf("profile" to JSONValue.Str("current"), "status" to JSONValue.Str("refreshed"),
+                        "profileInfo" to current("3:1")))
+                }
+                else -> error(method)
+            } })
+            state.refresh()
+            assertTrue(AuthFileRole.Current.canRefresh(state))
+            assertFalse(AuthFileRole.Linked.canRefresh(state))
+            state.reportFileFailure(readFailure, "check:1")
+            state.refreshToken(state.currentProfile!!)
+            assertEquals(1, rotations)
+            assertNull(state.failure)
+            assertEquals("3:1", state.currentProfile?.revision)
+            assertEquals("refreshToken:current", state.result("refreshToken:current")?.operation)
+            if (failRead) {
+                val failure = state.result("sync")!!.error!!
+                assertTrue(failure.message!!.contains("reload_linked_profiles"))
+                assertSame(readFailure, failure.cause)
+                assertSame(readFailure, state.result("file:1")?.error)
+            } else {
+                assertEquals("4:1", state.currentLibraryProfiles.single().revision)
+                assertNull(state.result("file:1"))
+                assertNull(state.result("sync"))
+            }
+        }
+    }
+
+    @Test fun checkingDiskOnlyCurrentFileDoesNotEnableRuntimeRefresh() = runTest {
+        val state = AuthProfilesState(repo { method, _ -> when (method.substringAfterLast('/')) {
+            "list" -> JSONValue.Obj(managedList().map + ("supportsTokenRefresh" to JSONValue.Bool(true)))
+            "status" -> managedStatus()
+            "check" -> managedStatus().map.getValue("currentProfile")
+            else -> error(method)
+        } })
+        state.refresh()
+        state.checkFile(state.management!!.current)
+        assertNull(state.failure)
+        assertNull(state.currentProfile)
+        assertFalse(AuthFileRole.Current.canRefresh(state))
+        assertTrue(AuthFileRole.Saved.canRefresh(state))
+    }
+
+    @Test fun compactAccountRowsKeepIdentityWithoutRepeatingFallbackTitles() {
+        val identity = "Lin · lin@example.invalid"
+        assertEquals(identity, accountSubtitle("日常开发", identity))
+        assertEquals("lin@example.invalid", accountSubtitle("Lin", identity))
+        assertEquals("Lin", accountSubtitle("lin@example.invalid", identity))
+        assertNull(accountSubtitle("Lin", "Lin"))
+        assertNull(accountSubtitle("日常开发", null))
+    }
+
+    @Test fun accountDetailsSeparateRuntimeIdentityAndFilterExpiredAndRepeatedWindows() {
+        val file = AuthProfile("current", "1:1", "/test", email = "sample@example.invalid")
+        val host = SettingsHostStatus("authenticated", "SAMPLE@example.invalid", "pro", null, null, null, null)
+        assertFalse(host.conflictsWith(file))
+        assertTrue(host.copy(email = "other@example.invalid").conflictsWith(file))
+        assertTrue(host.copy(status = "not_logged_in").conflictsWith(file))
+        val now = java.time.Instant.parse("2026-12-12T00:00:00Z")
+        val week = CodexRateLimitWindow(10, 10080, now.plusSeconds(60))
+        val short = CodexRateLimitDisplayRow("current", "5h", CodexRateLimitWindow(90, 300, now.plusSeconds(30)))
+        val expired = short.copy(id = "expired", window = short.window.copy(resetsAt = now))
+        val rows = listOf(short, expired, CodexRateLimitDisplayRow("week", "Weekly", week))
+        assertEquals(listOf(short), otherQuotaRows(rows, week, now))
+        assertTrue(otherQuotaRows(rows, week, now.plusSeconds(60)).isEmpty())
     }
 
     @Test fun refreshedRevisionAlsoUpdatesManagementAndIsUsedByExport() = runTest {

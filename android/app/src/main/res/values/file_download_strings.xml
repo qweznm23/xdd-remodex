@@ -1,5 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
+    <string name="file_markdown_details">File details</string>
+    <string name="file_markdown_source">View source</string>
+    <string name="file_markdown_preview">Preview</string>
+    <string name="file_markdown_fallback">Markdown preview failed. Showing source.</string>
     <string name="file_download_action">Download file</string>
     <string name="file_share_action">Share file</string>
     <string name="file_download_thumbnail">Download thumbnail</string>

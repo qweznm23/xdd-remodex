@@ -5,6 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const zlib = require('node:zlib');
+const {createHash} = require('node:crypto');
 const {fileURLToPath, pathToFileURL} = require('node:url');
 const {acpError} = require('./acp-stdio-client');
 const {diagnostic} = require('./ai-session-rpc');
@@ -23,11 +24,17 @@ const GET_USER_STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetU
 const RETRIEVE_QUOTA_SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary';
 const LOAD_TRAJECTORY_PATH = '/exa.language_server_pb.LanguageServerService/LoadTrajectory';
 const SUBSCRIBE_SUMMARIES_PATH = '/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries';
+const UPDATE_ANNOTATIONS_PATH = '/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations';
 const START_CASCADE_PATH = '/exa.language_server_pb.LanguageServerService/StartCascade';
+const LIST_PROJECTS_PATH = '/exa.language_server_pb.LanguageServerService/ListProjects';
+const READ_PROJECTS_PATH = '/exa.language_server_pb.LanguageServerService/ReadProjects';
+const CONVERSATION_METADATA_PATH = '/exa.language_server_pb.LanguageServerService/GetConversationMetadata';
 const SEND_MESSAGE_PATH = '/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage';
 const GET_MODEL_RESPONSE_PATH = '/exa.language_server_pb.LanguageServerService/GetModelResponse';
 const CANCEL_INVOCATION_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation';
+const CANCEL_STEPS_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascadeSteps';
 const HANDLE_INTERACTION_PATH = '/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction';
+const BG_TASK_STAGE = 'antigravity/native-bg-task';
 
 function postOwnerRpc(owner, rpcPath, payload, {timeoutMs = 5000, stage = STAGE, sessionId, authCode, maxBytes = MAX_BYTES} = {}) {
   return new Promise((resolve, reject) => {
@@ -76,9 +83,64 @@ function readOwnerBackgroundTasks(owner, {timeoutMs = 5000} = {}) {
 
 const TERMINAL_BG_TASK_STATUS_RE = /(DONE|COMPLETED|FAILED|ERROR|CANCELED|CANCELLED|STOPPED|KILLED|EXITED|TERMINATED)$/i;
 
+function isTruthyDaemonFlag(value) {
+  return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+}
+
+const DAEMON_COMMAND_WRAPPER_RE = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)|(?:(?:env|nohup|exec|sudo|setsid)\s+(?:-[A-Za-z0-9=]+\s+)*)|(?:stdbuf\s+(?:-[iIoOeE]\S*\s+)*))+/;
+const NON_DAEMON_INSPECT_CMD_RE = /^(?:timeout|gtimeout|grep|egrep|fgrep|rg|ag|echo|printf|cat|head|pkill|kill|killall|pgrep|ps|which|command|type|ls|rm|mv|cp|chmod|chown|test|\[)\b/;
+const STANDING_DAEMON_COMMAND_PATTERNS = [
+  /^(?:\/\S+\/)?python(?:\d+(?:\.\d+)?)?\s+(?:-\S+\s+)*-m\s+http\.server\b/,
+  /^(?:\/\S+\/)?socat\b[^\n]*\bTCP[46]?-LISTEN:/i,
+  /^(?:\/\S+\/)?(?:ssh|autossh)\b[^\n]*(?:\s-[a-zA-Z]*N[a-zA-Z]*\b)/,
+  /^(?:\/\S+\/)?(?:frpc|frps|ngrok)\b/,
+  /^(?:\/\S+\/)?cloudflared\s+tunnel\b/,
+  /^(?:\/\S+\/)?tail\s+(?:-[a-zA-Z]*[fF][a-zA-Z]*\b|--follow\b)/,
+  /^(?:\/\S+\/)?journalctl\b[^\n]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--follow\b)/,
+  /^(?:\/\S+\/)?adb\b[^\n]*\blogcat\b(?![^\n]*(?:\s-d\b|\s--dump\b|\s-t\s))/,
+  /^(?:\/\S+\/)?(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|serve|start:dev|watch)\b/,
+  /^(?:\/\S+\/)?(?:npx\s+)?(?:vite|next\s+dev|nuxt\s+dev|webpack\s+serve|webpack-dev-server|http-server|uvicorn|gunicorn)\b/,
+  /^(?:\/\S+\/)?(?:npx\s+)?serve\s+-s\b/,
+];
+
+/**
+ * Fallback detector for standing daemon/server/tunnel commands even when a tool call
+ * omitted explicit `isDaemon: true`. Deliberately avoids matching finite build/test/deploy
+ * commands or `timeout`-wrapped / grep / pkill inspections.
+ */
+function isStandingDaemonCommand(commandLine, toolName = '') {
+  if (typeof commandLine !== 'string') return false;
+  const normalizedTool = typeof toolName === 'string' ? toolName.trim().toLowerCase() : '';
+  if (normalizedTool && normalizedTool !== 'run_command') return false;
+  const trimmed = commandLine.trim();
+  if (!trimmed) return false;
+  const segments = trimmed.split(/(?:\r?\n|&&|\|\||;)/);
+  for (const rawSeg of segments) {
+    let seg = rawSeg.trim().replace(/^['"]|['"]$/g, '').trim();
+    if (!seg || seg.startsWith('#')) continue;
+    seg = seg.replace(DAEMON_COMMAND_WRAPPER_RE, '').trim();
+    if (!seg || NON_DAEMON_INSPECT_CMD_RE.test(seg)) continue;
+    // Strip trailing pipeline consumer only if the head itself is the daemon (e.g. `socat ... | tee log`),
+    // while ignoring commands where a daemon word only appears in a later pipe stage (e.g. `ps | grep socat`).
+    const headStage = seg.split('|')[0].trim().replace(DAEMON_COMMAND_WRAPPER_RE, '').trim();
+    if (!headStage || NON_DAEMON_INSPECT_CMD_RE.test(headStage)) continue;
+    if (STANDING_DAEMON_COMMAND_PATTERNS.some(re => re.test(headStage))) return true;
+  }
+  return false;
+}
+
+function isDaemonBackgroundTaskEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const rawTask = entry.task && typeof entry.task === 'object' ? entry.task : entry;
+  if (isTruthyDaemonFlag(entry.isDaemon) || isTruthyDaemonFlag(rawTask.isDaemon)) return true;
+  const toolName = typeof rawTask.toolName === 'string' ? rawTask.toolName.trim() : '';
+  const description = typeof rawTask.description === 'string' ? rawTask.description.trim() : '';
+  return isStandingDaemonCommand(description, toolName);
+}
+
 /**
  * Extract active non-daemon background tasks grouped by conversationId.
- * Standing daemon servers (`isDaemon === true`) must be ignored so idle chats stay idle.
+ * Standing daemon servers (`isDaemon === true` or known standing daemons) must be ignored so idle chats stay idle.
  */
 function extractActiveBackgroundTasksByConversation(payload) {
   const byConversation = new Map();
@@ -87,7 +149,7 @@ function extractActiveBackgroundTasksByConversation(payload) {
     if (!entry || typeof entry !== 'object') continue;
     const cid = typeof entry.conversationId === 'string' ? entry.conversationId.trim() : '';
     if (!cid) continue;
-    if (entry.isDaemon === true || entry.task?.isDaemon === true) continue;
+    if (isDaemonBackgroundTaskEntry(entry)) continue;
     const status = typeof entry.status === 'string' ? entry.status.trim()
       : (typeof entry.task?.status === 'string' ? entry.task.status.trim() : '');
     if (status && TERMINAL_BG_TASK_STATUS_RE.test(status)) continue;
@@ -124,30 +186,130 @@ function filterAwaitedBackgroundTasksForRow(row, tasks, {maxTrailingStepsAfterTa
   });
 }
 
+function extractAllRunningTasksByConversation(payload) {
+  const byConversation = new Map();
+  const tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+  for (const entry of tasks) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawTask = entry.task && typeof entry.task === 'object' ? entry.task : entry;
+    const cid = typeof (entry.conversationId || rawTask.conversationId) === 'string'
+      ? (entry.conversationId || rawTask.conversationId).trim()
+      : '';
+    if (!cid) continue;
+    const status = typeof entry.status === 'string' ? entry.status.trim()
+      : (typeof rawTask.status === 'string' ? rawTask.status.trim() : '');
+    if (status && TERMINAL_BG_TASK_STATUS_RE.test(status)) continue;
+    const taskId = typeof (rawTask.taskId || entry.taskId) === 'string' && (rawTask.taskId || entry.taskId).trim()
+      ? (rawTask.taskId || entry.taskId).trim()
+      : null;
+    const rawStep = rawTask.stepIndex ?? entry.stepIndex;
+    const parsedStepFromId = taskId ? /\/task-(\d+)$/.exec(taskId) : null;
+    const stepIndex = Number.isInteger(rawStep)
+      ? rawStep
+      : (parsedStepFromId ? Number(parsedStepFromId[1]) : null);
+    const toolName = typeof rawTask.toolName === 'string' ? rawTask.toolName.trim() : '';
+    const toolSummary = typeof rawTask.toolSummary === 'string' ? rawTask.toolSummary.trim() : '';
+    const description = typeof rawTask.description === 'string' ? rawTask.description.trim() : '';
+    const startTime = typeof (rawTask.startTime || entry.startTime) === 'string' && (rawTask.startTime || entry.startTime).trim()
+      ? (rawTask.startTime || entry.startTime).trim()
+      : null;
+    const startedAtMs = startTime && Number.isFinite(Date.parse(startTime)) ? Date.parse(startTime) : null;
+    const isDaemon = isDaemonBackgroundTaskEntry(entry);
+    const logUri = typeof rawTask.logUri === 'string' && rawTask.logUri.trim() ? rawTask.logUri.trim() : null;
+    const info = {
+      taskId,
+      stepIndex,
+      toolName,
+      toolSummary,
+      description,
+      startTime,
+      startedAtMs,
+      isDaemon,
+      logUri,
+    };
+    let list = byConversation.get(cid);
+    if (!list) {
+      list = [];
+      byConversation.set(cid, list);
+    }
+    list.push(info);
+  }
+  return byConversation;
+}
+
+function classifyRunningTasksForRow(row, allTasks, {sessionActive = null, maxTrailingStepsAfterTask = 15} = {}) {
+  if (!Array.isArray(allTasks) || !allTasks.length) return [];
+  const nonDaemon = allTasks.filter(t => t && !t.isDaemon);
+  const awaitedSet = new Set(filterAwaitedBackgroundTasksForRow(row, nonDaemon, {maxTrailingStepsAfterTask}));
+  const isRowActive = sessionActive !== null
+    ? Boolean(sessionActive)
+    : (row?.status === 'active' || nativeStatus(row?.nativeStatus || row?.status) === 'active' || awaitedSet.size > 0);
+  return allTasks
+    .filter(t => t && typeof t === 'object')
+    .map(t => ({
+      taskId: t.taskId || (t.stepIndex != null ? `step-${t.stepIndex}` : 'task'),
+      stepIndex: Number.isInteger(t.stepIndex) ? t.stepIndex : null,
+      toolName: t.toolName || 'run_command',
+      toolSummary: t.toolSummary || '',
+      description: t.description || '',
+      startTime: t.startTime || null,
+      startedAtMs: Number.isFinite(t.startedAtMs) ? t.startedAtMs : null,
+      isDaemon: Boolean(t.isDaemon),
+      mode: (!t.isDaemon && isRowActive && awaitedSet.has(t)) ? 'foreground' : 'background',
+      hasLog: Boolean(t.logUri),
+    }))
+    .sort((a, b) => {
+      if (a.mode !== b.mode) return a.mode === 'foreground' ? -1 : 1;
+      const stepA = Number.isInteger(a.stepIndex) ? a.stepIndex : Number.MAX_SAFE_INTEGER;
+      const stepB = Number.isInteger(b.stepIndex) ? b.stepIndex : Number.MAX_SAFE_INTEGER;
+      if (stepA !== stepB) return stepA - stepB;
+      return (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0);
+    });
+}
+
 function extractActiveBackgroundConversationIds(payload) {
   return new Set(extractActiveBackgroundTasksByConversation(payload).keys());
 }
 
-async function safeReadActiveBackgroundTasks(owner, readBackgroundTasks, {timeoutMs = 5000} = {}) {
-  if (typeof readBackgroundTasks !== 'function') return new Map();
+async function safeReadBackgroundTasksPayload(owner, readBackgroundTasks, {timeoutMs = 5000} = {}) {
+  if (typeof readBackgroundTasks !== 'function') {
+    return {activeBackgroundTasks: new Map(), allRunningTasks: new Map()};
+  }
   try {
-    return extractActiveBackgroundTasksByConversation(await readBackgroundTasks(owner, {timeoutMs}));
+    const payload = await readBackgroundTasks(owner, {timeoutMs});
+    return {
+      activeBackgroundTasks: extractActiveBackgroundTasksByConversation(payload),
+      allRunningTasks: extractAllRunningTasksByConversation(payload),
+    };
   } catch {
-    return new Map();
+    return {activeBackgroundTasks: new Map(), allRunningTasks: new Map()};
   }
 }
 
-function resolveRowBackgroundTaskState(sessionId, row, {activeBackgroundIds = null, activeBackgroundTasks = null} = {}) {
+function resolveRowBackgroundTaskState(sessionId, row, {activeBackgroundIds = null, activeBackgroundTasks = null, allRunningTasks = null} = {}) {
+  let runningTasks = [];
+  if (allRunningTasks instanceof Map) {
+    runningTasks = classifyRunningTasksForRow(row, allRunningTasks.get(sessionId));
+  } else if (activeBackgroundTasks instanceof Map) {
+    runningTasks = classifyRunningTasksForRow(row, activeBackgroundTasks.get(sessionId));
+  }
+  const daemonTaskStepIndices = runningTasks
+    .filter(t => t?.isDaemon && Number.isInteger(t.stepIndex))
+    .map(t => t.stepIndex);
   if (activeBackgroundTasks instanceof Map) {
     const awaited = filterAwaitedBackgroundTasksForRow(row, activeBackgroundTasks.get(sessionId));
     return {
       hasBackgroundTask: awaited.length > 0,
       backgroundTaskStepIndices: awaited.map(t => t.stepIndex).filter(Number.isInteger),
+      daemonTaskStepIndices,
+      runningTasks,
     };
   }
   return {
     hasBackgroundTask: Boolean(activeBackgroundIds && activeBackgroundIds.has(sessionId)),
     backgroundTaskStepIndices: [],
+    daemonTaskStepIndices,
+    runningTasks,
   };
 }
 
@@ -159,13 +321,17 @@ function defaultBgTaskReader(read, readBackgroundTasks) {
 async function readOwnerWithBackground(owner, read, bgReader, {readOpts, bgTimeoutMs = 5000} = {}) {
   const readPromise = readOpts ? read(owner, readOpts) : read(owner);
   if (!bgReader) {
-    return {data: await readPromise, activeBackgroundTasks: new Map()};
+    return {data: await readPromise, activeBackgroundTasks: new Map(), allRunningTasks: new Map()};
   }
-  const [data, activeBackgroundTasks] = await Promise.all([
+  const [data, bg] = await Promise.all([
     readPromise,
-    safeReadActiveBackgroundTasks(owner, bgReader, {timeoutMs: bgTimeoutMs}),
+    safeReadBackgroundTasksPayload(owner, bgReader, {timeoutMs: bgTimeoutMs}),
   ]);
-  return {data, activeBackgroundTasks};
+  return {
+    data,
+    activeBackgroundTasks: bg.activeBackgroundTasks,
+    allRunningTasks: bg.allRunningTasks,
+  };
 }
 
 function cancelOwnerCascade(owner, cascadeId, {timeoutMs = 5000} = {}) {
@@ -411,11 +577,14 @@ function resolveDesktopPlanModel(modelConfigs, requestedModelId) {
   const configs = Array.isArray(modelConfigs?.clientModelConfigs) ? modelConfigs.clientModelConfigs : [];
   const raw = typeof requestedModelId === 'string' ? requestedModelId.replace(/^antigravity\//, '').trim() : '';
   if (raw) {
-    const exact = configs.find(m => m?.modelOrAlias?.model === raw || m?.modelId === raw);
+    const exact = configs.find(m => m?.modelOrAlias?.model === raw || m?.modelId === raw || m?.modelOrAlias?.alias === raw);
     if (exact?.modelOrAlias?.model) return exact.modelOrAlias.model;
     const slug = slugifyModelLabel(raw);
     const byLabel = configs.find(m => slugifyModelLabel(m?.label) === slug);
-    if (byLabel?.modelOrAlias?.model) return byLabel.modelOrAlias.model;
+    if (slug && byLabel?.modelOrAlias?.model) return byLabel.modelOrAlias.model;
+    if (modelConfigs?.defaultOverrideModelConfig?.modelOrAlias?.model === raw) return raw;
+    throw acpError('MODEL_UNAVAILABLE', 'The selected AGY model is unavailable. Choose a model from the updated list.',
+      SEND_STAGE + '/model', undefined, {model: raw, notSubmitted: true});
   }
   return modelConfigs?.defaultOverrideModelConfig?.modelOrAlias?.model
     || configs.find(m => m?.modelOrAlias?.model)?.modelOrAlias?.model
@@ -483,17 +652,97 @@ function callOwnerModelResponse(owner, {model, systemPrompt, prompt, timeoutMs =
   }, {timeoutMs, stage: 'composer/prediction/model', authCode: 'NATIVE_AUTH_FAILED'});
 }
 
-function startOwnerCascade(owner, cwd, {timeoutMs = 5000} = {}) {
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) {
-    return Promise.reject(acpError('INVALID_CWD', 'Antigravity requires an absolute cwd', `${SEND_STAGE}/start`, undefined, {notSubmitted: true}));
+function workspacePath(uri) {
+  if (typeof uri !== 'string' || !uri.startsWith('file:')) return null;
+  const url = new URL(uri);
+  if (url.search || url.hash) throw new TypeError('Unexpected query or fragment on project folder');
+  return path.resolve(fileURLToPath(url));
+}
+
+// Project IDs are local to the AGY owner. Never infer one from a display
+// name, another owner's history, or a parent of the selected directory.
+async function projectForDirectory(owner, cwd, timeoutMs) {
+  const stage = SEND_STAGE + '/project';
+  const opts = {timeoutMs, stage, authCode: 'NATIVE_AUTH_FAILED'};
+  try {
+    const listing = await postOwnerRpc(owner, LIST_PROJECTS_PATH, {}, opts);
+    const ids = listing?.projectIds ?? [];
+    if (!listing || Array.isArray(listing) || typeof listing !== 'object' || !Array.isArray(ids) ||
+        ids.some(id => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== ids.length) {
+      throw new TypeError('Invalid AGY project list');
+    }
+    if (!ids.length) return null;
+    const result = await postOwnerRpc(owner, READ_PROJECTS_PATH, {ids}, opts);
+    const projects = result?.projects;
+    if (!Array.isArray(projects) || result.failedIds?.length || result.notFoundIds?.length ||
+        projects.length !== ids.length || !ids.every(id => projects.some(p => p?.id === id))) {
+      throw acpError('INCOMPLETE_PROJECTS', 'AGY did not return all requested projects', stage, undefined,
+        {notSubmitted: true, failedIds: result?.failedIds, notFoundIds: result?.notFoundIds, errors: result?.errorMessages});
+    }
+    const matches = [];
+    for (const project of projects) {
+      if (project.archived || project.id === 'outside-of-project') continue;
+      const resources = project.projectResources?.resources ?? [];
+      if (!Array.isArray(resources)) throw new TypeError('Invalid AGY project resources');
+      const folders = resources.map(r => workspacePath(r.folderUri ?? r.gitFolder?.folderUri));
+      if (!folders.includes(path.resolve(cwd))) continue;
+      if (folders.length !== 1 || matches.length) {
+        throw acpError('AMBIGUOUS_PROJECT', 'Cannot uniquely bind this directory to one AGY project and workspace',
+          stage, undefined, {cwd, notSubmitted: true});
+      }
+      matches.push(project.id);
+    }
+    return matches[0] ?? null;
+  } catch (cause) {
+    if (cause.data?.notSubmitted) throw cause;
+    throw acpError(cause.code || 'INVALID_PROJECT_CATALOG', cause.message, stage, cause, {notSubmitted: true, cwd});
   }
+}
+
+function localeMetadata(language) {
+  const locale = typeof language === 'string' ? language.trim() : '';
+  return locale && locale.toLowerCase() !== 'off' ? {metadata: {locale}} : {};
+}
+
+function startOwnerCascade(owner, cwd, {timeoutMs = 5000, projectId, locale} = {}) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) {
+    return Promise.reject(acpError('INVALID_CWD', 'Antigravity requires an absolute cwd', SEND_STAGE + '/start', undefined, {notSubmitted: true}));
+  }
+  // AGY rejects workspaceUris and projectEnvConfig in the same request.
   return postOwnerRpc(owner, START_CASCADE_PATH, {
     source: 'CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE',
-    workspaceUris: [pathToFileURL(cwd).href],
+    ...localeMetadata(locale),
+    ...(projectId ? {projectEnvConfig: {projectId, defaultProjectEnvironment: {}}}
+      : {workspaceUris: [pathToFileURL(cwd).href]}),
   }, {timeoutMs, stage: `${SEND_STAGE}/start`, authCode: 'NATIVE_AUTH_FAILED'});
 }
 
-function sendOwnerMessage(owner, cascadeId, blocks, {planModel = null, fullAccess = false, responseLanguage = null, timeoutMs = 10000} = {}) {
+async function verifyStartedWorkspace(owner, cascadeId, cwd, projectId, timeoutMs) {
+  const stage = SEND_STAGE + '/verify';
+  const context = {sessionId: cascadeId, cwd, projectId, created: true, promptSubmitted: false};
+  try {
+    const {metadata} = await postOwnerRpc(owner, CONVERSATION_METADATA_PATH, {conversationId: cascadeId},
+      {timeoutMs, stage, sessionId: cascadeId, authCode: 'NATIVE_AUTH_FAILED'});
+    const uris = metadata?.workspaceUris;
+    if (!Array.isArray(uris) || uris.length !== 1 || workspacePath(uris[0]) !== path.resolve(cwd) ||
+        (projectId && metadata.projectId !== projectId)) {
+      throw acpError('PROJECT_MISMATCH', 'AGY created a chat outside the selected workspace. No message was sent.',
+        stage, undefined, {...context, actualProjectId: metadata?.projectId, actualUris: uris});
+    }
+  } catch (cause) {
+    if (cause.data?.created) throw cause;
+    throw acpError(cause.code || 'PROJECT_VERIFY_FAILED', cause.message, stage, cause, context);
+  }
+}
+
+function sendOwnerMessage(owner, cascadeId, blocks, {
+  planModel = null,
+  fullAccess = false,
+  responseLanguage = null,
+  deliveryStrategy = null,
+  clientMessageId = null,
+  timeoutMs = 10000,
+} = {}) {
   if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
     return Promise.reject(acpError('INVALID_INPUT', 'Missing native Antigravity cascadeId', `${SEND_STAGE}/submit`, undefined, {notSubmitted: true}));
   }
@@ -520,9 +769,12 @@ function sendOwnerMessage(owner, cascadeId, blocks, {planModel = null, fullAcces
   };
   return postOwnerRpc(owner, SEND_MESSAGE_PATH, {
     cascadeId,
+    ...localeMetadata(lang),
     items,
     ...(media.length ? {media} : {}),
     cascadeConfig: {plannerConfig},
+    ...(typeof deliveryStrategy === 'string' && deliveryStrategy.trim() ? {deliveryStrategy: deliveryStrategy.trim()} : {}),
+    ...(typeof clientMessageId === 'string' && clientMessageId.trim() ? {clientMessageId: clientMessageId.trim()} : {}),
   }, {timeoutMs, stage: `${SEND_STAGE}/submit`, sessionId: cascadeId, authCode: 'NATIVE_AUTH_FAILED'});
 }
 
@@ -665,26 +917,99 @@ function nativeStatus(status) {
   return 'notLoaded'; // Unrecognized/missing states are not evidence of completion.
 }
 
-function normalizeNativeCatalog(data, {activeBackgroundIds = null, activeBackgroundTasks = null} = {}) {
+// A view receipt belongs to the exact native snapshot the phone displayed.
+function nativeReadState(row) {
+  const a = row.annotations || {};
+  const viewed = Date.parse(a.lastUserViewTime);
+  const modified = Date.parse(row.lastModifiedTime);
+  const unread = a.markedAsUnread === true || (Number.isFinite(viewed) && modified > viewed &&
+    modified > Date.parse(row.lastUserInputTime) && row.status === 'CASCADE_RUN_STATUS_IDLE');
+  const revision = createHash('sha256').update(JSON.stringify([row.trajectoryId, row.stepCount,
+    row.lastModifiedTime, a.lastUserViewTime, a.markedAsUnread, unread])).digest('hex');
+  return {revision, firstUnread: unread ? {type: 'threadStart'} : null};
+}
+
+function createAnnotationWriter({getOwners, onMutation, read = readOwner, load = loadOwnerTrajectory}) {
+  return async (sessionId, patch, {onlyUntitled = false, expectedRevision} = {}) => {
+    const stage = 'antigravity/annotations';
+    const owners = await getOwners({allowStartPrivate: true, sessionId, forWrite: true});
+    if (owners?.length !== 1) throw acpError(owners?.length ? 'AMBIGUOUS_DESKTOP_OWNER' : 'NATIVE_OFFLINE',
+      'Cannot identify one AGY owner for this update', stage, undefined, {sessionId, notSubmitted: true});
+    const owner = owners[0];
+    const get = async () => (await read(owner)).trajectorySummaries?.[sessionId];
+    let row = await get();
+    if (!row) {
+      await load(owner, sessionId);
+      row = await get();
+      if (!row) throw acpError('NATIVE_SESSION_NOT_FOUND', 'AGY did not load the requested conversation',
+        stage + '/load', undefined, {sessionId, notSubmitted: true});
+    }
+    // Do not overwrite a desktop rename or a completed native title on late delivery.
+    if (onlyUntitled && (row?.annotations?.title || row?.summary)) return {skipped: true, row};
+    if (expectedRevision && nativeReadState(row).revision !== expectedRevision)
+      return {skipped: true, row};
+    await postOwnerRpc(owner, UPDATE_ANNOTATIONS_PATH, {
+      cascadeId: sessionId, annotations: patch, mergeAnnotations: true,
+    }, {stage, sessionId, authCode: 'NATIVE_AUTH_FAILED'});
+    onMutation?.(sessionId, owner);
+    const updated = await get();
+    const mismatched = Object.keys(patch).filter(k => k === 'lastUserViewTime'
+      ? !(Date.parse(updated?.annotations?.[k]) >= Date.parse(patch[k]))
+      : (updated?.annotations?.[k] ?? (patch[k] === false ? false : undefined)) !== patch[k]);
+    if (!updated || mismatched.length) throw acpError('ANNOTATION_UNCONFIRMED',
+      'AGY did not confirm the conversation update', stage + '/verify', undefined,
+      {sessionId, mismatched, outcomeUnknown: true});
+    return {row: updated};
+  };
+}
+
+function normalizeNativeCatalog(data, {activeBackgroundIds = null, activeBackgroundTasks = null, allRunningTasks = null,
+  onInvalidRow} = {}) {
   const summaries = data?.trajectorySummaries;
   if (!summaries || typeof summaries !== 'object' || Array.isArray(summaries)) throw acpError('PROTOCOL_ERROR', 'Missing native AGY trajectory summaries', STAGE);
   const sessions = [];
   for (const [sessionId, row] of Object.entries(summaries)) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) throw acpError('PROTOCOL_ERROR', 'Invalid native AGY summary row', STAGE, undefined, {sessionId});
-    if (!row.summary) continue; // Internal child trajectories have no user-facing title.
+    // Only list readers opt into partial results. Handoff must account for every active session.
+    let cwd;
     try {
-      const uri = row.workspaces?.[0]?.workspaceFolderAbsoluteUri || row.trajectoryMetadata?.workspaceUris?.[0];
-      const cwd = fileURLToPath(uri);
-      if (!path.isAbsolute(cwd) || !Number.isFinite(Date.parse(row.lastModifiedTime))) throw new Error('Invalid workspace or modification time');
+      if (!sessionId || !row || typeof row !== 'object' || Array.isArray(row)) throw new TypeError('Invalid native AGY summary row');
+      if (row.trajectoryMetadata?.parentConversationId || row.trajectoryMetadata?.nestingDepth > 0) continue;
+      if (!row.summary && !row.annotations?.title && !(row.createdTime && !row.stepCount &&
+          row.trajectoryMetadata?.projectId)) continue;
+      if ((row.summary != null && typeof row.summary !== 'string') ||
+          (row.annotations?.title != null && typeof row.annotations.title !== 'string')) throw new TypeError('Invalid native AGY summary title');
+      const workspace = row.workspaces?.[0]?.workspaceFolderAbsoluteUri;
+      const metadataUri = row.trajectoryMetadata?.workspaceUris?.[0];
+      if (workspace && metadataUri && workspacePath(workspace) !== workspacePath(metadataUri)) {
+        throw new Error('AGY workspace disagrees with conversation metadata');
+      }
+      const uri = workspace || metadataUri;
+      // A standalone desktop conversation has an explicit project identity but no workspace.
+      // Never derive its cwd from the referring chat, the bridge process or an artifact path.
+      const standalone = row.trajectoryMetadata?.projectId === 'outside-of-project' &&
+        [row.workspaces, row.trajectoryMetadata.workspaceUris].every(list => list == null || (Array.isArray(list) && !list.length));
+      cwd = standalone ? null : fileURLToPath(uri);
+      if ((!standalone && (!path.isAbsolute(cwd) || cwd.includes('\0'))) || !Number.isFinite(Date.parse(row.lastModifiedTime ?? row.createdTime))) {
+        throw new Error('Invalid workspace or modification time');
+      }
+    } catch (cause) {
+      const error = acpError('PROTOCOL_ERROR', 'Invalid native AGY conversation metadata', STAGE, cause, {sessionId});
+      if (!onInvalidRow) throw error;
+      onInvalidRow(error);
+      continue;
+    }
+    try {
       const times = [row.lastUserInputTime, row.annotations?.lastUserViewTime].map(Date.parse).filter(Number.isFinite);
-      const {hasBackgroundTask, backgroundTaskStepIndices} = resolveRowBackgroundTaskState(
-        sessionId, row, {activeBackgroundIds, activeBackgroundTasks},
+      const {hasBackgroundTask, backgroundTaskStepIndices, daemonTaskStepIndices, runningTasks} = resolveRowBackgroundTaskState(
+        sessionId, row, {activeBackgroundIds, activeBackgroundTasks, allRunningTasks},
       );
       const rawStatus = nativeStatus(row.status);
       const status = rawStatus === 'idle' && hasBackgroundTask ? 'active' : rawStatus;
-      sessions.push({sessionId, cwd, title: row.summary, updatedAt: row.lastModifiedTime,
+      sessions.push({sessionId, cwd, ...(cwd === null ? {projectless: true} : {}), title: row.annotations?.title || row.summary || 'New chat', updatedAt: row.lastModifiedTime ?? row.createdTime,
+        projectId: row.trajectoryMetadata?.projectId,
+        annotations: row.annotations || {}, readState: nativeReadState(row),
         createdAt: row.createdTime, recencyAt: times.length ? Math.max(...times) : null,
-        nativeStatus: row.status || null, status, hasBackgroundTask, backgroundTaskStepIndices,
+        nativeStatus: row.status || null, status, hasBackgroundTask, backgroundTaskStepIndices, daemonTaskStepIndices, runningTasks,
         lastUserInputTime: typeof row.lastUserInputTime === 'string' ? row.lastUserInputTime : null,
         lastUserInputStepIndex: Number.isInteger(row.lastUserInputStepIndex) ? row.lastUserInputStepIndex : null,
         stepCount: Number.isInteger(row.stepCount) ? row.stepCount : null,
@@ -736,17 +1061,31 @@ function discoverAliveOwners({daemonDir, isAlive = pid => process.kill(pid, 0), 
 function createNativeCatalogReader({appDataDir = 'antigravity-cli', home = os.homedir(), read = readOwner,
   readBackgroundTasks,
   daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
-  getOwners} = {}) {
+  getOwners, getSnapshot, onRowError = error => console.warn('[remodex] Antigravity catalog row skipped', diagnostic(error))} = {}) {
   const bgReader = defaultBgTaskReader(read, readBackgroundTasks);
+  let lastRowFailure = null;
   return async () => {
     const owners = getOwners ? await getOwners({allowStartPrivate: true, forCatalog: true}) : discoverAliveOwners({daemonDir, isAlive, stage: STAGE});
     if (!owners || !owners.length) return null;
     const catalogs = [];
+    const failures = [];
+    let skipped = 0;
+    function onInvalidRow(error) {
+      skipped++;
+      if (failures.length === 4) return;
+      const rowHash = createHash('sha256').update(error.data.sessionId).digest('hex').slice(0, 12);
+      error.data = {rowHash};
+      failures.push(error);
+    }
     const hasOfficial = owners.some(o => !o.managed);
     for (const owner of owners) {
       try {
-        const {data, activeBackgroundTasks} = await readOwnerWithBackground(owner, read, bgReader);
-        catalogs.push(normalizeNativeCatalog(data, {activeBackgroundTasks}));
+        const {data, activeBackgroundTasks, allRunningTasks} = await readOwnerWithBackground(owner, read, bgReader);
+        // Jetbox sends an initial index and deltas, GetAll only knows loaded trajectories.
+        // Never replace live status/waiting steps with an older index entry.
+        const index = getSnapshot?.(owner);
+        const combined = index ? {trajectorySummaries: {...index, ...data.trajectorySummaries}} : data;
+        catalogs.push(normalizeNativeCatalog(combined, {activeBackgroundTasks, allRunningTasks, onInvalidRow}));
       } catch (error) {
         const isManagedTeardown = owner.managed === true && hasOfficial &&
           ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'READ_FAILED', 'NATIVE_REQUEST_FAILED'].includes(error?.code);
@@ -762,11 +1101,22 @@ function createNativeCatalogReader({appDataDir = 'antigravity-cli', home = os.ho
       const newerIdle = old && old.status !== 'active' && (rowTime > oldTime || (rowTime === oldTime && (row.stepCount ?? -1) > (old.stepCount ?? -1)));
       if (!old || row.status === 'active' || newerIdle) sessions.set(row.sessionId, row);
     }
+    if (skipped) {
+      const [first, ...others] = failures;
+      Object.assign(first.data, {skipped, truncated: skipped > failures.length});
+      if (others.length) first.suppressed = others;
+      if (!sessions.size) throw first;
+      const signature = JSON.stringify([skipped, ...failures.map(e => [e.data.rowHash, e.cause.code, e.cause.message])]);
+      if (signature !== lastRowFailure) onRowError(first);
+      lastRowFailure = signature;
+    } else {
+      lastRowFailure = null;
+    }
     return {sessions: [...sessions.values()]};
   };
 }
 
-function normalizeCancelRow(data, sessionId, {activeBackgroundIds = null, activeBackgroundTasks = null} = {}) {
+function normalizeCancelRow(data, sessionId, {activeBackgroundIds = null, activeBackgroundTasks = null, allRunningTasks = null} = {}) {
   const summaries = data?.trajectorySummaries;
   if (!summaries || typeof summaries !== 'object' || Array.isArray(summaries)) {
     throw acpError('PROTOCOL_ERROR', 'Missing native AGY trajectory summaries', STAGE);
@@ -776,8 +1126,8 @@ function normalizeCancelRow(data, sessionId, {activeBackgroundIds = null, active
   if (!row || typeof row !== 'object' || Array.isArray(row)) {
     throw acpError('PROTOCOL_ERROR', 'Invalid native AGY summary row', STAGE, undefined, {sessionId});
   }
-  const {hasBackgroundTask, backgroundTaskStepIndices} = resolveRowBackgroundTaskState(
-    sessionId, row, {activeBackgroundIds, activeBackgroundTasks},
+  const {hasBackgroundTask, backgroundTaskStepIndices, daemonTaskStepIndices, runningTasks} = resolveRowBackgroundTaskState(
+    sessionId, row, {activeBackgroundIds, activeBackgroundTasks, allRunningTasks},
   );
   const rawStatus = nativeStatus(row.status);
   const status = rawStatus === 'idle' && hasBackgroundTask ? 'active' : rawStatus;
@@ -787,6 +1137,8 @@ function normalizeCancelRow(data, sessionId, {activeBackgroundIds = null, active
     status,
     hasBackgroundTask,
     backgroundTaskStepIndices,
+    daemonTaskStepIndices,
+    runningTasks,
     lastUserInputTime: typeof row.lastUserInputTime === 'string' ? row.lastUserInputTime : null,
     lastUserInputStepIndex: Number.isInteger(row.lastUserInputStepIndex) ? row.lastUserInputStepIndex : null,
     stepCount: Number.isInteger(row.stepCount) ? row.stepCount : null,
@@ -915,18 +1267,23 @@ function createNativeCanceller({appDataDir = 'antigravity-cli', home = os.homedi
 
 function createNativeStepReader({appDataDir = 'antigravity-cli', home = os.homedir(),
   daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
-  read = readOwner, readBackgroundTasks, readSteps = readOwnerSteps, timeoutMs = 15000, getOwners} = {}) {
+  read = readOwner, readBackgroundTasks, readSteps = readOwnerSteps, timeoutMs = 15000, getOwners, getSnapshot} = {}) {
   const bgReader = defaultBgTaskReader(read, readBackgroundTasks);
   return async (sessionId, stepOffset = 0) => {
     const owners = getOwners ? await getOwners({allowStartPrivate: true, sessionId}) : discoverAliveOwners({daemonDir, isAlive, stage: STEPS_STAGE});
     if (!owners || !owners.length) return null;
     const matches = [];
     for (const owner of owners) {
-      const {data, activeBackgroundTasks} = await readOwnerWithBackground(owner, read, bgReader, {
+      const {data, activeBackgroundTasks, allRunningTasks} = await readOwnerWithBackground(owner, read, bgReader, {
         readOpts: {timeoutMs},
         bgTimeoutMs: timeoutMs,
       });
-      const row = normalizeCancelRow(data, sessionId, {activeBackgroundTasks});
+      let row = normalizeCancelRow(getSnapshot && !data.trajectorySummaries ? {trajectorySummaries: {}} : data, sessionId, {activeBackgroundTasks, allRunningTasks});
+      if (!row && owners.length === 1 && Object.hasOwn(getSnapshot?.(owner) || {}, sessionId)) {
+        await loadOwnerTrajectory(owner, sessionId, {timeoutMs});
+        row = normalizeCancelRow(await read(owner, {timeoutMs}), sessionId, {activeBackgroundTasks, allRunningTasks});
+        if (!row) throw acpError('NATIVE_SESSION_NOT_FOUND', 'AGY could not restore this chat', STEPS_STAGE + '/load', undefined, {sessionId});
+      }
       if (row) matches.push({owner, row});
     }
     const active = matches.filter(m => m.row.status === 'active');
@@ -987,15 +1344,19 @@ function createNativeInteractionResponder({appDataDir = 'antigravity-cli', home 
 
 function createNativeSessionStarter({appDataDir = 'antigravity-cli', home = os.homedir(),
   daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
-  start = startOwnerCascade, timeoutMs = 5000, getOwners, onMutation} = {}) {
+  start = startOwnerCascade, timeoutMs = 5000, getOwners, onMutation, defaultResponseLanguage} = {}) {
   return async cwd => {
     const owners = getOwners ? await getOwners({allowStartPrivate: true}) : discoverAliveOwners({daemonDir, isAlive, stage: `${SEND_STAGE}/discover`});
     if (!owners || !owners.length) return null; // Desktop not running and no managed LS -> caller falls back to ACP.
-    const res = await start(owners[0], cwd, {timeoutMs});
+    const desktop = appDataDir === 'antigravity';
+    const owner = owners[0];
+    const projectId = desktop ? await projectForDirectory(owner, cwd, timeoutMs) : null;
+    const res = await start(owner, cwd, {timeoutMs, projectId, locale: defaultResponseLanguage});
     if (typeof res?.cascadeId !== 'string' || !res.cascadeId) {
       throw acpError('PROTOCOL_ERROR', 'Native AGY StartCascade omitted cascadeId', `${SEND_STAGE}/start`);
     }
-    onMutation?.(res.cascadeId, owners[0]);
+    onMutation?.(res.cascadeId, owner);
+    if (desktop) await verifyStartedWorkspace(owner, res.cascadeId, cwd, projectId, timeoutMs);
     return {sessionId: res.cascadeId};
   };
 }
@@ -1007,7 +1368,13 @@ function createNativeMessageSender({appDataDir = 'antigravity-cli', home = os.ho
   defaultResponseLanguage = process.env.REMODEX_AGY_RESPONSE_LANGUAGE ?? 'zh-CN',
   getOwners, onMutation} = {}) {
   let cachedModelKey = null, cachedModelData = null, cachedModelAt = 0;
-  return async (sessionId, blocks, {model = null, fullAccess = false, responseLanguage = defaultResponseLanguage} = {}) => {
+  return async (sessionId, blocks, {
+    model = null,
+    fullAccess = false,
+    responseLanguage = defaultResponseLanguage,
+    deliveryStrategy = null,
+    clientMessageId = null,
+  } = {}) => {
     const owners = getOwners ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true}) : discoverAliveOwners({daemonDir, isAlive, stage: `${SEND_STAGE}/discover`});
     if (!owners || !owners.length) return null; // Desktop not running and no managed LS -> caller falls back to ACP.
     let target = owners[0];
@@ -1015,13 +1382,19 @@ function createNativeMessageSender({appDataDir = 'antigravity-cli', home = os.ho
       const matched = [];
       for (const owner of owners) {
         const row = normalizeCancelRow(await read(owner, {timeoutMs: readTimeoutMs}), sessionId);
-        if (row) matched.push(owner);
+        if (row) matched.push({owner, row});
       }
-      if (matched.length === 1) target = matched[0];
+      const activeMatches = matched.filter(m => m.row.status === 'active');
+      if (activeMatches.length > 1) {
+        throw acpError('AMBIGUOUS_DESKTOP_OWNER', 'Multiple Antigravity Desktop owners report this chat as active', `${SEND_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
+      }
+      if (activeMatches.length === 1) target = activeMatches[0].owner;
+      else if (matched.length === 1) target = matched[0].owner;
     }
     const ownerKey = `${target.pid}:${target.httpPort}`;
     let modelConfigs;
-    if (cachedModelKey === ownerKey && cachedModelData && Date.now() - cachedModelAt < modelCacheTtlMs) {
+    const usedCache = cachedModelKey === ownerKey && cachedModelData && Date.now() - cachedModelAt < modelCacheTtlMs;
+    if (usedCache) {
       modelConfigs = cachedModelData;
     } else {
       modelConfigs = await readModels(target, {timeoutMs: readTimeoutMs});
@@ -1029,22 +1402,196 @@ function createNativeMessageSender({appDataDir = 'antigravity-cli', home = os.ho
       cachedModelData = modelConfigs;
       cachedModelAt = Date.now();
     }
-    const planModel = resolveDesktopPlanModel(modelConfigs, model);
-    await send(target, sessionId, blocks, {planModel, fullAccess, responseLanguage, timeoutMs: sendTimeoutMs});
+    let planModel;
+    try { planModel = resolveDesktopPlanModel(modelConfigs, model); }
+    catch (error) {
+      if (error.code !== 'MODEL_UNAVAILABLE' || !usedCache) throw error;
+      modelConfigs = await readModels(target, {timeoutMs: readTimeoutMs});
+      cachedModelData = modelConfigs;
+      cachedModelKey = ownerKey;
+      cachedModelAt = Date.now();
+      planModel = resolveDesktopPlanModel(modelConfigs, model);
+    }
+    await send(target, sessionId, blocks, {
+      planModel,
+      fullAccess,
+      responseLanguage,
+      deliveryStrategy,
+      clientMessageId,
+      timeoutMs: sendTimeoutMs,
+    });
     onMutation?.(sessionId, target);
     return {submitted: true, planModel};
   };
 }
 
+function cancelOwnerCascadeSteps(owner, cascadeId, stepIndices, {timeoutMs = 5000} = {}) {
+  if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Missing native Antigravity cascadeId', `${BG_TASK_STAGE}/stop`, undefined, {notSubmitted: true}));
+  }
+  if (!Array.isArray(stepIndices) || !stepIndices.length || stepIndices.some(i => !Number.isInteger(i) || i < 0)) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Invalid native Antigravity background stepIndices', `${BG_TASK_STAGE}/stop`, undefined, {notSubmitted: true}));
+  }
+  return postOwnerRpc(owner, CANCEL_STEPS_PATH, {cascadeId, stepIndices}, {
+    timeoutMs, stage: `${BG_TASK_STAGE}/stop`, sessionId: cascadeId, authCode: 'NATIVE_AUTH_FAILED',
+  });
+}
+
+function readBoundedTaskLog(logUri, {home = os.homedir(), maxLogBytes = 16384} = {}) {
+  if (typeof logUri !== 'string' || !logUri.startsWith('file://')) return null;
+  let filePath;
+  try {
+    filePath = path.resolve(fileURLToPath(logUri));
+  } catch {
+    return null;
+  }
+  const geminiRoot = path.resolve(home, '.gemini') + path.sep;
+  const requiredMarker = `${path.sep}.system_generated${path.sep}tasks${path.sep}`;
+  if (!filePath.startsWith(geminiRoot) || !filePath.includes(requiredMarker)) {
+    throw acpError('INVALID_INPUT', 'Refusing to read Antigravity task log outside authorized tasks directory', `${BG_TASK_STAGE}/log`);
+  }
+  let fd;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return {content: '', truncated: false};
+    const readSize = Math.min(stat.size, maxLogBytes);
+    const startOffset = stat.size - readSize;
+    const buffer = Buffer.alloc(readSize);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buffer, 0, readSize, startOffset);
+    return {
+      content: buffer.subarray(0, bytesRead).toString('utf8'),
+      truncated: startOffset > 0,
+    };
+  } catch (cause) {
+    if (cause?.code === 'ENOENT') return {content: '', truncated: false};
+    throw acpError('READ_FAILED', 'Cannot read Antigravity task log', `${BG_TASK_STAGE}/log`, cause);
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function createNativeBackgroundTaskController({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  read = readOwner, readBackgroundTasks, cancelSteps = cancelOwnerCascadeSteps, timeoutMs = 5000,
+  maxLogBytes = 16384, getOwners, onMutation} = {}) {
+  const bgReader = defaultBgTaskReader(read, readBackgroundTasks);
+  async function findTargets(sessionId, {allowStartPrivate = false} = {}) {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate, sessionId})
+      : discoverAliveOwners({daemonDir, isAlive, stage: BG_TASK_STAGE});
+    if (!owners || !owners.length) return [];
+    const targets = [];
+    for (const owner of owners) {
+      try {
+        // Observe both requests immediately. A fast rejection must not escape
+        // while the other RPC is still pending. Do not report failed reads as empty tasks.
+        const [data, payload] = await Promise.all([
+          Promise.resolve().then(() => read(owner, {timeoutMs})),
+          typeof bgReader === 'function' ? Promise.resolve().then(() => bgReader(owner, {timeoutMs})) : null,
+        ]);
+        const allMap = payload ? extractAllRunningTasksByConversation(payload) : new Map();
+        const activeBgMap = payload ? extractActiveBackgroundTasksByConversation(payload) : new Map();
+        const rawTasks = allMap.get(sessionId) || [];
+        const rawRow = data?.trajectorySummaries?.[sessionId] || null;
+        const normalizedRow = rawRow ? normalizeCancelRow(data, sessionId, {
+          activeBackgroundTasks: activeBgMap,
+          allRunningTasks: allMap,
+        }) : null;
+        if (normalizedRow || rawTasks.length) {
+          targets.push({owner, row: normalizedRow, rawTasks});
+        }
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR') throw error;
+        if (!targets.length && owner === owners[owners.length - 1]) throw error;
+      }
+    }
+    return targets;
+  }
+  function pickTarget(targets) {
+    if (!targets.length) return null;
+    const withTasks = targets.filter(t => t.rawTasks.length > 0);
+    if (withTasks.length) {
+      return withTasks.find(t => t.row?.status === 'active') || withTasks[0];
+    }
+    return targets.find(t => t.row?.status === 'active') || targets[0];
+  }
+  return {
+    async readTasks(sessionId, {logTaskId = null} = {}) {
+      const target = pickTarget(await findTargets(sessionId, {allowStartPrivate: true}));
+      if (!target) return null;
+      const tasks = classifyRunningTasksForRow(target.row, target.rawTasks);
+      let taskLog = null;
+      if (typeof logTaskId === 'string' && logTaskId.trim()) {
+        const needle = logTaskId.trim();
+        const matched = target.rawTasks.find(t =>
+          t.taskId === needle || (Number.isInteger(t.stepIndex) && `step-${t.stepIndex}` === needle),
+        );
+        if (matched?.logUri) {
+          const readResult = readBoundedTaskLog(matched.logUri, {home, maxLogBytes});
+          if (readResult) {
+            taskLog = {taskId: matched.taskId || needle, ...readResult};
+          }
+        }
+      }
+      return {tasks, ...(taskLog ? {taskLog} : {})};
+    },
+    async stopTask(sessionId, {taskId = null, stepIndex} = {}) {
+      if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+        throw acpError('INVALID_INPUT', 'Missing valid stepIndex for background task stop', `${BG_TASK_STAGE}/stop`, undefined, {
+          sessionId, notSubmitted: true,
+        });
+      }
+      const targets = await findTargets(sessionId, {allowStartPrivate: false});
+      const target = pickTarget(targets);
+      if (!target) {
+        throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity owner was found for this session', `${BG_TASK_STAGE}/stop`, undefined, {
+          sessionId, taskId, stepIndex, notSubmitted: true,
+        });
+      }
+      await cancelSteps(target.owner, sessionId, [stepIndex], {timeoutMs});
+      onMutation?.(sessionId, target.owner);
+      let refreshedRaw = [];
+      let refreshedRow = target.row;
+      if (typeof bgReader === 'function') {
+        try {
+          const [data, payload] = await Promise.all([
+            read(target.owner, {timeoutMs}),
+            bgReader(target.owner, {timeoutMs}),
+          ]);
+          const allMap = extractAllRunningTasksByConversation(payload);
+          const activeBgMap = extractActiveBackgroundTasksByConversation(payload);
+          refreshedRaw = allMap.get(sessionId) || [];
+          if (data?.trajectorySummaries?.[sessionId]) {
+            refreshedRow = normalizeCancelRow(data, sessionId, {
+              activeBackgroundTasks: activeBgMap,
+              allRunningTasks: allMap,
+            });
+          }
+        } catch {}
+      }
+      return {
+        stopped: true,
+        stepIndex,
+        tasks: classifyRunningTasksForRow(refreshedRow, refreshedRaw),
+      };
+    },
+  };
+}
+
 module.exports = {
   createNativeCatalogReader, createNativeCanceller, createNativeStepReader, createNativeInteractionResponder,
-  createNativeSessionStarter, createNativeMessageSender, resolveDesktopPlanModel, resolveLowEffortPredictionModel,
-  callOwnerModelResponse,
+  createNativeSessionStarter, createNativeMessageSender, createNativeBackgroundTaskController,
+  resolveDesktopPlanModel, resolveLowEffortPredictionModel, callOwnerModelResponse,
   normalizeNativeCatalog, normalizeCancelRow, normalizeWaitingSteps, buildCascadeUserInteraction,
   nativeStatus, readOwner, readOwnerBackgroundTasks, extractActiveBackgroundConversationIds,
-  extractActiveBackgroundTasksByConversation, filterAwaitedBackgroundTasksForRow,
+  extractActiveBackgroundTasksByConversation, extractAllRunningTasksByConversation,
+  classifyRunningTasksForRow, filterAwaitedBackgroundTasksForRow,
+  isTruthyDaemonFlag, isStandingDaemonCommand, isDaemonBackgroundTaskEntry,
   readOwnerSteps, readOwnerModelConfigs, readOwnerUserStatus, readOwnerQuotaSummary,
   normalizeNativeQuotaSummary, normalizeNativeModels, resolveNativeModelIdFromEnum, loadOwnerTrajectory,
-  openConnectStream, subscribeOwnerSummaries, startOwnerCascade, sendOwnerMessage,
-  cancelOwnerCascade, respondOwnerInteraction, discoverAliveOwners,
+  openConnectStream, subscribeOwnerSummaries, startOwnerCascade, sendOwnerMessage, createAnnotationWriter, nativeReadState,
+  cancelOwnerCascade, cancelOwnerCascadeSteps, respondOwnerInteraction, discoverAliveOwners,
 };

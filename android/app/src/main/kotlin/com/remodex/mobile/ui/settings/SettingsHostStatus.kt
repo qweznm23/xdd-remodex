@@ -13,6 +13,13 @@ internal data class SettingsHostStatus(
     val transport: String?,
     val authFile: SettingsAuthFileInfo? = null,
 ) {
+    fun conflictsWith(file: AuthProfile?): Boolean {
+        if (file == null) return false
+        if (status == "not_logged_in") return true
+        val address = file.email?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return !email.isNullOrBlank() && !email.trim().equals(address, ignoreCase = true)
+    }
+
     companion object {
         fun decode(result: JSONValue?): SettingsHostStatus {
             val fields = result?.objectValue ?: throw IllegalArgumentException("account/status/read: expected an object")

@@ -13,4 +13,21 @@
     <string name="account_sign_in_details">Sign-in details</string>
     <string name="account_section_expanded">Expanded</string>
     <string name="account_section_collapsed">Collapsed</string>
+    <string name="auth_linked_copy">Library copy · %1$s</string>
+    <string name="auth_saved_file">Saved file</string>
+    <string name="auth_file_more">Issue time and file path</string>
+    <string name="auth_switch_no_restart">Codex cannot restart right now. Check runtime options in the account list before switching.</string>
+    <string name="auth_token_confirm">Request new credentials for “%1$s” and update the file on the computer? You can check usage without manually refreshing the token.\n\n%2$s</string>
+    <string name="auth_share_unavailable">The share sheet could not open. Check for an app that can receive files.</string>
+    <string name="auth_balance_and_cards">Balance and reset cards · %1$d available</string>
+    <string name="account_week_left">Weekly remaining</string>
+    <string name="account_short_left">5 hours remaining</string>
+    <string name="account_count">%1$d accounts</string>
+    <string name="account_active">Current</string>
+    <string name="account_update_quota">Refresh quota</string>
+    <string name="account_share">Share file</string>
+    <string name="account_switch_here">Switch account</string>
+    <string name="account_expiry_short">Expires %1$s</string>
+    <string name="account_access_expired">Access token expired</string>
+    <string name="account_cards_left">%1$d available</string>
 </resources>

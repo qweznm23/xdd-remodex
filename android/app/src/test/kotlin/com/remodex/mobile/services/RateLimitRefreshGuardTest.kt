@@ -40,11 +40,12 @@ class RateLimitRefreshGuardTest {
         assertNull(guard.begin(1))
         now++
         val old = guard.begin(1)!!
-        guard.reset(waitForReconnect = true)
+        val pending = RateLimitRefreshGuard.PendingSwitch("switch-4", "4")
+        guard.reset(pending)
         assertFalse(guard.isCurrent(old, 1))
-        assertNull(guard.begin(1, force = true))
+        assertSame(pending, guard.begin(1, force = true)!!.verification)
         guard.reset()
-        assertTrue(guard.begin(2) != null)
+        assertNull(guard.begin(2)!!.verification)
     }
 
     @Test fun concurrentReadDeduplicatesAndOldCleanupCannotClearNewConnection() {

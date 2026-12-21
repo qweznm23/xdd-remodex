@@ -34,7 +34,8 @@ internal fun SessionInfoOverview(
     val snapshots by repository.contextWindowUsageByThread.collectAsStateWithLifecycle()
     val connection by repository.connectionState.collectAsStateWithLifecycle()
     val approval by repository.pendingApprovalRequest.collectAsStateWithLifecycle()
-    val usage = snapshots[thread]?.takeIf { it.tokenLimit > 0 }
+    val snapshot = snapshots[thread]
+    val usage = snapshot?.takeIf { it.tokenLimit > 0 }
     val state = when {
         connection is ConnectionState.Offline || connection is ConnectionState.Error -> R.string.turn_usage_runtime_disconnected
         connection is ConnectionState.Connecting -> R.string.session_info_connecting
@@ -85,6 +86,11 @@ internal fun SessionInfoOverview(
                 }
             }
         }
+    }
+    if (!isAntigravity) snapshot?.sessionTokens?.let { total ->
+        Text(stringResource(R.string.session_info_total_tokens, total),
+            Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
     }
     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }

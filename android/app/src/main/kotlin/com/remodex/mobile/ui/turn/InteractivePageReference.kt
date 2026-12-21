@@ -8,14 +8,30 @@ internal data class InteractivePageReference(val path: String, val title: String
     companion object {
         private val marker = Regex("""^\s*(?:\uE200visualize\uE202(\{.*\})\uE201|visualize\s+(\{.*\}))\s*$""")
 
+        private fun localHtml(path: String) =
+            path.startsWith('/') && !path.startsWith("//") && path.none { it.code < 32 || it == '\\' } &&
+                ".." !in path.split('/') && (path.endsWith(".html", true) || path.endsWith(".htm", true))
+
+        private val embed = Regex(
+            """^\s*<agent-embed\s+src\s*=\s*(['"])([^'"<>]+)\1\s*(?:/>|>\s*</agent-embed\s*>)\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
         fun parse(line: String): InteractivePageReference? {
+            if (line.trimStart().startsWith("<agent-embed", true)) {
+                val src = embed.matchEntire(line)?.groupValues?.get(2) ?: return null
+                val uri = try { URI(src.replace(" ", "%20")) } catch (_: java.net.URISyntaxException) { return null }
+                if (uri.rawAuthority != null || uri.scheme?.lowercase() !in listOf(null, "file")) return null
+                val path = uri.path ?: return null
+                if (!localHtml(path)) return null
+                return InteractivePageReference(path, path.substringAfterLast('/').substringBeforeLast('.'))
+            }
             val match = marker.matchEntire(line) ?: return null
             val json = match.groupValues[1].ifEmpty { match.groupValues[2] }
             val obj = try { Json.parseToJsonElement(json) as? JsonObject }
             catch (_: SerializationException) { null } ?: return null // Incomplete live markers remain visible prose.
             val path = (obj["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-            if (!path.startsWith('/') || path.startsWith("//") || path.any { it.code < 32 } ||
-                path.split('/').any { it == ".." } || !path.endsWith(".html", true)) return null
+            if (!localHtml(path)) return null
             val title = (obj["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: path.substringAfterLast('/').removeSuffix(".html")
             return InteractivePageReference(path, title)

@@ -31,6 +31,8 @@ internal suspend fun CodexService.startTurnInternal(
     fileMentions: List<CodexTurnMention> = emptyList(),
     collaborationMode: CodexCollaborationModeKind? = null,
     localMessageId: String? = null,
+    retryContext: com.remodex.mobile.core.model.LocalSendContext? = null,
+    requireFailed: Boolean = false,
 ) {
     val generation = connectionGeneration
     if (!sessionReady) throw CodexServiceError.Disconnected
@@ -58,7 +60,9 @@ internal suspend fun CodexService.startTurnInternal(
     }
 
     val automaticTitleSeed = automaticThreadTitleSeedIfNeeded(trimmed, readyAttachments, targetThreadId)
-    val pendingId = messageTimelineStore.appendPendingUserMessage(targetThreadId, trimmed, readyAttachments, localMessageId)
+    if (!sessionReady || connectionGeneration != generation) throw CodexServiceError.Disconnected
+    val pendingId = messageTimelineStore.appendPendingUserMessage(targetThreadId, trimmed, readyAttachments,
+        localMessageId, retryContext, requireFailed)
     // A server echo can confirm delivery after the UI saw an acknowledgement failure.
     if (messageTimelineStore.isUserMessageConfirmed(targetThreadId, pendingId)) return
 
@@ -737,8 +741,13 @@ internal suspend fun fetchLatestTurnSnapshot(
 ): ThreadTurnInterruptSnapshot {
     val metadata = fetchThreadMetadata(threadId, request = request)
     val page = fetchThreadHistoryPage(threadId, null, limit = 1, itemsView = "summary", request = request)
-    val snapshot = ThreadTurnSnapshot.fromThreadObject(page.threadObject(metadata.map))
     val latest = page.turns.lastOrNull()?.objectValue
+    val metadataSnapshot = ThreadTurnSnapshot.fromThreadObject(page.threadObject(metadata.map))
+    // AGY's thread/read only reports active. The subsequent one-turn page identifies
+    // the live turn, which the generic protected fallback would otherwise mask.
+    val snapshot = if (threadId.startsWith("antigravity:") && metadataSnapshot.hasInterruptibleTurnWithoutId &&
+        latest?.get("status")?.stringValue == "inProgress" && !latest["id"]?.stringValue.isNullOrBlank()
+    ) ThreadTurnSnapshot.fromThreadObject(page.threadObject(emptyMap())) else metadataSnapshot
     val latestCompletedId = latest?.get("id")?.stringValue?.takeIf {
         latest["status"]?.stringValue == "completed" && snapshot.interruptibleTurnId == null && !snapshot.hasInterruptibleTurnWithoutId
     }

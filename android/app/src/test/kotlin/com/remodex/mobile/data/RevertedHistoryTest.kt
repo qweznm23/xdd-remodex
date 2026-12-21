@@ -17,8 +17,52 @@ class RevertedHistoryTest {
         store.appendAssistantDelta("thread", "replacement", "new-live", "streaming answer")
         store.replaceRevertedHistory("thread", listOf(old.first()), snapshot)
         val rows = store.messagesByThread.value.getValue("thread")
-        assertEquals(setOf("retained", "streaming answer"), rows.map { it.text }.toSet())
+        assertEquals(listOf("retained", "streaming answer"), rows.map { it.text })
         assertEquals("other", store.messagesByThread.value.getValue("other").single().text)
+    }
+
+    @Test fun resendThatArrivesAheadOfRevertSnapshotStaysAfterHistoryAndBeforeItsAnswer() = runTest {
+        val history = (1..25).map { row("past-$it", "old-$it") }
+        val old = history + row("removed", "removed-turn")
+        val store = MessageTimelineStore(mapOf("thread" to old))
+        store.removeTurnMessages("thread", "removed-turn")
+        store.appendMirroredUser("thread", "replacement", "edited", itemId = "new")
+        store.appendAssistantDelta("thread", "replacement", "answer", "partial")
+        val live = store.messagesByThread.value.getValue("thread").takeLast(2)
+        store.replaceRevertedHistory("thread", history, old.map { it.id }.toSet())
+        val expected = history.map { it.id } + live.map { it.id }
+        assertEquals(expected, store.messagesByThread.value.getValue("thread").map { it.id })
+        val replacement = row("new", "replacement").copy(text = "edited")
+        store.mergeThreadHistory("thread", history + replacement, isItemPage = true)
+        assertEquals(expected, store.messagesByThread.value.getValue("thread").map { it.id })
+    }
+
+    @Test fun overlappingRevertSnapshotKeepsOneUserAndTheLiveAnswer() = runTest {
+        val history = listOf(row("past", "first"), row("removed", "second"))
+        val store = MessageTimelineStore(mapOf("thread" to history))
+        store.appendMirroredUser("thread", "replacement", "new", itemId = "new")
+        store.appendAssistantDelta("thread", "replacement", "answer", "partial")
+        val live = store.messagesByThread.value.getValue("thread").takeLast(2)
+        val partial = live.last().copy(id = "snapshot", text = "part", isStreaming = false)
+        store.replaceRevertedHistory("thread", listOf(history.first(), row("new", "replacement"), partial), history.map { it.id }.toSet())
+        val result = store.messagesByThread.value.getValue("thread")
+        assertEquals(listOf(history.first().id) + live.map { it.id }, result.map { it.id })
+        assertEquals("partial", result.last().text)
+        assertTrue(result.last().isStreaming)
+    }
+
+    @Test fun recentItemPageRepairsAnAlreadyMisplacedResendWithoutMovingOutsideRows() = runTest {
+        val older = row("outside", "earlier")
+        val past = row("past", "first")
+        val resent = row("resent", "next").copy(text = past.text)
+        val reply = row("reply", "next").copy(role = CodexMessageRole.assistant, isStreaming = true)
+        val later = row("later", "live")
+        val outsidePage = row("outside-page", "previous-page")
+        val store = MessageTimelineStore(mapOf("thread" to listOf(older, resent, outsidePage, past, reply, later)))
+        repeat(2) {
+            store.mergeThreadHistory("thread", listOf(past, resent).map { it.copy(id = "server-${it.id}") }, isItemPage = true)
+            assertEquals(listOf(older, outsidePage, past, resent, reply, later), store.messagesByThread.value.getValue("thread"))
+        }
     }
 
     @Test fun revertingOnlyTurnAllowsEmptyHistoryAndDoesNotResurrectDeletedRows() = runTest {

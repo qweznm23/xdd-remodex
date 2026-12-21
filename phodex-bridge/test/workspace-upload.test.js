@@ -151,3 +151,23 @@ test('upload RPC errors retain operation, business code and diagnostic stack', a
   assert.equal(reply.error.data.diagnostic.type, 'Error');
   assert.ok(reply.error.data.diagnostic.stack.includes('Upload expired'));
 });
+
+test('original image bytes above 8 MiB bypass only the preview budget for start and steer', async t => {
+  const {root} = setup(t);
+  const folder = path.join(root, require('node:crypto').randomUUID());
+  fs.mkdirSync(folder);
+  const bytes = Buffer.alloc(8 * 1024 * 1024 + 1, 37);
+  bytes.set([0xff, 0xd8, 0xff]);
+  const photo = path.join(folder, 'original.jpg');
+  fs.writeFileSync(photo, bytes);
+  for (const method of ['turn/start', 'turn/steer']) {
+    const input = [{type: 'text', text: 'see photo'}, {type: 'localImage', path: photo, detail: 'original'}];
+    const result = await inlineUploadedTurnImages({method, params: {input}}, root);
+    assert.equal(result.params.input[0], input[0]);
+    const image = result.params.input[1];
+    assert.equal(image.detail, 'original');
+    assert.equal(hash(Buffer.from(image.url.split(',')[1], 'base64')), hash(bytes));
+    assert.equal(input[1].path, photo);
+  }
+  assert.equal(require('../src/workspace-handler').workspaceImageResponseFits({}, {dataBase64: bytes.toString('base64')}, Math.ceil(bytes.length / 3) * 4), false);
+});

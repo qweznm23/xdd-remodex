@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const {createHash} = require('node:crypto');
 const {createAntigravityRuntime} = require('../src/antigravity-runtime');
 const {AntigravityAcpClient} = require('../src/antigravity-acp-client');
 const {createHistoryReplay, reconcileHistory} = require('../src/antigravity-history');
@@ -334,6 +335,7 @@ test('AGY supports queueing with idempotency, deletion, and automatic drain afte
   await wait(() => events.some(e => e.method === 'item/agentMessage/delta' && e.params.delta === 'world'));
 
   // 3. Queueing while desktop is active: idempotent add, list, delete, and auto-drain on desktop idle.
+  const changes = () => events.filter(e => e.method === 'thread/queue/changed').map(e => e.params);
   const q1 = await read(desktopId, 'remodex/queue/add', {clientUserMessageId: 'c-1', input: [{type: 'text', text: 'queued follow-up'}]});
   const q1Dup = await read(desktopId, 'remodex/queue/add', {clientUserMessageId: 'c-1', input: [{type: 'text', text: 'queued follow-up'}]});
   assert.equal(q1.queuedSubmissionId, q1Dup.queuedSubmissionId);
@@ -341,12 +343,86 @@ test('AGY supports queueing with idempotency, deletion, and automatic drain afte
   assert.equal((await read(desktopId, 'thread/queue/list')).data.length, 2);
   assert.deepEqual(await read(desktopId, 'thread/queue/delete', {queuedSubmissionId: q2.queuedSubmissionId}), {deleted: true});
   assert.equal((await read(desktopId, 'thread/queue/list')).data.length, 1);
+  assert.deepEqual(changes(), Array(3).fill({threadId: desktopId}));
 
   // Desktop completes -> mirror emits turn/completed AND queued follow-up automatically starts & completes!
   desktopStatus = 'idle';
   await runtime.refreshThreadCatalog({force: true});
   await wait(() => events.some(e => e.method === 'turn/completed' && e.params.threadId === desktopId && e.params.turnId.startsWith('agy-turn:')));
   assert.equal((await read(desktopId, 'thread/queue/list')).data.length, 0);
+  assert.deepEqual(changes(), Array(4).fill({threadId: desktopId}));
+});
+
+test('native AGY queue refresh drops only the submitted draft and preserves a rejected one', async t => {
+  const id = 'antigravity:desktop:same-id';
+  let status = 'active';
+  const sent = [];
+  const rejected = Object.assign(new Error('owner unavailable'), {
+    stage: 'turn/start', code: 'NATIVE_OFFLINE', data: {notSubmitted: true},
+  });
+  const {runtime, read, events, errors} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [{...session('same-id'), status}]}),
+    sendNativeMessage: async (_, blocks) => {
+      sent.push(blocks[0].text);
+      if (sent.length > 1) throw rejected;
+      status = 'active';
+      return {submitted: true};
+    },
+  });
+  await runtime.refreshThreadCatalog();
+  const add = clientUserMessageId => read(id, 'remodex/queue/add', {
+    clientUserMessageId, input: [{type: 'text', text: 'same text'}],
+  });
+  const queue = async () => (await read(id, 'thread/queue/list')).data.map(row => row.id);
+  const changes = () => events.filter(e => e.method === 'thread/queue/changed').map(e => e.params);
+  const finish = async () => {
+    status = 'idle';
+    await runtime.refreshThreadCatalog({force: true});
+    await new Promise(resolve => setImmediate(resolve));
+    return queue(); // The list call is serialized behind the drain.
+  };
+  const first = await add('first');
+  const second = await add('second');
+  assert.deepEqual(await queue(), [first.queuedSubmissionId, second.queuedSubmissionId]);
+  events.length = 0;
+  assert.deepEqual(await finish(), [second.queuedSubmissionId]);
+  assert.deepEqual(sent, ['same text']);
+  assert.deepEqual(changes(), [{threadId: id}]);
+  assert.deepEqual(await finish(), [second.queuedSubmissionId]);
+  assert.equal(errors.at(-1), rejected);
+  assert.deepEqual(changes(), [{threadId: id}]);
+  for (const deleted of [true, false]) {
+    assert.deepEqual(await read(id, 'remodex/queue/cancelPending', {clientUserMessageId: 'second'}), {deleted});
+  }
+  assert.deepEqual(changes(), [{threadId: id}, {threadId: id}]);
+  assert.deepEqual(await queue(), []);
+});
+
+test('AGY publishes only durable queue changes and preserves the receipt if notification fails', async t => {
+  const id = 'antigravity:desktop:same-id';
+  const offline = new Error('socket closed');
+  const {runtime, read, errors, options} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [{...session('same-id'), status: 'active'}]}),
+    onNotification: event => { if (event.method === 'thread/queue/changed') throw offline; },
+  });
+  await runtime.refreshThreadCatalog();
+  const temp = path.join(options.stateDir, 'desktop', createHash('sha256').update(id).digest('hex') + '.json.tmp');
+  const add = () => read(id, 'remodex/queue/add', {clientUserMessageId: 'draft', input: [{type: 'text', text: 'draft'}]});
+  fs.mkdirSync(temp);
+  await assert.rejects(add(), error => error.code === 'STORAGE_FAILED' && error.stage === 'persist' &&
+    error.cause?.code === 'EISDIR' && error.cause.path === temp);
+  assert.deepEqual((await read(id, 'thread/queue/list')).data, []);
+  assert.equal(errors.length, 0);
+  fs.rmdirSync(temp);
+  const receipt = await add();
+  assert.deepEqual(await add(), receipt);
+  assert.deepEqual((await read(id, 'thread/queue/list')).data.map(row => row.id), [receipt.queuedSubmissionId]);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, 'NOTIFICATION_FAILED');
+  assert.equal(errors[0].stage, 'thread/queue/changed');
+  assert.equal(errors[0].cause, offline);
 });
 
 test('native turn/start resolves exact new step offset, emits userMessage immediately, never replays previous turns, and aligns live IDs with history sync', async t => {
@@ -1670,4 +1746,988 @@ test('AGY thread/items/list with limit=120 keeps 3 complete heavy-tool turns ali
   const fullRead = await read(desktopId, 'thread/read', {includeTurns: true});
   const fullKeys = fullRead.thread.turns.flatMap(turn => turn.items.map(it => `${turn.id}/${it.id}`)).reverse();
   assert.deepEqual(allKeys, fullKeys);
+});
+
+test('AGY turn/steer injects MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION into active turn and transitions cleanly on immediate step', async t => {
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '先查原因'}]}},
+    {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_RUNNING', runCommand: {commandLine: 'grep -rn foo'}},
+  ];
+  const sentCalls = [];
+  const requestedOffsets = [];
+  let lastUserInputStepIndex = 0;
+  const {runtime, events, read} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 15,
+    readNativeCatalog: async () => ({
+      sessions: [{
+        ...session('steer-imm'),
+        status: 'active',
+        nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
+        lastUserInputStepIndex,
+        stepCount: steps.length,
+        updatedAt: `2026-12-11T10:00:0${steps.length}Z`,
+      }],
+    }),
+    readNativeSteps: async (nativeId, offset) => {
+      requestedOffsets.push(offset);
+      return {
+        steps: steps.slice(offset),
+        stepOffset: offset,
+        row: {
+          sessionId: nativeId,
+          status: 'active',
+          nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
+          lastUserInputStepIndex,
+          stepCount: steps.length,
+        },
+      };
+    },
+    sendNativeMessage: async (nativeId, blocks, opts) => {
+      sentCalls.push({nativeId, blocks, opts});
+      steps[1].status = 'CORTEX_STEP_STATUS_DONE';
+      steps.push({
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        userInput: {items: [{text: blocks[0]?.text || ''}]},
+      });
+      lastUserInputStepIndex = 2;
+      return {submitted: true, planModel: 'MODEL_M533'};
+    },
+  });
+
+  await runtime.refreshThreadCatalog({force: true});
+  const desktopId = 'antigravity:desktop:steer-imm';
+  await waitCondition(() => events.some(e => e.method === 'turn/started' && e.params?.turnId === `${desktopId}:step:0`));
+
+  requestedOffsets.length = 0;
+  const res = await read(desktopId, 'turn/steer', {
+    expectedTurnId: `${desktopId}:step:0`,
+    clientUserMessageId: 'cid-steer-imm',
+    input: [{type: 'text', text: '重点核查原生协议'}],
+  });
+  assert.deepEqual(res, {turnId: `${desktopId}:step:2`, steered: true});
+  assert.equal(sentCalls.length, 1);
+  assert.equal(sentCalls[0].opts.deliveryStrategy, 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION');
+  assert.equal(sentCalls[0].opts.clientMessageId, 'cid-steer-imm');
+  assert.ok(events.some(e => e.method === 'turn/completed' && e.params?.turnId === `${desktopId}:step:0`));
+  assert.ok(events.some(e => e.method === 'turn/started' && e.params?.turnId === `${desktopId}:step:2`));
+  assert.ok(events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.turnId === `${desktopId}:step:2` &&
+    e.params?.item?.id === `${desktopId}:step:2:step:2:user` &&
+    e.params?.item?.content?.[0]?.text === '重点核查原生协议',
+  ));
+
+  // Subsequent steps start from offset 3 cleanly without replaying user step 2.
+  steps.push({type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: '已核查协议'}});
+  requestedOffsets.length = 0;
+  await waitCondition(() => events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.turnId === `${desktopId}:step:2` &&
+    e.params?.item?.type === 'agentMessage' &&
+    e.params?.item?.text === '已核查协议',
+  ));
+  assert.ok(requestedOffsets.every(offset => offset >= 3), `expected requested offsets >= 3, got ${JSON.stringify(requestedOffsets)}`);
+});
+
+test('AGY turn/steer emits pending optimistic bubble when long step delays dequeue and upgrades cleanly on next invocation', async t => {
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '跑全量测试'}]}},
+    {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_RUNNING', runCommand: {commandLine: './gradlew test'}},
+  ];
+  let lastUserInputStepIndex = 0;
+  let running = true;
+  const {runtime, events, read} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 15,
+    readNativeCatalog: async () => ({
+      sessions: [{
+        ...session('steer-delay'),
+        status: running ? 'active' : 'idle',
+        nativeStatus: running ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+        lastUserInputStepIndex,
+        stepCount: steps.length,
+        updatedAt: `2026-12-11T11:00:0${steps.length}Z`,
+      }],
+    }),
+    readNativeSteps: async (nativeId, offset) => ({
+      steps: steps.slice(offset),
+      stepOffset: offset,
+      row: {
+        sessionId: nativeId,
+        status: running ? 'active' : 'idle',
+        nativeStatus: running ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+        lastUserInputStepIndex,
+        stepCount: steps.length,
+      },
+    }),
+    sendNativeMessage: async () => ({submitted: true, planModel: 'MODEL_M533'}),
+  });
+
+  await runtime.refreshThreadCatalog({force: true});
+  const desktopId = 'antigravity:desktop:steer-delay';
+  await waitCondition(() => events.some(e => e.method === 'turn/started' && e.params?.turnId === `${desktopId}:step:0`));
+
+  const res = await read(desktopId, 'turn/steer', {
+    expectedTurnId: `${desktopId}:step:0`,
+    clientUserMessageId: 'cid-steer-delay',
+    input: [{type: 'text', text: '先改完再测'}],
+  });
+  assert.deepEqual(res, {turnId: `${desktopId}:step:0`, steered: true, pendingNextInvocation: true});
+  const pendingEvent = events.find(e =>
+    e.method === 'item/completed' &&
+    e.params?.item?.id === `${desktopId}:step:0:agy-steer-pending:cid-steer-delay:user`,
+  );
+  assert.ok(pendingEvent);
+  assert.equal(pendingEvent.params.turnId, `${desktopId}:step:0`);
+  assert.equal(pendingEvent.params.item.content[0].text, '先改完再测');
+
+  // Long command finishes and writes an additional tool step before the queued steer is dequeued at step 3.
+  steps[1].status = 'CORTEX_STEP_STATUS_DONE';
+  steps.push(
+    {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', runCommand: {commandLine: 'echo tail-check'}},
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '先改完再测'}]}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: '已收到插话并完成修改'}},
+  );
+  lastUserInputStepIndex = 3;
+  await waitCondition(() => events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.turnId === `${desktopId}:step:3` &&
+    e.params?.item?.text === '已收到插话并完成修改',
+  ));
+
+  assert.ok(events.some(e => e.method === 'turn/completed' && e.params?.turnId === `${desktopId}:step:0`));
+  assert.ok(events.some(e => e.method === 'turn/started' && e.params?.turnId === `${desktopId}:step:3`));
+  assert.ok(events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.turnId === `${desktopId}:step:3` &&
+    e.params?.item?.id === `${desktopId}:step:3:step:3:user` &&
+    e.params?.item?.content?.[0]?.text === '先改完再测',
+  ));
+});
+
+async function waitCondition(predicate) {
+  for (let i = 0; i < 120 && !predicate(); i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(predicate());
+}
+
+test('AGY turn/steer rejects idle turns and mismatched turnIds with notSubmitted=true without submitting', async t => {
+  let activeTurn = false;
+  let sendCount = 0;
+  const {runtime, read} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({
+      sessions: [{
+        ...session('steer-reject'),
+        status: activeTurn ? 'active' : 'idle',
+        nativeStatus: activeTurn ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+        lastUserInputStepIndex: 4,
+        stepCount: 6,
+      }],
+    }),
+    readNativeSteps: async (nativeId, offset) => ({
+      steps: [],
+      stepOffset: offset,
+      row: {sessionId: nativeId, status: activeTurn ? 'active' : 'idle', lastUserInputStepIndex: 4, stepCount: 6},
+    }),
+    sendNativeMessage: async () => {
+      sendCount++;
+      return {submitted: true};
+    },
+  });
+
+  await runtime.refreshThreadCatalog({force: true});
+  const desktopId = 'antigravity:desktop:steer-reject';
+  await assert.rejects(
+    read(desktopId, 'turn/steer', {expectedTurnId: `${desktopId}:step:4`, input: [{type: 'text', text: '已结束时插话'}]}),
+    e => e.code === 'TURN_NOT_ACTIVE' && e.data?.notSubmitted === true,
+  );
+  assert.equal(sendCount, 0);
+
+  activeTurn = true;
+  await runtime.refreshThreadCatalog({force: true});
+  await assert.rejects(
+    read(desktopId, 'turn/steer', {expectedTurnId: `${desktopId}:step:1`, input: [{type: 'text', text: '旧 turnId'}]}),
+    e => e.code === 'TURN_MISMATCH' && e.data?.notSubmitted === true,
+  );
+  assert.equal(sendCount, 0);
+});
+
+test('AGY sanitizes hallucinated <SYSTEM_MESSAGE> spillover tails in live streams, history sync, and cached storage while preserving fenced examples', async t => {
+  const realHeader =
+    'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.';
+  const dexdumpFlood = Array.from({length: 1200}, (_, idx) =>
+    `105a${idx.toString(16)}: 54b9 7d57 |033b: iget-object v9, Lcom/android/server/display/VirtualDisplayAdapter$VirtualDisplayDevice;.mDisplayDeviceInfo`,
+  ).join('\n');
+  const fencedExample = [
+    '说明一下系统注入格式的示例：',
+    '```text',
+    realHeader,
+    '<SYSTEM_MESSAGE>示例内容</SYSTEM_MESSAGE>',
+    '```',
+    '以上示例应完整保留。',
+  ].join('\n');
+
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '检查虚拟机策略'}]}},
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      plannerResponse: {
+        response: '正在检查 `VirtualDisplayAdapter` 确认原生移除策略细节。\n用户\nThe following is a <SYSTEM_MESSAGE',
+      },
+    },
+  ];
+  let running = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remodex-agy-sanitize-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+  // Seed legacy cached version 9 session containing a polluted 50KB agentMessage on disk.
+  const desktopDir = path.join(dir, 'desktop');
+  fs.mkdirSync(desktopDir, {recursive: true});
+  const legacyThreadId = 'antigravity:desktop:legacy-dirty';
+  const legacyFile = path.join(desktopDir, createHash('sha256').update(legacyThreadId).digest('hex') + '.json');
+  fs.writeFileSync(legacyFile, JSON.stringify({
+    version: 1,
+    id: legacyThreadId,
+    nativeId: 'legacy-dirty',
+    cwd: '/tmp/work',
+    title: '遗留污染会话',
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    historyFormatVersion: 9,
+    historyVersion: 'old',
+    turns: [{
+      id: `${legacyThreadId}:step:0`,
+      status: 'completed',
+      items: [
+        {id: `${legacyThreadId}:step:0:user`, type: 'userMessage', content: [{type: 'text', text: '旧会话'}]},
+        {
+          id: `${legacyThreadId}:step:0:message`,
+          type: 'agentMessage',
+          text: `旧的正常回复正文。\n用户\n${realHeader}\n\n<SYSTEM_MESSAGE>\n${dexdumpFlood}`,
+        },
+        {
+          id: `${legacyThreadId}:step:0:step:1:message`,
+          type: 'agentMessage',
+          text: fencedExample,
+        },
+      ],
+    }],
+  }));
+
+  const events = [];
+  const runtime = createAntigravityRuntime({
+    stateDir: dir,
+    command: process.execPath,
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 15,
+    onNotification: msg => events.push(msg),
+    readNativeCatalog: async () => ({
+      sessions: [
+        {
+          ...session('live-leak'),
+          status: running ? 'active' : 'idle',
+          nativeStatus: running ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+          lastUserInputStepIndex: 0,
+          stepCount: steps.length,
+          updatedAt: `2026-12-12T00:25:0${running ? 1 : 2}Z`,
+        },
+        {
+          ...session('fenced-doc'),
+          status: 'idle',
+          nativeStatus: 'CASCADE_RUN_STATUS_IDLE',
+          lastUserInputStepIndex: 0,
+          stepCount: 2,
+          updatedAt: '2026-12-12T00:24:00Z',
+        },
+      ],
+    }),
+    readNativeSteps: async (nativeId, offset) => {
+      if (nativeId === 'fenced-doc') {
+        const docSteps = [
+          {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '讲讲格式'}]}},
+          {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: fencedExample}},
+        ];
+        return {steps: docSteps.slice(offset), stepOffset: offset, row: {sessionId: nativeId, status: 'idle', lastUserInputStepIndex: 0, stepCount: 2}};
+      }
+      return {
+        steps: steps.slice(offset),
+        stepOffset: offset,
+        row: {
+          sessionId: nativeId,
+          status: running ? 'active' : 'idle',
+          nativeStatus: running ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+          lastUserInputStepIndex: 0,
+          stepCount: steps.length,
+        },
+      };
+    },
+  });
+  t.after(() => runtime.shutdown());
+
+  // Verify legacy disk cache is cleaned immediately on load.
+  runtime.listThreadCatalog();
+  const legacyRead = await runtime.handleRequest({
+    id: 1,
+    method: 'thread/read',
+    params: {threadId: legacyThreadId, includeTurns: true},
+  });
+  const cleanedLegacyItems = legacyRead.thread.turns[0].items;
+  assert.equal(cleanedLegacyItems[1].text, '旧的正常回复正文。');
+  assert.equal(cleanedLegacyItems[2].text, fencedExample);
+
+  // Start live mirror polling while response has a partial streaming spillover tail.
+  await runtime.refreshThreadCatalog({force: true});
+  const liveThreadId = 'antigravity:desktop:live-leak';
+  await waitCondition(() => events.some(e =>
+    e.method === 'item/agentMessage/delta' &&
+    e.params?.threadId === liveThreadId &&
+    e.params?.delta?.includes('VirtualDisplayAdapter'),
+  ));
+  const streamedSoFar = events
+    .filter(e => e.method === 'item/agentMessage/delta' && e.params?.threadId === liveThreadId)
+    .map(e => e.params.delta)
+    .join('');
+  assert.equal(streamedSoFar, '正在检查 `VirtualDisplayAdapter` 确认原生移除策略细节。');
+  assert.ok(!events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.item?.id === `${liveThreadId}:step:0:step:1:message`,
+  ));
+
+  // Complete the hallucinated spillover header + massive dexdump flood while step stays RUNNING.
+  steps[1].plannerResponse.response = `正在检查 \`VirtualDisplayAdapter\` 确认原生移除策略细节。\n用户\n${realHeader}\n\n<SYSTEM_MESSAGE>\n${dexdumpFlood}`;
+  await waitCondition(() => events.some(e =>
+    e.method === 'item/completed' &&
+    e.params?.item?.id === `${liveThreadId}:step:0:step:1:message`,
+  ));
+  const completedItem = events.find(e =>
+    e.method === 'item/completed' &&
+    e.params?.item?.id === `${liveThreadId}:step:0:step:1:message`,
+  ).params.item;
+  assert.equal(completedItem.status, 'completed');
+  assert.equal(completedItem.text, '正在检查 `VirtualDisplayAdapter` 确认原生移除策略细节。');
+
+  // Fenced example in history remains intact, and finished live history stays sanitized.
+  const fencedRead = await runtime.handleRequest({
+    id: 2,
+    method: 'thread/read',
+    params: {threadId: 'antigravity:desktop:fenced-doc', includeTurns: true},
+  });
+  assert.equal(fencedRead.thread.turns[0].items[1].text, fencedExample);
+
+  running = false;
+  steps[1].status = 'CORTEX_STEP_STATUS_DONE';
+  await waitCondition(() => events.some(e => e.method === 'turn/completed' && e.params?.turnId === `${liveThreadId}:step:0`));
+  const liveHistoryRead = await runtime.handleRequest({
+    id: 3,
+    method: 'thread/read',
+    params: {threadId: liveThreadId, includeTurns: true},
+  });
+  const liveAssistantMsg = liveHistoryRead.thread.turns[0].items.find(i => i.id === `${liveThreadId}:step:0:step:1:message`);
+  assert.equal(liveAssistantMsg.text, '正在检查 `VirtualDisplayAdapter` 确认原生移除策略细节。');
+});
+
+test('AGY keeps final background validation live across an interim reply and a later file read', async t => {
+  const id = 'final-check';
+  const threadId = 'antigravity:desktop:' + id;
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: 'verify'}]}},
+    {type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_DONE',
+      generic: {result: {stepRenderInfo: {markdown: '- [x] edit\n- [>] verify'}}}},
+    {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_RUNNING',
+      taskDetails: {id: 'check', movedToBackgroundAt: new Date().toISOString()}, runCommand: {commandLine: './gradlew test'}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {}},
+    {type: 'CORTEX_STEP_TYPE_VIEW_FILE', status: 'CORTEX_STEP_STATUS_DONE', viewFile: {absolutePathUri: 'file:///projects/same/test.txt'}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: 'Waiting for checks'}},
+  ];
+  let busy = true, background = true;
+  const row = () => ({...session(id), status: busy || background ? 'active' : 'idle',
+    nativeStatus: busy ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+    lastUserInputStepIndex: 0, stepCount: steps.length, hasBackgroundTask: background,
+    backgroundTaskStepIndices: background ? [2] : []});
+  const {runtime, events, read} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [row()]}),
+    readNativeSteps: async (_, offset) => ({row: row(), steps: steps.slice(offset), stepOffset: offset}),
+  });
+  await runtime.refreshThreadCatalog({force: true});
+  busy = false;
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'active');
+  assert.equal(events.some(e => e.method === 'turn/completed'), false);
+  const page = await read(threadId, 'thread/items/list', {limit: 3, sortDirection: 'desc'});
+  assert.ok(page.data.some(d => d.item.type === 'plan' && d.item.plan.at(-1).status === 'inProgress'));
+  background = false;
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'active');
+  steps[2].status = 'CORTEX_STEP_STATUS_DONE';
+  steps.push({type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE'},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: {response: 'Result'}});
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(events.some(e => e.method === 'turn/completed'), false);
+  steps.at(-1).status = 'CORTEX_STEP_STATUS_DONE';
+  steps.at(-1).plannerResponse.response = 'Result: OK';
+  await runtime.refreshThreadCatalog({force: true});
+  const final = events.findIndex(e => e.method === 'item/completed' && e.params.item.text === 'Result: OK');
+  assert.ok(final >= 0 && final < events.findIndex(e => e.method === 'turn/completed'));
+  assert.equal(events.filter(e => e.method === 'turn/completed').length, 1);
+  assert.equal(events.filter(e => e.method === 'turn/started').length, 1);
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'idle');
+});
+
+test('AGY idle summary cannot finalize after a failed or incomplete last step read', async t => {
+  let status = 'active', mode = 'failed';
+  const failure = Object.assign(new Error('last step unavailable'), {code: 'RPC_TIMEOUT', stage: 'readSteps'});
+  const row = () => ({...session('late-tail'), status, lastUserInputStepIndex: 0, stepCount: 2,
+    nativeStatus: status === 'active' ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE'});
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: 'verify'}]}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: 'ok'}},
+  ];
+  const {runtime, errors, events} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [row()]}),
+    readNativeSteps: async (_, offset) => {
+      if (mode === 'failed') throw failure;
+      return {steps: steps.slice(offset, mode === 'partial' ? 1 : 2), row: row(), stepOffset: offset};
+    },
+  });
+  await runtime.refreshThreadCatalog({force: true});
+  status = 'idle';
+  for (mode of ['failed', 'partial']) {
+    await runtime.refreshThreadCatalog({force: true});
+    assert.equal(runtime.listThreadCatalog().active[0].status.type, 'active');
+    assert.equal(events.some(e => e.method === 'turn/completed'), false);
+  }
+  assert.equal(errors[0], failure);
+  mode = 'full';
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(events.filter(e => e.method === 'turn/completed').length, 1);
+  assert.ok(events.some(e => e.method === 'item/completed' && e.params.item.text === 'ok'));
+});
+
+test('AGY surfaces foreground vs background/daemon tasks via events and RPCs, transitions cleanly on idle, and stops single task', async t => {
+  const {classifyRunningTasksForRow} = require('../src/antigravity-native-catalog');
+  const id = 'bg-distinction';
+  const threadId = 'antigravity:desktop:' + id;
+  let runningForeground = true;
+  let runningDaemon = true;
+  let stopCalls = [];
+
+  const currentRawTasks = () => [
+    ...(runningForeground ? [{
+      taskId: `${id}/task-12`,
+      stepIndex: 12,
+      toolName: 'run_command',
+      toolSummary: '运行 Release 单测',
+      description: './gradlew testReleaseUnitTest',
+      startTime: '2026-12-14T01:02:00Z',
+      startedAtMs: Date.parse('2026-12-14T01:02:00Z'),
+      isDaemon: false,
+      logUri: 'file:///tmp/fg.log',
+    }] : []),
+    ...(runningDaemon ? [{
+      taskId: `${id}/task-5`,
+      stepIndex: 5,
+      toolName: 'run_command',
+      toolSummary: '启动只读APK公网下载服务10021',
+      description: 'python3 -m http.server 10021',
+      startTime: '2026-12-14T00:50:00Z',
+      startedAtMs: Date.parse('2026-12-14T00:50:00Z'),
+      isDaemon: true,
+      logUri: 'file:///root/.gemini/antigravity/brain/bg/.system_generated/tasks/task-5.log',
+    }] : []),
+  ];
+
+  const makeRow = () => {
+    const base = {
+      ...session(id),
+      status: runningForeground ? 'active' : 'idle',
+      nativeStatus: runningForeground ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+      lastUserInputStepIndex: 10,
+      stepCount: 10 + steps.length,
+      updatedAt: runningForeground ? '2026-12-14T01:02:05Z' : '2026-12-14T01:03:00Z',
+      hasBackgroundTask: runningForeground,
+      backgroundTaskStepIndices: runningForeground ? [12] : [],
+    };
+    return {
+      ...base,
+      runningTasks: classifyRunningTasksForRow(base, currentRawTasks(), {sessionActive: runningForeground}),
+    };
+  };
+
+  const steps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '检查并挂起下载服务'}]}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: '正在等待单测完成。'}},
+  ];
+
+  const {runtime, events, read} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [makeRow()]}),
+    readNativeSteps: async (_, offset) => {
+      const idx = Math.max(0, offset - 10);
+      return {row: makeRow(), steps: steps.slice(idx), stepOffset: 10 + idx};
+    },
+    backgroundTaskController: {
+      async readTasks(nativeId, {logTaskId} = {}) {
+        assert.equal(nativeId, id);
+        const r = makeRow();
+        return {
+          tasks: r.runningTasks,
+          ...(logTaskId ? {taskLog: {taskId: logTaskId, content: 'Serving HTTP on 0.0.0.0 port 10021', truncated: false}} : {}),
+        };
+      },
+      async stopTask(nativeId, {taskId, stepIndex}) {
+        stopCalls.push({nativeId, taskId, stepIndex});
+        if (stepIndex === 5) runningDaemon = false;
+        const r = makeRow();
+        return {stopped: true, stepIndex, tasks: r.runningTasks};
+      },
+    },
+  });
+
+  await runtime.refreshThreadCatalog({force: true});
+  const activeUpdated = events.findLast(e => e.method === 'thread/backgroundTasks/updated' && e.params?.threadId === threadId);
+  assert.ok(activeUpdated);
+  assert.deepEqual(
+    activeUpdated.params.tasks.map(t => ({taskId: t.taskId, mode: t.mode, isDaemon: t.isDaemon})),
+    [
+      {taskId: `${id}/task-12`, mode: 'foreground', isDaemon: false},
+      {taskId: `${id}/task-5`, mode: 'background', isDaemon: true},
+    ],
+  );
+
+  const readLogRes = await read(threadId, 'remodex/antigravity/backgroundTasks/read', {logTaskId: `${id}/task-5`});
+  assert.equal(readLogRes.tasks.length, 2);
+  assert.equal(readLogRes.taskLog.content, 'Serving HTTP on 0.0.0.0 port 10021');
+
+  // Foreground turn finishes; session becomes idle while daemon server stays in background.
+  runningForeground = false;
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'idle');
+  assert.deepEqual(
+    runtime.listThreadCatalog().active[0].backgroundTasks.map(t => ({taskId: t.taskId, mode: t.mode, isDaemon: t.isDaemon})),
+    [{taskId: `${id}/task-5`, mode: 'background', isDaemon: true}],
+  );
+
+  const stopRes = await read(threadId, 'remodex/antigravity/backgroundTasks/stop', {taskId: `${id}/task-5`, stepIndex: 5});
+  assert.equal(stopRes.stopped, true);
+  assert.deepEqual(stopRes.tasks, []);
+  assert.deepEqual(stopCalls, [{nativeId: id, taskId: `${id}/task-5`, stepIndex: 5}]);
+  const clearedEvent = events.findLast(e => e.method === 'thread/backgroundTasks/updated' && e.params?.threadId === threadId);
+  assert.deepEqual(clearedEvent.params.tasks, []);
+});
+
+test('native waiting flags track the executor, block steering and resolve only on actual resume', async t => {
+  const question = {interactionKind: 'askQuestion', stepIndex: 7, questions: [{question: 'Select', options: [{text: 'A'}]}]};
+  let waitingSteps = [], sent = 0, replies = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const cause = Object.assign(new Error('interaction declined'), {code: 'STALE_APPROVAL', stage: 'interaction/discover'});
+  const id = 'antigravity:desktop:wait';
+  const {runtime, read, events, errors} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [{...session('wait'), status: 'active',
+      nativeStatus: 'CASCADE_RUN_STATUS_RUNNING', lastUserInputStepIndex: 4, waitingSteps}]}),
+    sendNativeMessage: async () => { sent++; },
+    respondNativeInteraction: async () => {
+      if (++replies === 1) { await gate; throw cause; }
+      return {submitted: true};
+    },
+  });
+  const sync = () => runtime.refreshThreadCatalog({force: true});
+  const statuses = () => events.filter(e => e.method === 'thread/status/changed').map(e => e.params.status);
+  const prompts = () => events.filter(e => e.method === 'item/tool/requestUserInput');
+  await sync();
+  waitingSteps = [{interactionKind: 'command', stepIndex: 6}];
+  await sync();
+  assert.deepEqual(statuses(), [{type: 'active', activeFlags: []}]);
+  waitingSteps = [question];
+  await sync();
+  await sync();
+  const blocked = {type: 'active', activeFlags: ['waitingOnUserInput']};
+  assert.equal(statuses().length, 2);
+  assert.deepEqual(statuses().at(-1), blocked);
+  assert.deepEqual(runtime.listThreadCatalog().active.find(t => t.id === id).status, blocked);
+  assert.equal(prompts().length, 1);
+  const prompt = prompts()[0];
+  assert.equal(prompt.params.blocking, true);
+  await assert.rejects(read(id, 'turn/steer', {expectedTurnId: id + ':step:1', input: [{type: 'text', text: 'queued'}]}),
+    e => e.code === 'WAITING_ON_USER_INPUT' && e.stage === 'turn/steer' && e.data.notSubmitted);
+  assert.equal(sent, 0);
+  const reply = {id: prompt.id, result: {answers: {q0: {answers: ['A']}}}};
+  const resolved = () => events.filter(e => e.method === 'serverRequest/resolved' && e.params.requestId === prompt.id);
+  runtime.handleClientResponse(reply);
+  runtime.handleClientResponse(reply);
+  assert.equal(replies, 1);
+  assert.equal(resolved().length, 0);
+  release();
+  await waitCondition(() => prompts().length === 2);
+  assert.equal(errors[0], cause);
+  assert.equal(prompts()[1].id, prompt.id);
+  runtime.handleClientResponse(reply);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(replies, 2);
+  runtime.handleClientResponse(reply);
+  assert.equal(replies, 2, 'a stale WAITING snapshot must not submit the same answer twice');
+  assert.equal(resolved().length, 0);
+  assert.deepEqual(statuses().at(-1), blocked);
+  waitingSteps = [];
+  await sync();
+  assert.deepEqual(statuses().at(-1), {type: 'active', activeFlags: []});
+  assert.equal(resolved().length, 1);
+});
+
+test('live step poll updates active flags and an older catalog cannot reopen a resolved question', async t => {
+  const row = { ...session('poll'), status: 'active', nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    lastUserInputStepIndex: 1, waitingSteps: [] };
+  let hold, started;
+  const {runtime, events} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 10,
+    readNativeCatalog: async () => {
+      const snapshot = structuredClone(row);
+      if (hold) { started = true; await hold; }
+      return {sessions: [snapshot]};
+    },
+    readNativeSteps: async () => ({row: structuredClone(row), steps: []}),
+  });
+  await runtime.refreshThreadCatalog({force: true});
+  const changes = () => events.filter(e => e.method === 'thread/status/changed').map(e => e.params.status.activeFlags);
+  row.waitingSteps = [{interactionKind: 'askQuestion', stepIndex: 3, questions: [{question: 'Q'}]}];
+  await waitCondition(() => changes().length === 2);
+  let release;
+  hold = new Promise(resolve => { release = resolve; });
+  const inflight = runtime.refreshThreadCatalog({force: true});
+  try {
+    await waitCondition(() => started);
+    row.waitingSteps = [];
+    await waitCondition(() => changes().length === 3);
+  } finally { release(); }
+  await inflight;
+  assert.deepEqual(changes(), [[], ['waitingOnUserInput'], []]);
+});
+
+test('steer checks for a newly blocking question before dispatch and preserves status-read failures', async t => {
+  let waitingSteps = [], failure, sent = 0;
+  const {runtime, read} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => {
+      if (failure) throw failure;
+      return {sessions: [{...session('race'), status: 'active', lastUserInputStepIndex: 1, waitingSteps}]};
+    },
+    sendNativeMessage: async () => { sent++; },
+  });
+  const id = 'antigravity:desktop:race';
+  const steer = () => read(id, 'turn/steer', {expectedTurnId: id + ':step:1', input: [{type: 'text', text: 'continue'}]});
+  await runtime.refreshThreadCatalog({force: true});
+  waitingSteps = [{interactionKind: 'askQuestion', stepIndex: 2, questions: [{question: 'Q'}]}];
+  await assert.rejects(steer(), e => e.code === 'WAITING_ON_USER_INPUT' && e.data.notSubmitted);
+  failure = Object.assign(new Error('catalog timeout'), {code: 'ETIMEDOUT', stage: 'catalog/read'});
+  await assert.rejects(steer(), e => e.code === 'STEER_STATUS_UNAVAILABLE' && e.data.notSubmitted &&
+    e.stage === 'turn/steer' && e.cause === failure);
+  assert.equal(sent, 0);
+});
+
+test('AGY standing daemon task with RUNNING step and movedToBackgroundAt does not prolong active session state', async t => {
+  const {classifyRunningTasksForRow} = require('../src/antigravity-native-catalog');
+  const id = 'daemon-idle-conv';
+  const threadId = `antigravity:desktop:${id}`;
+  let executorRunning = true;
+
+  const rawDaemonTask = {
+    taskId: `${id}/task-49`,
+    stepIndex: 49,
+    toolName: 'run_command',
+    toolSummary: '启动15555到坚果投影仪5555的socat+SSH中继',
+    description: 'socat TCP-LISTEN:15555,bind=127.0.0.1,reuseaddr,fork "EXEC:ssh -p 18022 127.0.0.1"',
+    startTime: '2026-12-18T13:20:17.116888730Z',
+    startedAtMs: 1797600017116,
+    isDaemon: true,
+    logUri: `file:///root/.gemini/antigravity/brain/${id}/.system_generated/tasks/task-49.log`,
+  };
+
+  const turnSteps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '拉起中继并连接投影仪'}]}},
+    {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      metadata: {toolCall: {name: 'run_command'}},
+      taskDetails: {
+        id: `${id}/task-49`,
+        title: '启动15555到坚果投影仪5555的socat+SSH中继',
+        description: rawDaemonTask.description,
+        isDaemon: true,
+        movedToBackgroundAt: '2026-12-18T13:20:18.930754888Z',
+      },
+      generic: {
+        args: {
+          CommandLine: rawDaemonTask.description,
+          IsDaemon: 'true',
+          toolSummary: '启动15555到坚果投影仪5555的socat+SSH中继',
+        },
+        result: {
+          stepRenderInfo: {
+            titlePrefix: 'Running',
+            icon: 'terminal',
+            titleParts: [{text: '启动15555到坚果投影仪5555的socat+SSH中继'}],
+            contentBlocks: [{terminal: {command: rawDaemonTask.description}}],
+          },
+        },
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: {response: '已启动 15555 端口中继并常驻后台。'},
+    },
+  ];
+
+  const makeRow = () => {
+    const base = {
+      ...session(id),
+      status: executorRunning ? 'active' : 'idle',
+      nativeStatus: executorRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+      lastUserInputStepIndex: 48,
+      stepCount: 48 + turnSteps.length,
+      hasBackgroundTask: false,
+      backgroundTaskStepIndices: [],
+      daemonTaskStepIndices: [49],
+    };
+    return {
+      ...base,
+      runningTasks: classifyRunningTasksForRow(base, [rawDaemonTask], {sessionActive: executorRunning}),
+    };
+  };
+
+  const {runtime, events} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [makeRow()]}),
+    readNativeSteps: async (_, offset) => {
+      const idx = Math.max(0, offset - 48);
+      return {row: makeRow(), steps: turnSteps.slice(idx), stepOffset: 48 + idx};
+    },
+  });
+
+  // First sync while turn is actively running.
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'active');
+
+  // Turn completes and executor becomes IDLE while daemon step 49 remains RUNNING + movedToBackgroundAt.
+  executorRunning = false;
+  await runtime.refreshThreadCatalog({force: true});
+
+  const settled = runtime.listThreadCatalog().active[0];
+  assert.equal(settled.status.type, 'idle', 'standing daemon step must not keep an idle session active');
+  assert.deepEqual(
+    settled.backgroundTasks.map(task => ({taskId: task.taskId, mode: task.mode, isDaemon: task.isDaemon})),
+    [{taskId: `${id}/task-49`, mode: 'background', isDaemon: true}],
+  );
+
+  // Timeline item for the detached daemon step must not remain stuck in inProgress.
+  const toolEvents = events.filter(
+    e => e.method === 'item/completed' && e.params?.item?.id?.endsWith(':step:49:tool'),
+  );
+  assert.ok(toolEvents.length >= 1, 'detached daemon step should emit completed tool item');
+  assert.equal(toolEvents.at(-1).params.item.status, 'completed');
+});
+
+test('AGY implicit standing daemon command without isDaemon flag also settles cleanly on IDLE', async t => {
+  const id = 'implicit-daemon-conv';
+  let executorRunning = true;
+
+  const turnSteps = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '启动临时下载服务'}]}},
+    {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      metadata: {toolCall: {name: 'run_command'}},
+      taskDetails: {
+        id: `${id}/task-11`,
+        title: '启动静态下载服务',
+        description: 'python3 -m http.server 10021 --bind 0.0.0.0',
+        movedToBackgroundAt: '2026-12-18T13:21:00.000Z',
+      },
+      generic: {
+        args: {
+          CommandLine: 'python3 -m http.server 10021 --bind 0.0.0.0',
+        },
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: {response: '下载服务已经在 10021 端口运行。'},
+    },
+  ];
+
+  const makeRow = () => ({
+    ...session(id),
+    status: executorRunning ? 'active' : 'idle',
+    nativeStatus: executorRunning ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+    lastUserInputStepIndex: 10,
+    stepCount: 10 + turnSteps.length,
+    hasBackgroundTask: false,
+    backgroundTaskStepIndices: [],
+    daemonTaskStepIndices: [],
+    runningTasks: [{
+      taskId: `${id}/task-11`,
+      stepIndex: 11,
+      toolName: 'run_command',
+      toolSummary: '启动静态下载服务',
+      description: 'python3 -m http.server 10021 --bind 0.0.0.0',
+      isDaemon: true,
+      mode: 'background',
+      hasLog: true,
+    }],
+  });
+
+  const {runtime} = setup(t, {
+    enableCliSource: false,
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [makeRow()]}),
+    readNativeSteps: async (_, offset) => {
+      const idx = Math.max(0, offset - 10);
+      return {row: makeRow(), steps: turnSteps.slice(idx), stepOffset: 10 + idx};
+    },
+  });
+
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'active');
+
+  executorRunning = false;
+  await runtime.refreshThreadCatalog({force: true});
+  assert.equal(runtime.listThreadCatalog().active[0].status.type, 'idle');
+});
+
+test('explicit outside-of-project native chats survive restart without ever inheriting the workspace', async t => {
+  const {normalizeNativeCatalog} = require('../src/antigravity-native-catalog');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-projectless-'));
+  const id = 'antigravity:desktop:linked';
+  const data = {summary:'Linked chat', lastModifiedTime:'2026-12-19T11:00:00Z',
+    trajectoryMetadata:{projectId:'outside-of-project'}, status:'CASCADE_RUN_STATUS_IDLE', stepCount:0};
+  const rows = normalizeNativeCatalog({trajectorySummaries:{
+    linked:data, other:{...data, workspaces:[{workspaceFolderAbsoluteUri:'file:///workspace'}]},
+  }}).sessions;
+  assert.equal(rows[0].cwd, null);
+  assert.equal(rows[0].projectless, true);
+  assert.equal(rows[1].cwd, '/workspace');
+  for (const bad of [{...data,trajectoryMetadata:{}}, {...data,workspaces:[{}]}, {...data,workspaces:[{workspaceFolderAbsoluteUri:'https://invalid/'}]}]) {
+    assert.throws(() => normalizeNativeCatalog({trajectorySummaries:{bad}}), {code:'PROTOCOL_ERROR'});
+  }
+  const options = {env:{},stateDir:dir,desktopDataDir:'antigravity',enableCliSource:false,
+    lsManager:{on(){},async getOwners(){return [];},async shutdown(){}},pollIntervalMs:0,stepPollIntervalMs:0,
+    readNativeCatalog:async()=>({sessions:rows})};
+  let runtime = createAntigravityRuntime(options);
+  t.after(async()=>{await runtime.shutdown();fs.rmSync(dir,{recursive:true,force:true});});
+  await runtime.refreshThreadCatalog();
+  assert.equal(runtime.listThreadCatalog().active.length,2);
+  await runtime.shutdown();
+  runtime=createAntigravityRuntime(options);
+  const saved=runtime.listThreadCatalog().active.find(s=>s.id===id);
+  assert.equal(saved.projectless,true);
+  assert.equal(saved.cwd,undefined);
+  assert.equal(saved.environments[0].cwd,undefined);
+  const result=await runtime.handleRequest({method:'thread/resume',params:{threadId:id,excludeTurns:true}});
+  assert.equal(result.thread.id,id);
+  await assert.rejects(runtime.handleRequest({method:'thread/resume',params:{threadId:id,cwd:'/workspace'}}),{code:'CWD_MISMATCH'});
+});
+
+test('AGY queues uploaded originals above the preview and history limits, verifying them again on dispatch', async t => {
+  const {inlineUploadedTurnImages} = require('../src/workspace-handler');
+  const id = 'antigravity:desktop:same-id';
+  let status = 'active';
+  const sent = [];
+  const {runtime, dir, options, read, errors, events} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    readNativeCatalog: async () => ({sessions: [{...session('same-id'), status}]}),
+    sendNativeMessage: async (_, blocks) => {
+      sent.push(blocks.map(b => [b.description, Buffer.byteLength(b.data, 'base64'), b.mimeType]));
+      status = 'active';
+      return {submitted: true};
+    },
+  });
+  const prev = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir;
+  t.after(() => { if (prev == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev; });
+  await runtime.refreshThreadCatalog();
+  const folder = path.join(dir, 'remodex_uploads', require('node:crypto').randomUUID());
+  fs.mkdirSync(folder, {recursive: true});
+  const input = [9, 4].map(mib => {
+    const file = path.join(folder, mib + '.jpg');
+    const data = Buffer.alloc(mib * 1024 * 1024, mib);
+    data.set([0xff, 0xd8, 0xff]);
+    fs.writeFileSync(file, data);
+    return {type: 'localImage', path: file};
+  });
+  const request = {method: 'remodex/queue/add', params: {threadId: id, input, clientUserMessageId: 'photos'}};
+  const {queuedSubmissionId} = await runtime.handleRequest({
+    ...await inlineUploadedTurnImages(request, undefined, {includeDescription: true}), _originalInput: input,
+  });
+  const queue = async () => (await read(id, 'thread/queue/list')).data;
+  const finish = async () => {
+    status = "active";
+    await runtime.refreshThreadCatalog({force: true});
+    status = 'idle';
+    await runtime.refreshThreadCatalog({force: true});
+    await new Promise(resolve => setImmediate(resolve));
+    return queue();
+  };
+  const pending = [{id: queuedSubmissionId, input}];
+  assert.deepEqual(await queue(), pending);
+  const files = fs.readdirSync(options.stateDir, {recursive: true}).filter(n => n.endsWith('.json'));
+  assert.ok(files.some(n => fs.readFileSync(path.join(options.stateDir,n),'utf8').includes(queuedSubmissionId)));
+  assert.ok(files.every(n => fs.statSync(path.join(options.stateDir,n)).size < 1024 * 1024));
+  const file = input[1].path;
+  fs.renameSync(file, file + '.original');
+  assert.deepEqual(await finish(), pending);
+  const failure = errors.at(-1);
+  assert.equal(failure.stage, 'queue/image');
+  assert.equal(failure.cause.code, 'ENOENT');
+  assert.equal(failure.data.attachmentStage, 'uploaded_image_input');
+  assert.equal(failure.data.notSubmitted, true);
+  fs.writeFileSync(file, Buffer.from([0xff,0xd8,0xff,0xff]));
+  assert.deepEqual(await finish(), pending);
+  assert.equal(errors.at(-1).code, 'uploaded_image_changed');
+  assert.equal(sent.length, 0);
+  fs.renameSync(file + '.original', file);
+  assert.deepEqual(await finish(), []);
+  assert.deepEqual(sent, [[[ '9.jpg', 9 * 1024 * 1024, 'image/jpeg' ], [ '4.jpg', 4 * 1024 * 1024, 'image/jpeg' ]]]);
+  assert.ok(events.some(e => e.method === 'item/completed' && e.params.item.content?.[0]?.path === input[0].path));
+});
+
+test('only outgoing image prompts opt into the larger ACP write budget', () => {
+  const {AcpStdioClient} = require('../src/acp-stdio-client');
+  const client = new AcpStdioClient({maxFrameBytes: 128, maxImagePromptBytes: 2048});
+  const frames = [];
+  client.child = {stdin: {write: frame => frames.push(frame)}};
+  const message = {method: 'session/prompt', params: {prompt: [{type: 'image', data: 'a'.repeat(512)}]}};
+  client.write(message);
+  assert.equal(frames.length, 1);
+  assert.equal(client.maxFrameBytes, 128);
+  for (const other of [{...message, method: 'session/load'},
+    {method: 'session/prompt', params: {prompt: [{type: 'text', text: 'x'.repeat(512)}]}},
+    {method: 'session/prompt', params: {prompt: [{type: 'image', data: 'x'.repeat(2048)}]}}]) {
+    assert.throws(() => client.write(other), {code: 'FRAME_TOO_LARGE', stage: 'write'});
+  }
+});
+
+test('desktop new chat cannot default to the bridge directory', async t => {
+  let calls = 0;
+  const {runtime} = setup(t, {enableCliSource:false, startNativeSession:async () => { calls++; }});
+  await assert.rejects(runtime.handleRequest({method:'thread/start',params:{runtimeProvider:'antigravity'}}),
+    e => e.code === 'INVALID_CWD' && e.data.notSubmitted && e.stage === 'thread/start');
+  assert.equal(calls,0);
 });

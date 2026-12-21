@@ -1,0 +1,19 @@
+<resources>
+    <string name="auth_linked_copy">Copia in archivio · %1$s</string>
+    <string name="auth_saved_file">File in archivio</string>
+    <string name="auth_file_more">Data di emissione e percorso</string>
+    <string name="auth_switch_no_restart">Impossibile riavviare Codex. Controlla le opzioni di esecuzione prima di cambiare account.</string>
+    <string name="auth_token_confirm">Richiedere nuove credenziali per “%1$s” e aggiornare il file sul computer? Per consultare le quote non serve aggiornare manualmente il token.\n\n%2$s</string>
+    <string name="auth_share_unavailable">Impossibile aprire la condivisione. Verifica che ci siano app in grado di ricevere file.</string>
+    <string name="auth_balance_and_cards">Saldo e carte di ripristino · %1$d disponibili</string>
+    <string name="account_week_left">Residuo settimanale</string>
+    <string name="account_short_left">Residuo 5 ore</string>
+    <string name="account_count">%1$d account</string>
+    <string name="account_active">In uso</string>
+    <string name="account_update_quota">Aggiorna quota</string>
+    <string name="account_share">Condividi file</string>
+    <string name="account_switch_here">Cambia account</string>
+    <string name="account_expiry_short">Scade il %1$s</string>
+    <string name="account_access_expired">Token di accesso scaduto</string>
+    <string name="account_cards_left">%1$d disponibili</string>
+</resources>

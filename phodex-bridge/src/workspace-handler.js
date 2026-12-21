@@ -5,6 +5,7 @@
 // Depends on: child_process, fs, os, path, ./codex-home, ./git-handler
 
 const { execFile } = require("child_process");
+const { constants: bufferConstants } = require("node:buffer");
 const fs = require("fs");
 const { createHash } = require("crypto");
 const os = require("os");
@@ -513,15 +514,17 @@ async function inlineUploadedTurnImages(message, root = workspaceUploadRoot(), o
 
 async function encodeUploadedTurnImages(message, isUpload, root, options = {}) {
   const input = [];
-  let remaining = MAX_IMAGE_READ_BYTES;
+  // Preview responses travel back to the phone. Uploaded originals go directly
+  // to the runtime, whose JSON request must fit one JS string after base64.
+  let remainingChars = bufferConstants.MAX_STRING_LENGTH - JSON.stringify(message).length - 65536;
   for (const item of message.params.input) {
     if (!isUpload(item)) {
       input.push(item);
       continue;
     }
     const realPath = await resolveCompletedUpload(root, item.path, 'image_path_not_allowed');
-    const { bytes, mimeType } = await readUploadedTurnImage(realPath, remaining);
-    remaining -= bytes.length;
+    const { bytes, mimeType } = await readUploadedTurnImage(realPath, remainingChars);
+    remainingChars -= Math.ceil(bytes.length / 3) * 4 + 128;
     const image = { type: 'image', url: `data:${mimeType};base64,${bytes.toString('base64')}` };
     if (options?.includeDescription === true) {
       const name = path.basename(realPath);
@@ -533,13 +536,15 @@ async function encodeUploadedTurnImages(message, isUpload, root, options = {}) {
   return { ...message, params: { ...message.params, input } };
 }
 
-async function readUploadedTurnImage(filePath, remaining) {
+async function readUploadedTurnImage(filePath, remainingChars) {
   const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   let failure;
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size === 0) throw workspaceError('invalid_uploaded_image', 'Uploaded image is empty or is not a regular file.');
-    if (stat.size > remaining) throw workspaceError('inline_upload_images_too_large', 'This runtime needs inline images. Uploaded images in one message must total at most 8 MiB.');
+    if (Math.ceil(stat.size / 3) * 4 + 128 > remainingChars) {
+      throw workspaceError('inline_upload_images_too_large', 'The encoded images exceed the runtime JSON string capacity. Send them in separate messages.');
+    }
     const bytes = Buffer.alloc(stat.size + 1);
     let length = 0;
     while (length < bytes.length) {

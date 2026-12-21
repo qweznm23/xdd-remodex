@@ -31,15 +31,11 @@ internal fun CodexService.applyLiveContextWindowUsage(
     synchronized(contextWindowUsageStateLock) {
         contextWindowUsageRevisionByThread[tid] = nextContextWindowUsageRevision(tid)
         val prev = _contextWindowUsageByThread.value[tid]
-        if (prev != null &&
-            prev.tokensUsed == usage.tokensUsed &&
-            prev.tokenLimit == usage.tokenLimit
-        ) {
-            return
-        }
+        val next = prev?.mergeUpdate(usage) ?: usage
+        if (next == prev && tid !in _contextWindowUsageErrorByThread.value) return
         _contextWindowUsageErrorByThread.value =
             _contextWindowUsageErrorByThread.value.filterKeys { it != tid }
-        _contextWindowUsageByThread.value = _contextWindowUsageByThread.value + (tid to usage)
+        _contextWindowUsageByThread.value = _contextWindowUsageByThread.value + (tid to next)
     }
 }
 
@@ -117,7 +113,9 @@ private fun CodexService.applyContextWindowUsageRefreshSuccess(
         if (contextWindowUsageRevisionByThread[tid] != revision) return
         _contextWindowUsageErrorByThread.value =
             _contextWindowUsageErrorByThread.value.filterKeys { it != tid }
-        _contextWindowUsageByThread.value = _contextWindowUsageByThread.value + (tid to usage)
+        val prev = _contextWindowUsageByThread.value[tid]
+        val next = prev?.mergeUpdate(usage) ?: usage
+        _contextWindowUsageByThread.value = _contextWindowUsageByThread.value + (tid to next)
     }
 }
 

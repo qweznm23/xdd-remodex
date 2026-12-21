@@ -210,6 +210,25 @@ class TimelineMessageGroupingTest {
     }
 
     @Test
+    fun oversizedAssistantMessage_fallsBackToSingleCollapsedItemInsteadOfDozensOfChunks() {
+        val oversized =
+            CodexMessage(
+                id = "oversized",
+                threadId = "antigravity:desktop:t1",
+                role = CodexMessageRole.assistant,
+                kind = CodexMessageKind.chat,
+                text = "line content padding ".repeat(1_500),
+                createdAt = t0,
+            )
+
+        val items = listOf(oversized).toTimelineListItems()
+
+        assertEquals(1, items.size)
+        val single = assertIs<TimelineListItem.Single>(items.single())
+        assertEquals("oversized", single.stableKey)
+    }
+
+    @Test
     fun assistantWorkGroup_waitsForFinalAssistantAndCollapsesEarlierTurnItems() {
         fun user(id: String, seconds: Long): CodexMessage =
             CodexMessage(

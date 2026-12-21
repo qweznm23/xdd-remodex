@@ -8,107 +8,39 @@ import kotlin.math.min
  * Key aliases mirror [CodexService+IncomingSupport.swift](../../../../../../../CodexMobile/CodexMobile/Services/CodexService+IncomingSupport.swift) `extractContextWindowUsage`.
  */
 object ContextWindowUsageCodec {
-    /**
-     * [thread/tokenUsage/updated] and similar pushes: `usage` object or envelope `usage`, else root params
-     * (parity [CodexService+Incoming.swift] `handleThreadTokenUsageUpdated`).
-     */
-    fun decodeFromIncomingUsageParams(params: Map<String, JSONValue>?): ContextWindowUsage? {
+    /** Native thread/tokenUsage/updated, bridge snapshots and legacy envelopes. */
+    fun decodeFromIncomingUsageParams(params: RPCObject?): ContextWindowUsage? {
         if (params == null) return null
         val env = params["msg"]?.objectValue ?: params["event"]?.objectValue
-        val usageObj = params["usage"]?.objectValue ?: env?.get("usage")?.objectValue
-        val candidate =
-            when {
-                usageObj != null -> usageObj
-                else -> params
-            }
-        return decodeObject(candidate)
+        return decode(params["tokenUsage"] ?: env?.get("tokenUsage"))
+            ?: decode(params["usage"] ?: env?.get("usage"))
+            ?: decodeObject(params)
     }
 
-    /**
-     * Root `thread` object from [thread/read] may embed usage fields at top level
-     * (parity `extractContextWindowUsageIfAvailable`).
-     */
-    fun decodeFromThreadReadThreadObject(threadObject: Map<String, JSONValue>): ContextWindowUsage? =
-        decodeObject(threadObject)
+    fun decodeFromThreadReadThreadObject(threadObject: RPCObject): ContextWindowUsage? =
+        decode(threadObject["tokenUsage"]) ?: decodeObject(threadObject)
 
-    /**
-     * Legacy `codex/event` payloads with `type == token_count` / nested `info`
-     * (parity `extractContextWindowUsageFromTokenCountPayload`).
-     */
-    fun decodeFromLegacyTokenCountPayload(payload: Map<String, JSONValue>): ContextWindowUsage? {
-        val infoObject = payload["info"]?.objectValue ?: payload
-        val infoRoot = JSONValue.Obj(infoObject)
+    fun decodeFromLegacyTokenCountPayload(payload: RPCObject): ContextWindowUsage? =
+        decodeBreakdown(payload["info"]?.objectValue ?: payload)
 
-        fun JSONValue.objMap(): Map<String, JSONValue>? = (this as? JSONValue.Obj)?.map
+    private fun counter(value: JSONValue?): Long? =
+        (value?.longValue ?: value?.stringValue?.toLongOrNull())?.takeIf { it >= 0 }
 
-        val lastUsageRoot =
-            firstJsonChild(
-                infoRoot,
-                listOf("last_token_usage", "lastTokenUsage"),
-            )
-        val totalUsageRoot =
-            firstJsonChild(
-                infoRoot,
-                listOf("total_token_usage", "totalTokenUsage", "last_token_usage", "lastTokenUsage"),
-            ) ?: infoRoot
-
-        val preferred = lastUsageRoot ?: totalUsageRoot
-        val preferredMap = preferred.objMap() ?: return null
-
-        val explicitTotal =
-            firstInt(
-                preferredMap,
-                listOf("total_tokens", "totalTokens"),
-            )
-        val inputTokens =
-            firstInt(
-                preferredMap,
-                listOf("input_tokens", "inputTokens"),
-            ) ?: 0
-        val outputTokens =
-            firstInt(
-                preferredMap,
-                listOf("output_tokens", "outputTokens"),
-            ) ?: 0
-        val reasoningTokens =
-            firstInt(
-                preferredMap,
-                listOf("reasoning_output_tokens", "reasoningOutputTokens"),
-            ) ?: 0
-
-        val tokenLimit =
-            firstInt(
-                infoObject,
-                listOf(
-                    "model_context_window",
-                    "modelContextWindow",
-                    "context_window",
-                    "contextWindow",
-                    "tokenLimit",
-                    "token_limit",
-                ),
-            )
-
-        if (tokenLimit == null || tokenLimit <= 0) return null
-
-        val resolvedUsed =
-            explicitTotal ?: (inputTokens + outputTokens + reasoningTokens)
-
-        return ContextWindowUsage(
-            tokensUsed = min(max(0, resolvedUsed), tokenLimit),
-            tokenLimit = tokenLimit,
-        )
-    }
-
-    private fun firstJsonChild(
-        root: JSONValue,
-        keys: List<String>,
-    ): JSONValue? {
-        val obj = root as? JSONValue.Obj ?: return null
-        for (k in keys) {
-            obj.map[k]?.let { return it }
+    private fun decodeBreakdown(info: RPCObject): ContextWindowUsage? {
+        val total = (info["total"] ?: info["total_token_usage"] ?: info["totalTokenUsage"])?.objectValue
+        val sessionTokens = counter(total?.get("totalTokens") ?: total?.get("total_tokens"))
+        val last = (info["last"] ?: info["last_token_usage"] ?: info["lastTokenUsage"])?.objectValue
+            ?: info
+        val limit = firstInt(info, listOf("modelContextWindow", "model_context_window", "contextWindow",
+            "context_window", "tokenLimit", "token_limit"))
+        val input = firstInt(last, listOf("inputTokens", "input_tokens"))
+        val output = firstInt(last, listOf("outputTokens", "output_tokens"))
+        val used = firstInt(last, listOf("totalTokens", "total_tokens"))
+            ?: if (input != null || output != null) (input ?: 0) + (output ?: 0) else null
+        if (limit == null || limit <= 0 || used == null) {
+            return sessionTokens?.let { ContextWindowUsage(0, 0, it) }
         }
-        return null
+        return ContextWindowUsage(used.coerceIn(0, limit), limit, sessionTokens)
     }
 
     fun decode(usageValue: JSONValue?): ContextWindowUsage? {
@@ -122,6 +54,21 @@ object ContextWindowUsageCodec {
     }
 
     fun decodeObject(usageObject: Map<String, JSONValue>): ContextWindowUsage? {
+        if ("last" in usageObject || "total_token_usage" in usageObject || "last_token_usage" in usageObject ||
+            "lastTokenUsage" in usageObject || "totalTokenUsage" in usageObject || "total" in usageObject
+        ) {
+            decodeBreakdown(usageObject)?.let { return it }
+        }
+        val sessionTokens = counter(usageObject["sessionTokens"])
+        val turns = buildMap {
+            usageObject["turnUsage"]?.objectValue?.forEach { (id, value) ->
+                if (id.isBlank() || size >= 128) return@forEach
+                val entry = value.objectValue ?: return@forEach
+                val tokens = counter(entry["tokens"]) ?: return@forEach
+                val completed = entry["completed"]?.boolValue ?: return@forEach
+                put(id, TurnTokenUsage(tokens, completed))
+            }
+        }
         val tokensUsed =
             firstInt(
                 usageObject,
@@ -176,11 +123,15 @@ object ContextWindowUsageCodec {
             explicitLimit
                 ?: tokensRemaining?.let { rem -> resolvedTokensUsed + max(0, rem) }
 
-        if (resolvedTokenLimit == null || resolvedTokenLimit <= 0) return null
+        if (resolvedTokenLimit == null || resolvedTokenLimit <= 0) {
+            return sessionTokens?.let { ContextWindowUsage(0, 0, it, turns) }
+        }
 
         return ContextWindowUsage(
             tokensUsed = min(resolvedTokensUsed, resolvedTokenLimit),
             tokenLimit = resolvedTokenLimit,
+            sessionTokens = sessionTokens,
+            turnUsage = turns,
         )
     }
 

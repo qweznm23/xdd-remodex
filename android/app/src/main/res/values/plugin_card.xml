@@ -1,0 +1,7 @@
+<resources>
+    <string name="plugin_card_official">Antigravity · Official catalog</string>
+    <string name="plugin_card_partners">Antigravity · Partner catalog</string>
+    <string name="plugin_card_generic">Antigravity plugin</string>
+    <string name="plugin_card_instructions">Search for “%1$s” in the Antigravity Marketplace on your computer. Review the publisher and permissions before adding it.</string>
+    <string name="plugin_card_copy">Copy name</string>
+</resources>

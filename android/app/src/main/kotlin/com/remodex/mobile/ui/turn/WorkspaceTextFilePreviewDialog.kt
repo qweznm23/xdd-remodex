@@ -15,7 +15,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,7 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Local links use preview when available and otherwise enter the download flow. */
-data class WorkspaceTextFilePreviewRequest(val path: String, val cwd: String?, val downloadOnly: Boolean = false)
+data class WorkspaceTextFilePreviewRequest(
+    val path: String, val cwd: String?, val downloadOnly: Boolean = false, val projectRoot: String? = null,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,6 +193,9 @@ fun WorkspaceTextFilePreviewDialog(request: WorkspaceTextFilePreviewRequest, ser
     }
 
     val file = info
+    val markdown = !request.downloadOnly && if (file == null) isMarkdownFile(request.path)
+        else file.previewKind == "text" && isMarkdownFile(file.fileName, file.mimeType)
+    var showSource by remember(request, file?.revision) { mutableStateOf(false) }
     // Keep an image link in the same window while the bridge resolves its metadata.
     val imageLink = remember(request.path) {
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(request.path.substringAfterLast('.', "").lowercase())?.startsWith("image/") == true
@@ -210,16 +218,37 @@ fun WorkspaceTextFilePreviewDialog(request: WorkspaceTextFilePreviewRequest, ser
         return
     }
     RemodexModalBottomSheet(onDismissRequest = onDismiss, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 18.dp).padding(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(info?.fileName ?: request.path.substringAfterLast('/'), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                info?.let { fileActions(it) }
-                TextButton(onClick = LocalSheetClose.current) { Text(stringResource(R.string.turn_preview_close)) }
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.88f)
+                .padding(horizontal = if (markdown) 10.dp else 18.dp).padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(if (markdown) 4.dp else 12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val name = file?.fileName ?: request.path.substringAfterLast('/')
+                if (markdown) {
+                    MarkdownFileTitle(name, file, Modifier.weight(1f))
+                    IconButton(enabled = text != null, onClick = { showSource = !showSource }) {
+                        Icon(
+                            if (showSource) Icons.Outlined.Visibility else Icons.Outlined.Code,
+                            stringResource(if (showSource) R.string.file_markdown_preview else R.string.file_markdown_source),
+                        )
+                    }
+                } else {
+                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                file?.let { fileActions(it) }
+                if (markdown) {
+                    IconButton(onClick = LocalSheetClose.current) {
+                        Icon(Icons.Outlined.Close, stringResource(R.string.turn_preview_close))
+                    }
+                } else TextButton(onClick = LocalSheetClose.current) { Text(stringResource(R.string.turn_preview_close)) }
             }
             info?.let { file ->
-                if (file.previewKind != "archive" || request.downloadOnly) {
-                    Text(file.path, style = MaterialTheme.typography.labelSmall.copy(fontFamily = CodeFontFamily))
-                    Text(stringResource(R.string.file_download_size, file.byteLength / 1048576.0), style = MaterialTheme.typography.labelSmall)
+                if (!markdown && (file.previewKind != "archive" || request.downloadOnly)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(file.path, style = MaterialTheme.typography.labelSmall.copy(fontFamily = CodeFontFamily))
+                        Text(stringResource(R.string.file_download_size, file.byteLength / 1048576.0), style = MaterialTheme.typography.labelSmall)
+                    }
                 }
                 transferStatus(file)
             }
@@ -252,9 +281,23 @@ fun WorkspaceTextFilePreviewDialog(request: WorkspaceTextFilePreviewRequest, ser
                     }
                 }
                 Surface(Modifier.fillMaxWidth().weight(1f), shape = MaterialTheme.shapes.medium) {
-                    key(pageIndex) { SelectionContainer {
-                        Text(content, modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall.copy(fontFamily = CodeFontFamily))
-                    } }
+                    key(request, file?.revision, pageIndex) {
+                        if (markdown) {
+                            val document = file?.path ?: request.path
+                            val references = remember(document, request) {
+                                MarkdownFileReferences(document, request.cwd, request.projectRoot)
+                            }
+                            var linked by remember { mutableStateOf<WorkspaceTextFilePreviewRequest?>(null) }
+                            MarkdownFilePreview(content, document, "markdown_page_$pageIndex", showSource, references) {
+                                linked = it
+                            }
+                            linked?.let { target ->
+                                WorkspaceTextFilePreviewDialog(target, service) { linked = null }
+                            }
+                        } else SelectionContainer {
+                            Text(content, modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall.copy(fontFamily = CodeFontFamily))
+                        }
+                    }
                 }
             }
         }

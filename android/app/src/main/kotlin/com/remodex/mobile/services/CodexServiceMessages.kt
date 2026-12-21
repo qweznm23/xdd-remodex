@@ -209,14 +209,17 @@ internal fun CodexService.dispatchIncomingRpc(message: RPCMessage) {
         if (method == "thread/status/changed") {
             val params = message.params?.objectValue
             val threadId = params?.get("threadId")?.stringValue?.trim()?.takeIf { it.isNotEmpty() }
-            val waiting = params?.get("status")?.objectValue?.get("activeFlags")?.arrayValue?.any { it.stringValue == "waitingOnUserInput" } == true
-            val decodedStatus = com.remodex.mobile.core.model.ThreadRuntimeStatus.decode(params?.get("status"))
+            val status = params?.get("status")
+            val decodedStatus = com.remodex.mobile.core.model.ThreadRuntimeStatus.decode(status)
             if (threadId != null) {
-                _threads.value = _threads.value.map {
-                    if (it.id == threadId) it.copy(
-                        waitingOnUserInput = waiting,
-                        runtimeStatus = decodedStatus ?: it.runtimeStatus,
-                    ) else it
+                if (decodedStatus != null) synchronized(runningTurnStateLock) {
+                    threadStatusRefreshGuard.changed(threadId)
+                    _threads.value = _threads.value.map {
+                        if (it.id == threadId) it.copy(
+                            waitingOnUserInput = com.remodex.mobile.core.model.ThreadRuntimeStatus.waitingForAnswer(status),
+                            runtimeStatus = decodedStatus,
+                        ) else it
+                    }
                 }
                 if (threadId != _activeThreadId.value) {
                     hydratedThreadIds.remove(threadId)
@@ -250,7 +253,12 @@ internal fun CodexService.dispatchIncomingRpc(message: RPCMessage) {
             val settings = p?.get("runtimeSettings")?.objectValue
             if (id != null && settings != null) applyConfirmedSettings(id, settings)
         }
-        if (method == "thread/goal/updated" || method == "thread/goal/cleared" || method == "turn/started" || method == "turn/completed") {
+        if (method == "thread/goal/updated" ||
+            method == "thread/goal/cleared" ||
+            method == "thread/backgroundTasks/updated" ||
+            method == "turn/started" ||
+            method == "turn/completed"
+        ) {
             message.params?.objectValue?.let { _conversationEvents.tryEmit(method to it) }
         }
         if (method in setOf("turn/started", "turn/completed", "item/autoApprovalReview/started", "item/autoApprovalReview/completed")) {

@@ -1,0 +1,9 @@
+<resources>
+    <string name="failed_send_retry">Retry</string>
+    <string name="failed_send_edit">Edit failed message</string>
+    <string name="failed_send_delete">Delete failed message</string>
+    <string name="failed_send_delete_title">Delete this failed message?</string>
+    <string name="failed_send_delete_detail">Only the local copy will be removed. Your draft and messages on the computer will stay intact.</string>
+    <string name="failed_send_confirm">Delete</string>
+    <string name="failed_send_draft">Send or save your current draft before editing this message.</string>
+</resources>

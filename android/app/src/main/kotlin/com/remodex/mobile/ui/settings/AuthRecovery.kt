@@ -14,8 +14,11 @@ internal fun authRecovery(operation: String, error: Exception): AuthRecovery {
     val code = data?.get("errorCode")?.stringValue
     val statuses = data?.get("diagnostic")?.objectValue?.get("runtime")?.objectValue
         ?.get("httpStatuses")?.arrayValue.orEmpty().mapNotNull { it.longValue?.toInt() ?: it.stringValue?.toIntOrNull() }
+    if (operation == "share" && causes.any { it is FileTransferFailure && it.stage == "auth_share_chooser" }) {
+        return AuthRecovery(R.string.auth_share_unavailable)
+    }
     val readAction = when (operation) {
-        "list" -> AuthRecoveryAction.Reload
+        "list", "sync" -> AuthRecoveryAction.Reload
         "query" -> AuthRecoveryAction.Query
         "check" -> AuthRecoveryAction.Check
         else -> null

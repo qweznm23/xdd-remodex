@@ -89,8 +89,6 @@ import com.remodex.mobile.services.SubscriptionService
 import com.remodex.mobile.terminal.TerminalWindowsSetupGuide
 import com.remodex.mobile.ui.theme.RemodexPageHeader
 import com.remodex.mobile.ui.turn.currentWeeklyQuota
-import com.remodex.mobile.ui.turn.weeklyQuotaCountdown
-import com.remodex.mobile.ui.turn.weeklyQuotaLabel
 import kotlinx.coroutines.launch
 
 private enum class SettingsPage(val title: Int) {
@@ -149,7 +147,6 @@ private fun SettingsContent(
         }
     }
     if (updateOpen) AppUpdateDialog(onDismiss = { updateOpen = false })
-    var usageOpen by rememberSaveable { mutableStateOf(false) }
     val pageStates = rememberSaveableStateHolder()
     fun back() { page = when (page) {
         SettingsPage.TERMINAL -> SettingsPage.COMPONENTS
@@ -161,7 +158,6 @@ private fun SettingsContent(
     val conn by repository.connectionState.collectAsStateWithLifecycle()
     val ready by repository.isSessionReady.collectAsStateWithLifecycle()
     val deviceId by repository.currentTrustedMacDeviceId.collectAsStateWithLifecycle()
-    val activeThread by repository.activeThreadId.collectAsStateWithLifecycle()
     var fontStyle by remember { mutableStateOf(AppFontPreferences.readFontStyle(context)) }
     var languagePreference by remember { mutableStateOf(LanguagePreferences.read(context)) }
     var themePreference by remember { mutableStateOf(ThemePreferences.read(context)) }
@@ -216,12 +212,15 @@ private fun SettingsContent(
     val currentFiles = authProfiles.currentLibraryProfiles
     val currentFile = authProfiles.currentProfile ?: authProfiles.management?.current
     val readingAccount = connected && !authProfiles.initialListSettled && !authProfiles.verifyingIdentity
-    val identity = if (readingAccount) null else currentFile?.accountIdentity() ?: host?.email?.takeUnless { authProfiles.verifyingIdentity }
-    val currentName = if (readingAccount) "—" else (currentFiles.firstOrNull() ?: currentFile)?.let { profileTitle(it) } ?: identity
+    val selectedCopy = currentFiles.singleOrNull()
+    val runtimeConflict = host?.conflictsWith(currentFile) == true
+    val identity = if (readingAccount) null else currentFile?.accountIdentity() ?: selectedCopy?.accountIdentity()
+        ?: host?.email?.takeUnless { authProfiles.verifyingIdentity || runtimeConflict }
+    val currentName = if (readingAccount) "—" else (selectedCopy ?: currentFile)?.let { profileTitle(it) } ?: identity
         ?: stringResource(R.string.settings_current_account)
     val verification = when {
         authProfiles.switching -> stringResource(R.string.settings_checking_authorization)
-        authProfiles.failedSwitch != null -> stringResource(R.string.auth_disk_file)
+        authProfiles.failedSwitch != null || runtimeConflict -> stringResource(R.string.auth_disk_file)
         authProfiles.verifyingIdentity -> stringResource(R.string.settings_verifying_identity)
         else -> null
     }
@@ -233,13 +232,6 @@ private fun SettingsContent(
     val authScope = androidx.compose.runtime.key(authProfiles) { rememberCoroutineScope() }
     val agySnapshot by repository.antigravityAccount.collectAsStateWithLifecycle()
     val agyLoading by repository.isLoadingAntigravityAccount.collectAsStateWithLifecycle()
-    if (usageOpen) com.remodex.mobile.ui.turn.ThreadUsageStatusBottomSheet(
-        visible = true,
-        onDismiss = { usageOpen = false },
-        threadId = activeThread.orEmpty(),
-        repository = repository,
-        initialProvider = if (antigravityAccount) com.remodex.mobile.ui.turn.UsageQuotaProvider.Antigravity else com.remodex.mobile.ui.turn.UsageQuotaProvider.Codex,
-    )
     Scaffold(modifier = modifier, containerColor = MaterialTheme.colorScheme.conversationColors().reading, topBar = {
         RemodexPageHeader(stringResource(page.title), navigateBack, actions = {
             if (page == SettingsPage.HOME) SettingsPaletteButton()
@@ -250,7 +242,10 @@ private fun SettingsContent(
                     onClick = {
                         authScope.launch {
                             if (antigravityAccount) repository.refreshAntigravityAccount(force = true)
-                            else authProfiles.refresh(forceLiveQuota = true)
+                            else {
+                                authProfiles.refresh(forceLiveQuota = true)
+                                if (!authProfiles.switching) refreshHost(forceNew = true)
+                            }
                         }
                     },
                     enabled = canRefresh,
@@ -301,7 +296,7 @@ private fun SettingsContent(
                                 name = currentName,
                                 identity = identity,
                                 verification = verification,
-                                weekly = currentWeeklyQuota()?.remainingPercent?.takeUnless { authProfiles.verifyingIdentity },
+                                weekly = currentWeeklyQuota()?.remainingPercent?.takeIf { verification == null && !readingAccount },
                                 agyEnabled = agyActive != null,
                                 agyWeekly = agyActive?.weeklyBucketForModel(null)?.remainingPercent,
                                 agyTierLabel = agyActive?.subscriptionLabel,
@@ -425,7 +420,7 @@ private fun SettingsContent(
                             androidx.compose.runtime.key(deviceId) {
                                 AuthProfilesSection(authProfiles, files, connected, authScope, addOpen, { addOpen = false },
                                     currentFiles, currentName, identity, verification,
-                                    currentFile != null || host?.email != null, currentFile, host?.plan?.takeUnless { authProfiles.verifyingIdentity },
+                                    currentFile != null || host?.email != null, currentFile,
                                     openCurrent = { id -> checkingRuntime = false; currentDetailId = id },
                                     verifyCurrent = {
                                         checkingRuntime = true
@@ -439,18 +434,24 @@ private fun SettingsContent(
                                     })
                             }
                             if (currentDetailId != null) AccountDetailSheet({ currentDetailId = null }) {
-                                val selectedFile = currentFiles.firstOrNull { it.id == currentDetailId }
-                                var fileDetails by rememberSaveable(currentDetailId) { mutableStateOf(false) }
-                                var loginDetails by rememberSaveable(currentDetailId) { mutableStateOf(false) }
+                                var loginDetails by rememberSaveable(deviceId) { mutableStateOf(false) }
                                 val enabled = connected && authProfiles.busy == null && !authProfiles.switching
-                                AccountDetailHeader(verification ?: stringResource(R.string.account_current_heading),
-                                    selectedFile?.let { profileTitle(it) } ?: currentName, selectedFile?.accountIdentity() ?: identity,
-                                    host?.plan?.takeUnless { authProfiles.verifyingIdentity },
-                                    selectedFile?.takeIf { authProfiles.management?.nextProfileId != null }, enabled) { file, name ->
-                                    authScope.launch { authProfiles.rename(file, name) }
+                                val now by androidx.compose.runtime.produceState(java.time.Instant.now()) {
+                                    while (true) { kotlinx.coroutines.delay(60_000); value = java.time.Instant.now() }
                                 }
-                                if (!fileDetails && selectedFile != null) {
-                                    AuthActionFeedback(authProfiles, "file:${selectedFile.id}", connected, authScope)
+                                AccountDetailHeader(currentName, identity, host?.plan?.takeIf { verification == null },
+                                    verification ?: stringResource(R.string.account_current_heading)) {
+                                    if (currentFile != null) AuthProfileFileMenu(currentFile, AuthFileRole.Current,
+                                        authProfiles, files, enabled, authScope, alias = selectedCopy,
+                                        allowRefresh = verification == null && !hostLoading) { refreshHost(forceNew = true) }
+                                }
+                                if (verification == null && !readingAccount) {
+                                    androidx.compose.runtime.key(deviceId, currentFile?.revision, connected) {
+                                        CurrentAccountQuota(repository, enabled, now)
+                                    }
+                                } else if (runtimeConflict && !checkingRuntime) {
+                                    Text(stringResource(if (host?.status == "not_logged_in") R.string.auth_runtime_signed_out
+                                        else R.string.auth_runtime_differs), style = MaterialTheme.typography.bodyMedium)
                                 }
                                 if (checkingRuntime && verification != null && !hostLoading && hostError == null && host != null) {
                                     val email = host?.email
@@ -463,14 +464,21 @@ private fun SettingsContent(
                                     }
                                     Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium)
                                 }
-                                AccountDetailQuota(currentWeeklyQuota().takeUnless { authProfiles.verifyingIdentity }, null,
-                                    stringResource(R.string.weekly_quota_unknown)) {
-                                    TextButton(onClick = { currentDetailId = null; usageOpen = true }) { Text(stringResource(R.string.settings_section_usage)) }
+                                if (currentFile != null && (authProfiles.supportsManagement || authProfiles.supportsTokenRefresh)) {
+                                    AuthFileDetails(currentFile, AuthFileRole.Current, authProfiles, files, connected, authScope, now)
                                 }
+                                AuthActionFeedback(authProfiles, "sync", connected, authScope)
+                                currentFiles.forEach { copy -> androidx.compose.runtime.key(copy.id) {
+                                    AuthFileDetails(copy, AuthFileRole.Linked, authProfiles, files, connected, authScope, now)
+                                } }
                                 if (hostLoading || hostError != null || !connected) {
                                     HostRefreshStatus(hostLoading, hostError, connected) { scope.launch { refreshHost() } }
                                 }
                                 AccountDetailSection(stringResource(R.string.account_sign_in_details), loginDetails, { loginDetails = !loginDetails }) {
+                                    host?.authFile?.takeIf { it.status == "present" && it.path == currentFile?.path }?.sizeBytes?.let {
+                                        SettingsValueRow(stringResource(R.string.settings_auth_file_size),
+                                            android.text.format.Formatter.formatShortFileSize(context, it))
+                                    }
                                     if (!hostLoading && hostError == null && connected) {
                                         HostRefreshStatus(false, null, connected) { scope.launch { refreshHost() } }
                                     }
@@ -487,25 +495,16 @@ private fun SettingsContent(
                                         when (it) { "chatgpt", "chatgptAuthTokens" -> "ChatGPT"; "apikey", "apiKey" -> "API key"; else -> it }
                                     }, host != null)
                                 }
-                                AccountDetailSection(stringResource(R.string.auth_profiles_token_details), fileDetails, { fileDetails = !fileDetails }) {
+                                if (currentFile == null || !authProfiles.supportsManagement || host?.authFile?.let {
+                                        it.status != "present" || it.path != currentFile.path ||
+                                            (it.resolvedPath != null && it.resolvedPath != currentFile.path)
+                                    } == true) {
                                     SettingsAuthFileContent(host?.authFile, host != null, hostLoading)
-                                    authProfiles.management?.current?.let { file ->
-                                        SettingsValueRow(stringResource(R.string.auth_library_account),
-                                            file.accountIdentity() ?: stringResource(R.string.auth_library_unknown))
-                                    }
-                                    authProfiles.currentProfile?.takeIf { authProfiles.supportsTokenRefresh }?.let { current ->
-                                        RefreshTokenAction(current, authProfiles, connected && !hostLoading, authScope) {
-                                            refreshHost()
-                                        }
-                                    }
-                                    if (authProfiles.supportsManagement) {
-                                        authProfiles.management?.current?.let { file ->
-                                            SettingsFileRow(stringResource(R.string.auth_manage_current_file), file, authProfiles, files, enabled, authScope)
-                                        }
-                                        selectedFile?.let { file -> SettingsFileRow(profileTitle(file), file, authProfiles, files, enabled, authScope) }
-                                    }
                                 }
-                                selectedFile?.let { file -> AuthMaintenanceFailure(authProfiles.management?.entries?.firstOrNull { it.profile.id == file.id }) }
+                                if (currentFile != null && authProfiles.supportsManagement) {
+                                    AuthShareButton(currentFile, AuthFileRole.Current, authProfiles, enabled,
+                                        Modifier.fillMaxWidth().padding(top = 16.dp))
+                                }
                             }
                             }
                         }

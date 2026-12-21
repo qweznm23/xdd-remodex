@@ -16,6 +16,7 @@ class ContextWindowUsageCodecTest {
             )
         assertEquals(173_033, u?.tokensUsed)
         assertEquals(258_400, u?.tokenLimit)
+        assertNull(u?.sessionTokens)
     }
 
     @Test
@@ -110,6 +111,68 @@ class ContextWindowUsageCodecTest {
         val u = ContextWindowUsageCodec.decodeFromLegacyTokenCountPayload(payload)
         assertEquals(200_930, u?.tokensUsed)
         assertEquals(258_400, u?.tokenLimit)
+        assertEquals(123_884_753L, u?.sessionTokens)
+    }
+
+    @Test
+    fun nativeUsageCountsOutputOnceAndAllowsMissingWindow() {
+        val usage = mapOf(
+            "total" to JSONValue.Obj(mapOf("totalTokens" to JSONValue.NumLong(3_000_000_000))),
+            "last" to JSONValue.Obj(mapOf(
+                "inputTokens" to JSONValue.NumLong(80),
+                "outputTokens" to JSONValue.NumLong(20),
+                "reasoningOutputTokens" to JSONValue.NumLong(5),
+            )),
+        )
+        fun decode(fields: RPCObject) = ContextWindowUsageCodec.decodeFromIncomingUsageParams(
+            mapOf("tokenUsage" to JSONValue.Obj(fields)),
+        )
+        assertEquals(ContextWindowUsage(0, 0, 3_000_000_000), decode(usage))
+        assertEquals(ContextWindowUsage(100, 500, 3_000_000_000),
+            decode(usage + ("modelContextWindow" to JSONValue.NumLong(500))))
+    }
+
+    @Test
+    fun bridgeSessionCounterIsOptionalAndIndependentOfContext() {
+        fun snapshot(total: JSONValue) = ContextWindowUsageCodec.decode(JSONValue.Obj(mapOf(
+            "tokensUsed" to JSONValue.NumLong(10),
+            "tokenLimit" to JSONValue.NumLong(100),
+            "sessionTokens" to total,
+        )))
+        assertEquals(ContextWindowUsage(10, 100, 3_000_000_000), snapshot(JSONValue.NumLong(3_000_000_000)))
+        assertEquals(0L, snapshot(JSONValue.NumLong(0))?.sessionTokens)
+        assertNull(snapshot(JSONValue.NumLong(-1))?.sessionTokens)
+        assertNull(snapshot(JSONValue.Str("bad"))?.sessionTokens)
+    }
+
+    @Test
+    fun turnSnapshotsSurviveNativeUpdatesAndFinalizeBeforeAnOlderReadReturns() {
+        fun decode(complete: Boolean) = requireNotNull(ContextWindowUsageCodec.decodeObject(mapOf(
+            "sessionTokens" to JSONValue.NumLong(4_875_786),
+            "turnUsage" to JSONValue.Obj(mapOf(
+                "b" to JSONValue.Obj(mapOf(
+                    "tokens" to JSONValue.NumLong(4_356_270),
+                    "completed" to JSONValue.Bool(complete),
+                )),
+                "broken" to JSONValue.Obj(mapOf("tokens" to JSONValue.NumLong(-1))),
+            )),
+        )))
+        val live = decode(false)
+        assertEquals(mapOf("b" to TurnTokenUsage(4_356_270, false)), live.turnUsage)
+        val native = ContextWindowUsage(123, 500, 5_000_000)
+        val merged = live.mergeUpdate(native).mergeUpdate(decode(true)).mergeUpdate(live)
+        assertEquals(native.copy(turnUsage = mapOf("b" to TurnTokenUsage(4_356_270, true))), merged)
+    }
+
+    @Test
+    fun partialAndLateSnapshotsPreserveNewerCounters() {
+        val original = ContextWindowUsage(20, 100, 1000)
+        val larger = ContextWindowUsage(20, 100, 1020)
+        assertEquals(larger, original.mergeUpdate(larger))
+        assertEquals(larger, original.mergeUpdate(ContextWindowUsage(0, 0, 1020)))
+        assertEquals(larger, larger.mergeUpdate(ContextWindowUsage(10, 100, 900)))
+        assertEquals(larger, larger.mergeUpdate(ContextWindowUsage.Zero))
+        assertEquals(ContextWindowUsage(5, 100, 1020), larger.mergeUpdate(ContextWindowUsage(5, 100)))
     }
 
     @Test
