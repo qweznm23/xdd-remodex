@@ -271,10 +271,11 @@ fun TurnConversationPane(
     var cachedPluginSearchIndexByRoot by remember(repository) { mutableStateOf<Map<String, List<CodexPluginMetadata>>>(emptyMap()) }
     var unsupportedPluginAutocompleteRoots by remember(repository) { mutableStateOf<Set<String>>(emptySet()) }
     var availableFileMatches by remember(threadId) { mutableStateOf<List<com.remodex.mobile.core.model.CodexFuzzyFileMatch>>(emptyList()) }
-    var showForkThreadSheet by remember(threadId) { mutableStateOf(false) }
+    var showForkThreadSheet by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf(false) }
+    var forkPoint by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf<com.remodex.mobile.ui.agent.MessageForkPoint?>(null) }
     var showFeedbackDialog by remember(threadId) { mutableStateOf(false) }
     var showWorktreeHandoffSheet by remember(threadId) { mutableStateOf(false) }
-    var forkingThread by remember(threadId) { mutableStateOf(false) }
+    var forkingThread by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf(false) }
     var showPlanDetailsSheet by remember(threadId) { mutableStateOf(false) }
     var planDetailsMessage by remember(threadId) { mutableStateOf<com.remodex.mobile.core.model.CodexMessage?>(null) }
     var fullTimelineMessage by remember(threadId) { mutableStateOf<com.remodex.mobile.core.model.CodexMessage?>(null) }
@@ -1566,7 +1567,8 @@ fun TurnConversationPane(
                         }
                         }
                     },
-                    onForkThread = {
+                    onForkThread = { point ->
+                        forkPoint = point
                         showForkThreadSheet = true
                         lastError = null
                     },
@@ -2124,6 +2126,7 @@ fun TurnConversationPane(
                         when {
                             item.payload.semanticValue.equals("fork", ignoreCase = true) -> {
                                 draft = replaced.text.removeSuffix("/fork ").trimEnd()
+                                forkPoint = null
                                 showForkThreadSheet = true
                                 lastError = null
                             }
@@ -2297,13 +2300,32 @@ fun TurnConversationPane(
         gitCwd = gitCwd,
         isThreadRunning = isThreadRunning,
         sending = sending,
-        scope = scope,
-        context = context,
+        ready = ready && connectionState is ConnectionState.Connected,
+        forkPoint = forkPoint,
         showForkThreadSheet = showForkThreadSheet,
         forkingThread = forkingThread,
         onShowForkThreadSheetChange = { showForkThreadSheet = it },
-        onForkingThreadChange = { forkingThread = it },
-        onLastErrorChange = { lastError = it },
+        onConfirmFork = {
+            if (!forkingThread && ready && connectionState is ConnectionState.Connected && !isThreadRunning && !sending) {
+                val boundary = forkPoint?.turnId
+                forkingThread = true
+                scope.launch {
+                    try {
+                        val forked = repository.forkThread(threadId, targetProjectPath = activeThread?.cwd, lastTurnId = boundary)
+                        repository.setActiveThreadId(forked.id)
+                        showForkThreadSheet = false
+                        lastError = null
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        showForkThreadSheet = false
+                        lastError = formatTurnSendError(failure, context)
+                    } finally {
+                        forkingThread = false
+                    }
+                }
+            }
+        },
         showFeedbackDialog = showFeedbackDialog,
         onDismissFeedbackDialog = { showFeedbackDialog = false },
         showWorktreeHandoffSheet = showWorktreeHandoffSheet,
@@ -2419,13 +2441,12 @@ private fun TurnConversationOverlaySheets(
     gitCwd: String?,
     isThreadRunning: Boolean,
     sending: Boolean,
-    scope: kotlinx.coroutines.CoroutineScope,
-    context: android.content.Context,
+    ready: Boolean,
+    forkPoint: com.remodex.mobile.ui.agent.MessageForkPoint?,
     showForkThreadSheet: Boolean,
     forkingThread: Boolean,
     onShowForkThreadSheetChange: (Boolean) -> Unit,
-    onForkingThreadChange: (Boolean) -> Unit,
-    onLastErrorChange: (String?) -> Unit,
+    onConfirmFork: () -> Unit,
     showFeedbackDialog: Boolean,
     onDismissFeedbackDialog: () -> Unit,
     showWorktreeHandoffSheet: Boolean,
@@ -2446,25 +2467,14 @@ private fun TurnConversationOverlaySheets(
 ) {
     com.remodex.mobile.ui.turn.ForkThreadActionSheet(
         visible = showForkThreadSheet,
+        replyPreview = forkPoint?.preview,
+        canConfirm = ready && !isThreadRunning && !sending,
         projectPath = activeThread?.cwd,
         inProgress = forkingThread,
         onDismiss = {
             if (!forkingThread) onShowForkThreadSheetChange(false)
         },
-        onConfirm = {
-            scope.launch {
-                onForkingThreadChange(true)
-                runCatching {
-                    val forked = repository.forkThread(threadId, targetProjectPath = activeThread?.cwd)
-                    repository.setActiveThreadId(forked.id)
-                    onShowForkThreadSheetChange(false)
-                    onLastErrorChange(null)
-                }.onFailure { e ->
-                    onLastErrorChange(com.remodex.mobile.ui.turn.formatTurnSendError(e, context))
-                }
-                onForkingThreadChange(false)
-            }
-        },
+        onConfirm = onConfirmFork,
     )
     if (showFeedbackDialog) {
         com.remodex.mobile.ui.turn.TurnFeedbackDialog(

@@ -611,7 +611,7 @@ private fun NewChatDraftContent(
 }
 
 @Composable
-private fun NewChatAccessPicker(
+internal fun NewChatAccessPicker(
     mode: CodexAccessMode?,
     enabled: Boolean,
     onSelect: (CodexAccessMode?) -> Unit,

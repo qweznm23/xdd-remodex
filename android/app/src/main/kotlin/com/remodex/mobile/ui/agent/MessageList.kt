@@ -4,7 +4,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.remodex.mobile.ui.LocalCodexRepository
 import com.remodex.mobile.core.model.formatTokenCount
-import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,14 +42,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -83,7 +78,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import com.remodex.mobile.ui.turn.TurnMessageRow
 import com.remodex.mobile.ui.turn.CommandGroupRow
 import com.remodex.mobile.ui.turn.TurnTimelineGroupedRunsRow
-import kotlinx.coroutines.launch
 
 internal const val PREDICTION_FOOTER_KEY = "composer-prediction-footer"
 
@@ -146,16 +140,7 @@ internal fun MessageList(
     messageContent: @Composable (CodexMessage) -> Unit = { msg ->
         when (msg.role) {
             CodexMessageRole.user ->
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
-                    UserMessageBubble(message = msg, onOpenFullMessage = onOpenFullMessage)
-                    if (msg.deliveryState == CodexMessageDeliveryState.failed) {
-                        failedActions?.invoke(msg)
-                    } else if (msg.id == editableMessageId && onEditMessage != null) {
-                        IconButton(onClick = { onEditMessage(msg) }) {
-                            Icon(Icons.Outlined.Edit, stringResource(R.string.message_edit_title), Modifier.size(18.dp))
-                        }
-                    }
-                }
+                UserMessageBubble(message = msg, onOpenFullMessage = onOpenFullMessage)
             CodexMessageRole.assistant ->
                 AssistantMessageBlock(
                     message = msg,
@@ -176,7 +161,7 @@ internal fun MessageList(
         }
     },
     /** When non-null, shows copy + fork icon row under the last assistant message (no card container). */
-    onForkThread: (() -> Unit)? = null,
+    onForkThread: ((MessageForkPoint?) -> Unit)? = null,
     forkThreadEnabled: Boolean = false,
     assistantUndoChangeSetsByMessageId: Map<String, AIChangeSet> = emptyMap(),
     applyingUndoChangeSetIds: Set<String> = emptySet(),
@@ -188,15 +173,17 @@ internal fun MessageList(
             message.role == CodexMessageRole.assistant &&
                 (message.text.isNotBlank() || message.attachments.isNotEmpty() || message.structuredUserInputRequest != null)
         }
-    val lastAssistantMessage = messages.getOrNull(lastAssistantIndex)
+    val lastUserIndex = messages.indexOfLast { it.role == CodexMessageRole.user }
+    val lastUserId = messages.getOrNull(lastUserIndex)?.id
+    val lastAssistantMessage = messages.getOrNull(lastAssistantIndex)?.takeIf { lastAssistantIndex > lastUserIndex }
+    val finalReplies = presentation.finalReplies
     val showTrailingActions =
         shouldShowAssistantTrailingActions(
             lastAssistantMessage = lastAssistantMessage,
             isAssistantTurnActive = isAssistantTurnActive,
             onForkThreadAvailable = onForkThread != null,
         )
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
+    val copyMessage = rememberMessageCopy()
     val timelineItems = presentation.items
     val transientStatusText = presentation.statusText
     val resolvedThreadKey = threadId.ifBlank { messages.firstOrNull()?.threadId ?: "" }
@@ -214,20 +201,13 @@ internal fun MessageList(
                     (item is TimelineListItem.MessageChunk && item.message.role == CodexMessageRole.assistant)
             }
         }
-    val lastAssistantText =
-        if (lastAssistantIndex >= 0) {
-            messages[lastAssistantIndex].text.trim()
-        } else {
-            ""
-        }
+    val lastAssistantText = remember(lastAssistantMessage) { lastAssistantMessage?.actionText().orEmpty() }
     val lastAssistantChangeSet =
         if (lastAssistantIndex >= 0) {
             assistantUndoChangeSetsByMessageId[messages[lastAssistantIndex].id]
         } else {
             null
         }
-    val copyEnabled = lastAssistantText.isNotEmpty()
-    val copyActionLabel = stringResource(R.string.turn_message_action_copy_cd)
     val forkActionLabel = stringResource(R.string.turn_message_action_fork_cd)
     val undoActionLabel = stringResource(R.string.turn_message_action_undo_changes)
 
@@ -321,14 +301,41 @@ internal fun MessageList(
                             .then(liveTimelineItemEnterMotion(item)),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
+                        val original = item.actionMessage()
                         TimelineListItemContent(
                             item = item,
                             groupDuration = if (item is TimelineListItem.AssistantWorkGroup && item.showDuration)
                                 activityTimings[item.messages.firstNotNullOfOrNull { it.turnId }]?.finalDuration else null,
-                            messageContent = messageContent,
+                            messageContent = { rendered ->
+                                if (original == null) {
+                                    messageContent(rendered)
+                                } else {
+                                    MessageActionMenu(
+                                        message = original,
+                                        canFork = onForkThread != null && finalReplies[original.turnId] == original.id,
+                                        forkEnabled = forkThreadEnabled,
+                                        onFork = { onForkThread?.invoke(it) },
+                                        onCopy = copyMessage,
+                                    ) { messageContent(rendered) }
+                                }
+                            },
                             commandExecutionDetailsByItemId = commandExecutionDetailsByItemId,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        val userRow = (item as? TimelineListItem.Single)?.message?.takeIf { it.role == CodexMessageRole.user }
+                        if (userRow?.deliveryState == CodexMessageDeliveryState.failed) {
+                            Box(Modifier.align(Alignment.End)) { failedActions?.invoke(userRow) }
+                        } else if (original?.role == CodexMessageRole.user && original.id == lastUserId) {
+                            Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                                val body = remember(original) { original.actionText() }
+                                if (body.isNotBlank()) MessageCopyButton(body, copyMessage)
+                                if (original.id == editableMessageId && onEditMessage != null) {
+                                    IconButton(onClick = { onEditMessage(original) }) {
+                                        Icon(Icons.Outlined.Edit, stringResource(R.string.message_edit_title), Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                         presentation.tokenFooterKeys[item.stableKey]?.takeUnless { it == activeTurnId }?.let { turn ->
                             val duration = presentation.elapsedFooterKeys[item.stableKey]?.let { activityTimings[it]?.finalDuration }
                             val usage = snapshots?.value?.get(threadId)
@@ -346,30 +353,10 @@ internal fun MessageList(
                                 horizontalArrangement = Arrangement.Start,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconButton(
-                                    onClick = {
-                                        if (copyEnabled) {
-                                            scope.launch {
-                                                clipboard.setClipEntry(
-                                                    ClipData.newPlainText(
-                                                        copyActionLabel,
-                                                        lastAssistantText,
-                                                    ).toClipEntry(),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    enabled = copyEnabled,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = copyActionLabel,
-                                        modifier = Modifier.size(17.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onForkThread?.invoke() },
+                                MessageCopyButton(lastAssistantText, copyMessage)
+                                val point = remember(lastAssistantMessage) { lastAssistantMessage?.forkPoint() }
+                                if (point != null) IconButton(
+                                    onClick = { onForkThread?.invoke(point) },
                                     enabled = forkThreadEnabled,
                                 ) {
                                     Icon(

@@ -25,6 +25,7 @@ internal data class TimelinePresentation(
     val activeSummary: List<String> = emptyList(),
     val activeAntigravitySteps: List<CodexPlanStep> = emptyList(),
 ) {
+    val finalReplies = finalRepliesByTurn(messages)
     val elapsedFooterKeys = completedTimingFooters(items)
     val tokenFooterKeys = if (items.any { it is TimelineListItem.AssistantWorkGroup })
         completedTimingFooters(items, includeGrouped = true) else elapsedFooterKeys

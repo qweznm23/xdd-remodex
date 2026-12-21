@@ -10,21 +10,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Native `thread/fork` (parity [CodexService+ThreadFork.swift] / [CodexService+ThreadForkCompatibility.swift]).
- * Sends only `{ threadId }` in the JSON-RPC params, matching iOS unit expectations.
- */
+/** Whole-thread forks omit the boundary. Never retry a rejected point-in-time fork without it. */
+internal fun threadForkParams(sourceId: String, lastTurnId: String?): JSONValue.Obj =
+    JSONValue.Obj(buildMap {
+        put("threadId", JSONValue.Str(sourceId))
+        if (lastTurnId != null) {
+            if (lastTurnId.isBlank() || lastTurnId.startsWith("ipc-turn-")) {
+                throw CodexServiceError.InvalidInput("Missing native fork turn ID")
+            }
+            put("lastTurnId", JSONValue.Str(lastTurnId))
+        }
+    })
+
 internal suspend fun CodexService.forkThreadForRepository(
     sourceThreadId: String,
     targetProjectPath: String?,
+    lastTurnId: String?,
 ): CodexThread =
     withContext(Dispatchers.IO) {
-        forkThreadInternal(sourceThreadId, targetProjectPath)
+        forkThreadInternal(sourceThreadId, targetProjectPath, lastTurnId)
     }
 
 internal suspend fun CodexService.forkThreadInternal(
     sourceThreadId: String,
     targetProjectPath: String?,
+    lastTurnId: String?,
 ): CodexThread {
     if (!sessionReady) throw CodexServiceError.Disconnected
     val sourceId = sourceThreadId.trim()
@@ -42,21 +52,28 @@ internal suspend fun CodexService.forkThreadInternal(
     val sourceModel = sourceThread.model?.trim()?.takeIf { it.isNotEmpty() }
     val sourceModelProvider = sourceThread.modelProvider?.trim()?.takeIf { it.isNotEmpty() }
 
+    val generation = connectionGeneration
+    val device = resolvedMacScopedPersistenceDeviceId()
+    fun checkDestination() {
+        if (!sessionReady || generation != connectionGeneration || device != resolvedMacScopedPersistenceDeviceId()) {
+            throw CodexServiceError.Disconnected
+        }
+    }
     val response =
         try {
-            sendRequestImpl(
-                "thread/fork",
-                JSONValue.Obj(mapOf("threadId" to JSONValue.Str(sourceId))),
-            )
+            sendGuardedRequest("thread/fork", threadForkParams(sourceId, lastTurnId), ::checkDestination)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Throwable) {
             if (consumeUnsupportedThreadFork(e)) {
                 throw CodexServiceError.InvalidInput(
                     "This computer bridge does not support native thread forks yet. Update Remodex on your computer and retry.",
-                )
+                ).also { it.initCause(e) }
             }
             throw e
         }
 
+    checkDestination()
     val resultObj = response.result as? JSONValue.Obj
         ?: throw CodexServiceError.InvalidResponse("thread/fork missing result")
     val threadEl =
@@ -64,10 +81,12 @@ internal suspend fun CodexService.forkThreadInternal(
             ?: throw CodexServiceError.InvalidResponse("thread/fork response missing thread")
 
     var decoded =
-        runCatching {
+        try {
             CodexThread.fromJsonObject(jsonObjectFromRpc(threadEl))
-        }.getOrElse {
-            throw CodexServiceError.InvalidResponse("thread/fork thread decode failed")
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (cause: Exception) {
+            throw CodexServiceError.InvalidResponse("thread/fork thread decode failed").also { it.initCause(cause) }
         }
 
     val now = Instant.now()
@@ -114,6 +133,7 @@ internal suspend fun CodexService.forkThreadInternal(
     var hydrated: CodexThread? = null
     for (delayMs in delaysMs) {
         if (delayMs > 0) delay(delayMs)
+        checkDestination()
         try {
             ensureThreadResumedInternal(
                 threadId = forkId,
@@ -125,7 +145,9 @@ internal suspend fun CodexService.forkThreadInternal(
             if (!shouldAllowProjectRebindWithoutResume(e)) throw e
             continue
         }
+        checkDestination()
         syncThreadHistoryInternal(forkId, force = true)
+        checkDestination()
         val hasMessages =
             messageTimelineStore.messagesByThread.value[forkId].orEmpty().isNotEmpty()
         if (hydratedThreadIds.contains(forkId) || hasMessages) {
@@ -134,6 +156,7 @@ internal suspend fun CodexService.forkThreadInternal(
         }
     }
 
+    checkDestination()
     val base = hydrated ?: _threads.value.find { it.id == forkId } ?: patched
     val finalThread = patchForkThreadClientMetadata(base, resolvedProjectPath, sourceModel, sourceModelProvider)
     publishThreads(upsertThreadRow(_threads.value, finalThread))

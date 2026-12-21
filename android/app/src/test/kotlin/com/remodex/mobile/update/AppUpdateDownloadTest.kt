@@ -69,7 +69,8 @@ class AppUpdateDownloadTest {
 
     @Test fun cancelDuringReadStopsRequestAndCleansBeforeCompletion() = runBlocking {
         MockWebServer().use { server ->
-            server.enqueue(MockResponse().setBody(Buffer().write(bytes)).throttleBody(1024, 5, TimeUnit.SECONDS))
+            // Keep the response slow but let the writer observe cancellation before MockWebServer's shutdown deadline.
+            server.enqueue(MockResponse().setBody(Buffer().write(bytes)).throttleBody(1024, 1, TimeUnit.SECONDS))
             val dir = Files.createTempDirectory("direct-update-cancel").toFile()
             try {
                 val target = dir.resolve("app.apk")
