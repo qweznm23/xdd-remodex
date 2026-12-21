@@ -11,16 +11,16 @@ GitHub：[qweznm23/xdd-remodex](https://github.com/qweznm23/xdd-remodex)，公�
 
 ## 可选 Antigravity 接入
 
-源码包含基于官方 `agy acp` 的适配器。沿用同一 Bridge、配对和聊天列表，新建聊天可选择 Antigravity，账号页单独展示其额度。服务端可同步本机已有 CLI／桌面会话及历史，兼容 fix186 手机客户端。配置、已验证能力和限制见 [Antigravity 接入说明](docs/antigravity-integration.md)。此功能尚未发布到上文／下文所列历史 GitHub Release。
+fix234 已包含 Antigravity 支持。手机沿用现有配对，可在新建聊天时选择 Antigravity，在账号页查看额度。桥接可同步桌面会话及其项目归属、标题、置顶和归档状态。桌面与 CLI 的配置方式见 [Antigravity 接入说明](docs/antigravity-integration.md)。
 
 ## 首次安装
 
-手机和电脑分别安装一个文件，最新发布包含服务端和 Android 客户端 fix174，两个文件都可从[fix174 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix174)下载。
+手机和电脑分别安装一个文件，最新发布包含服务端和 Android 客户端 fix234，两个文件都可从[fix234 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix234)下载。
 
 | 在哪里安装 | 下载 | 安装后做什么 |
 | --- | --- | --- |
-| 运行 Codex 的电脑（Linux / macOS） | [下载服务端压缩包](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix174/xdd-remodex-server-0.1.7-ws-fix174.tar.gz) | 解压，按[服务端安装指南](docs/server-install.md)启动中继和桥接，显示配对二维码 |
-| Android 手机（8.0 及以上） | [下载 Android APK](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix174/remodex-0.1.7-ws-fix174.apk) | 打开 APK 安装，按系统提示允许安装，再用 Remodex 扫描电脑上的二维码 |
+| 运行 Codex 的电脑（Linux / macOS） | [下载服务端压缩包](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix234/xdd-remodex-server-0.1.7-ws-fix234.tar.gz) | 解压，按[服务端安装指南](docs/server-install.md)启动中继和桥接，显示配对二维码 |
+| Android 手机（8.0 及以上） | [下载 Android APK](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix234/remodex-0.1.7-ws-fix234.apk) | 打开 APK 安装，按系统提示允许安装，再用 Remodex 扫描电脑上的二维码 |
 
 两个系统使用同一个服务端包，包内安装说明在 `docs/server-install.md`。从 fix73 升级时请先保存 APK，再切换桥接和中继，最后覆盖安装手机应用。已有设备可以沿用原配对。[V2 升级与回退步骤](docs/v2-upgrade.md)
 
@@ -39,7 +39,7 @@ GitHub：[qweznm23/xdd-remodex](https://github.com/qweznm23/xdd-remodex)，公�
 从 Release 对应标签检出源码，并安装两个服务的 Node 依赖：
 
 ```bash
-git clone --branch v0.1.7-ws-fix174 https://github.com/qweznm23/xdd-remodex.git
+git clone --branch v0.1.7-ws-fix234 https://github.com/qweznm23/xdd-remodex.git
 cd xdd-remodex
 npm --prefix phodex-bridge ci --ignore-scripts
 npm --prefix relay ci --ignore-scripts

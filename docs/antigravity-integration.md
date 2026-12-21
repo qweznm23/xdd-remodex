@@ -1,10 +1,18 @@
 # Antigravity 集成
 
-本批在已有 Bridge 内增加可选 AGY 运行时，Android 沿用同一配对与中继。无需第二套手机连接服务。未配置时不会启动 AGY；Codex 账号管理继续使用现有接口。
+## fix234 配置
+
+Android 与 Codex 共用桥接、中继和配对。使用桌面版时，请用运行 Antigravity 的系统账号启动桥接。检测到 `~/.gemini/antigravity` 目录后，桥接默认使用桌面会话。设置 `REMODEX_AGY_ENABLED=0` 可关闭接入。
+
+仅使用 CLI 时，先登录官方 `agy`，将 `REMODEX_AGY_BIN` 设为可执行文件的绝对路径。如果电脑上已有桌面数据目录，还需要设置 `REMODEX_AGY_CLI=1` 才能同时列出独立的 CLI 会话。修改环境变量后重启桥接。
+
+## 早期版本接入记录
+
+以下说明记录最初的 CLI 配置和后续版本的变化。fix234 的默认会话来源以上方配置为准。
 
 后续手机停止桌面任务的开发入口见 [桌面任务停止接入交接](antigravity-desktop-cancel-handoff.md)，包含候选 RPC、Android 无 turnId 路径、停止确认语义和验证部署步骤。
 
-## 启用
+### 启用
 
 1. 在运行 Bridge 的同一系统用户下安装 Google 官方 `agy` CLI，并通过 `agy acp --login` 完成登录。浏览器已登录 Google 不代表 CLI 已有授权；无需把密码或授权码交给 App。
 2. 在 Bridge 的环境配置中设置 `REMODEX_AGY_BIN=/absolute/path/to/agy`。CLI 使用自己的受保护登录存储，适配器不读取或导出其中的凭据。
