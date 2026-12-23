@@ -5,7 +5,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
@@ -58,46 +57,36 @@ internal fun RemodexDockedComposerShell(
     composerContent: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val chat = colors.conversationColors()
-    val outerShape = RoundedCornerShape(25.dp)
-    val outerBg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (hasDockedTray) colors.composerToolColor() else chat.input,
-        animationSpec = androidx.compose.animation.core.tween(200),
-        label = "dockedComposerShellBg",
-    )
-    val outerBorderWidth = if (hasDockedTray) 0.75.dp else Dp.Hairline
-    val innerBorderAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (hasDockedTray) 0.65f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(180),
-        label = "dockedComposerInnerBorder",
-    )
-    Surface(
-        modifier = modifier.dropShadow(
-            outerShape,
-            Shadow(
-                radius = 6.dp,
-                color = Color.Black.copy(alpha = if (isAgentLightChrome()) 0.10f else 0.25f),
-                offset = DpOffset(0.dp, 2.dp),
-            ),
-        ),
-        shape = outerShape,
-        color = outerBg,
-        contentColor = colors.onSurface,
-        border = BorderStroke(outerBorderWidth, chat.inputOutline),
+    // Match official Antigravity (Lnlm): a single unified 25dp surface using the exact same
+    // chat.input color as the composer, separated from the input area by a hairline divider
+    // (no grey cap, no double-rounded corner seam).
+    RemodexComposerCapsuleChrome(
+        modifier = modifier,
+        elevated = true,
     ) {
         androidx.compose.foundation.layout.Column {
-            dockedTray()
-            Surface(
-                shape = outerShape,
-                color = chat.input,
-                contentColor = colors.onSurface,
-                border = if (innerBorderAlpha > 0.01f) {
-                    BorderStroke(Dp.Hairline, chat.inputOutline.copy(alpha = innerBorderAlpha))
-                } else {
-                    null
-                },
-                content = composerContent,
-            )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasDockedTray,
+                enter = androidx.compose.animation.expandVertically(
+                    androidx.compose.animation.core.tween(220),
+                ) + androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.tween(180),
+                ),
+                exit = androidx.compose.animation.shrinkVertically(
+                    androidx.compose.animation.core.tween(180),
+                ) + androidx.compose.animation.fadeOut(
+                    androidx.compose.animation.core.tween(140),
+                ),
+            ) {
+                androidx.compose.foundation.layout.Column {
+                    dockedTray()
+                    androidx.compose.material3.HorizontalDivider(
+                        thickness = Dp.Hairline,
+                        color = colors.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
+            }
+            composerContent()
         }
     }
 }

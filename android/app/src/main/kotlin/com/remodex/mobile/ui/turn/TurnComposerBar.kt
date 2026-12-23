@@ -300,17 +300,7 @@ internal fun TurnComposerBar(
         val showDockedShell = dockedTopTray != null && hasDockedTopTray
         RemodexDockedComposerShell(
             hasDockedTray = showDockedShell,
-            dockedTray = {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showDockedShell,
-                    enter = androidx.compose.animation.expandVertically(tween(220)) +
-                        androidx.compose.animation.fadeIn(tween(180)),
-                    exit = androidx.compose.animation.shrinkVertically(tween(180)) +
-                        androidx.compose.animation.fadeOut(tween(140)),
-                ) {
-                    dockedTopTray?.invoke()
-                }
-            },
+            dockedTray = { dockedTopTray?.invoke() },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             val transition = updateTransition(targetState = !reading, label = "Composer layout")

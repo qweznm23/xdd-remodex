@@ -2011,69 +2011,87 @@ fun TurnConversationPane(
                         },
                     )
                 }
-                val showActiveDockedTray = conversationVisible && isThreadRunning
+                val activeStatusLabel = presentation.statusText?.let { status ->
+                    status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
+                }
+                val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
+                    contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
+                } else null
+                val trayInBottomView = !showJumpToLatest(
+                    ready = lastAutoScrollThreadId == threadId,
+                    following = shouldAutoFollowBottom,
+                    canScrollForward = listState.canScrollForward,
+                )
+                val jumpToLatestFromTray: () -> Unit = {
+                    awaitingUserScrollEnd = false
+                    readingEarlier = false
+                    pulledHistoryAtTop = false
+                    scope.launch {
+                        listState.stopScroll()
+                        compactComposer = false
+                        visibleTailCount = initialRenderTail
+                        firstRenderedMessageId = null
+                        shouldAutoFollowBottom = true
+                        androidx.compose.runtime.withFrameNanos { }
+                        val total = listState.layoutInfo.totalItemsCount
+                        if (total > 0) {
+                            listState.scrollToItem(total - 1)
+                            androidx.compose.runtime.withFrameNanos { }
+                            val info = listState.layoutInfo
+                            val last = info.visibleItemsInfo.lastOrNull()
+                            val overflow = timelineBottomOverflow(
+                                info.totalItemsCount, last?.index, last?.offset ?: 0, last?.size ?: 0,
+                                info.viewportEndOffset, info.afterContentPadding,
+                            )
+                            if (overflow != null && overflow > 0) {
+                                listState.scrollBy(overflow.toFloat())
+                            }
+                        }
+                    }
+                }
+                val hasActiveStepPlan = conversationVisible && isThreadRunning && presentation.activeAntigravitySteps.isNotEmpty()
+                val showFramelessLiveStatus = conversationVisible && isThreadRunning && presentation.activeAntigravitySteps.isEmpty()
                 val showQueuedDockedTray = queuedDraftCount > 0 || queueErrors[threadId] != null
-                val hasDockedTopTray = showActiveDockedTray || showQueuedDockedTray
+                val hasDockedTopTray = hasActiveStepPlan || showQueuedDockedTray
+
+                // Plain running status ("Thinking..." / "Replying...") stays light and frameless
+                // directly above the clean composer; only structured step plans & queued drafts fuse
+                // into the unified composer shell (matching official Antigravity Lnlp/Lnlm).
+                ActiveTaskProgressBar(
+                    isThreadRunning = showFramelessLiveStatus,
+                    footerInView = trayInBottomView,
+                    waitingForAnswer = waitingForAnswer,
+                    statusLabel = activeStatusLabel,
+                    activeSteps = emptyList(),
+                    startedAtMs = activityTimings[activeTurnId]?.start,
+                    tokens = activeTurnTokens,
+                    onJumpToLatest = jumpToLatestFromTray,
+                    onStopTurn = { stopActiveTurn() },
+                    threadId = threadId,
+                    embedded = false,
+                )
                 TurnComposerBar(
                     compact = compactComposer && !editingSentMessage,
                     hasDockedTopTray = hasDockedTopTray,
                     dockedTopTray = {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            if (conversationVisible) {
-                                val activeStatusLabel = presentation.statusText?.let { status ->
-                                    status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
-                                }
-                                val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
-                                    contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
-                                } else null
-                                val trayInBottomView = !showJumpToLatest(
-                                    ready = lastAutoScrollThreadId == threadId,
-                                    following = shouldAutoFollowBottom,
-                                    canScrollForward = listState.canScrollForward,
-                                )
-                                ActiveTaskProgressBar(
-                                    isThreadRunning = isThreadRunning,
-                                    footerInView = trayInBottomView,
-                                    waitingForAnswer = waitingForAnswer,
-                                    statusLabel = activeStatusLabel,
-                                    activeSteps = presentation.activeAntigravitySteps,
-                                    startedAtMs = activityTimings[activeTurnId]?.start,
-                                    tokens = activeTurnTokens,
-                                    onJumpToLatest = {
-                                        awaitingUserScrollEnd = false
-                                        readingEarlier = false
-                                        pulledHistoryAtTop = false
-                                        scope.launch {
-                                            listState.stopScroll()
-                                            compactComposer = false
-                                            visibleTailCount = initialRenderTail
-                                            firstRenderedMessageId = null
-                                            shouldAutoFollowBottom = true
-                                            androidx.compose.runtime.withFrameNanos { }
-                                            val total = listState.layoutInfo.totalItemsCount
-                                            if (total > 0) {
-                                                listState.scrollToItem(total - 1)
-                                                androidx.compose.runtime.withFrameNanos { }
-                                                val info = listState.layoutInfo
-                                                val last = info.visibleItemsInfo.lastOrNull()
-                                                val overflow = timelineBottomOverflow(
-                                                    info.totalItemsCount, last?.index, last?.offset ?: 0, last?.size ?: 0,
-                                                    info.viewportEndOffset, info.afterContentPadding,
-                                                )
-                                                if (overflow != null && overflow > 0) {
-                                                    listState.scrollBy(overflow.toFloat())
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onStopTurn = { stopActiveTurn() },
-                                    threadId = threadId,
-                                    embedded = true,
-                                )
-                            }
-                            if (showActiveDockedTray && showQueuedDockedTray) {
+                            ActiveTaskProgressBar(
+                                isThreadRunning = hasActiveStepPlan,
+                                footerInView = trayInBottomView,
+                                waitingForAnswer = waitingForAnswer,
+                                statusLabel = activeStatusLabel,
+                                activeSteps = presentation.activeAntigravitySteps,
+                                startedAtMs = activityTimings[activeTurnId]?.start,
+                                tokens = activeTurnTokens,
+                                onJumpToLatest = jumpToLatestFromTray,
+                                onStopTurn = { stopActiveTurn() },
+                                threadId = threadId,
+                                embedded = true,
+                            )
+                            if (hasActiveStepPlan && showQueuedDockedTray) {
                                 androidx.compose.material3.HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                    thickness = androidx.compose.ui.unit.Dp.Hairline,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }

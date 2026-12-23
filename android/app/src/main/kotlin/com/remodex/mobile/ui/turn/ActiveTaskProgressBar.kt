@@ -216,14 +216,14 @@ internal fun ActiveTaskProgressBar(
         )
         val showInlineJump = !footerInView
         val rowClickable = hasSteps || showInlineJump
-        val horizontalInset = if (embedded) 16.dp else 12.dp
+        val horizontalInset = if (embedded) 16.dp else 22.dp
 
         val trayContent: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (embedded) 44.dp else 40.dp)
+                        .heightIn(min = if (embedded) 44.dp else 32.dp)
                         .then(
                             if (rowClickable) {
                                 Modifier.clickable(role = Role.Button) {
@@ -233,7 +233,10 @@ internal fun ActiveTaskProgressBar(
                                 Modifier
                             },
                         )
-                        .padding(horizontal = horizontalInset, vertical = 9.dp),
+                        .padding(
+                            horizontal = horizontalInset,
+                            vertical = if (embedded) 10.dp else 5.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AntigravityStepStatusIcon(
@@ -242,14 +245,14 @@ internal fun ActiveTaskProgressBar(
                             waitingForAnswer -> CodexPlanStepStatus.pending
                             else -> CodexPlanStepStatus.inProgress
                         },
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(if (embedded) 16.dp else 14.dp),
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(if (embedded) 10.dp else 8.dp))
                     Text(
                         text = renderedPrimaryText,
                         style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurface,
+                        fontWeight = if (embedded) FontWeight.Medium else FontWeight.Normal,
+                        color = if (embedded) colors.onSurface else colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -266,7 +269,7 @@ internal fun ActiveTaskProgressBar(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFeatureSettings = "tnum",
                             ),
-                            color = colors.onSurfaceVariant,
+                            color = colors.onSurfaceVariant.copy(alpha = if (embedded) 1f else 0.85f),
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(start = 8.dp),
@@ -285,7 +288,7 @@ internal fun ActiveTaskProgressBar(
                             Surface(
                                 onClick = onJumpToLatest,
                                 shape = CircleShape,
-                                color = if (embedded) colors.conversationColors().dialog else colors.composerToolColor(),
+                                color = colors.composerToolColor(),
                                 contentColor = colors.onSurfaceVariant,
                                 border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f)),
                                 modifier = Modifier.size(24.dp),
@@ -344,20 +347,8 @@ internal fun ActiveTaskProgressBar(
             }
         }
 
-        if (embedded) {
-            trayContent()
-        } else {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.conversationColors().dialog,
-                contentColor = colors.onSurface,
-                border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-            ) {
-                trayContent()
-            }
-        }
+        // Embedded mode sits inside the unified composer shell (for Step Plan Tray);
+        // non-embedded mode is a lightweight frameless status line directly over the reading background.
+        trayContent()
     }
 }
