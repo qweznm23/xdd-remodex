@@ -727,6 +727,9 @@
     <string name="message_edit_send">Resend</string>
     <string name="message_edit_resume">Continue editing message</string>
     <string name="message_edit_discard">Discard edit</string>
+    <string name="message_edit_discard_submitted_title">Discard retained edit?</string>
+    <string name="message_edit_discard_submitted_body">This clears the local edit bar and will not resend the message. Check the latest chat history if you want to edit again.</string>
+    <string name="message_edit_revert_not_applied">Revert did not take effect; conversation history was not changed. You can retry or discard.</string>
     <string name="message_edit_not_ready">The message is still syncing. Try reading it again shortly.</string>
     <string name="message_edit_read_failed">Could not read the original message. Your conversation has not been edited.</string>
     <string name="message_edit_active">Editing message</string>

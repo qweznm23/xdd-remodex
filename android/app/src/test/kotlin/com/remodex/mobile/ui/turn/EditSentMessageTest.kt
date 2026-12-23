@@ -70,4 +70,26 @@ class EditSentMessageTest {
         assertFalse(TurnComposerToolbarActionsBuilder.build(draft.copy(submitted=true).composerModel(true,false,true)).stopButtonVisible)
     }
 
+    @Test fun supersededSentEditDetectsNewerConfirmedTurnsWithoutClearingActiveOrAcceptedEdits() {
+        val t1 = row("1")
+        val t2 = row("2")
+        val draftOn1 = SentMessageEditDraft("thread", "turn-1", "item-1", submitted = true)
+        assertFalse(isSentEditSuperseded(draftOn1, emptyList()))
+        assertFalse(isSentEditSuperseded(draftOn1, listOf(t1)))
+        assertTrue(isSentEditSuperseded(draftOn1, listOf(t1, t2)))
+        assertFalse(isSentEditSuperseded(draftOn1.copy(accepted = true), listOf(t1, t2)))
+        assertFalse(isSentEditSuperseded(SentMessageEditDraft("thread", "turn-2", "item-2", submitted = true), listOf(t1, t2)))
+    }
+
+    @Test fun editErrorResetRulesCoverStaleRevertNotAppliedAndKeepUnconfirmedLocked() {
+        fun rpcErr(code: Int = -32000, data: Map<String, JSONValue>) =
+            com.remodex.mobile.core.error.CodexServiceError.RpcFailure(
+                com.remodex.mobile.core.model.RPCError(code = code, message = "err", data = JSONValue.Obj(data)),
+            )
+        assertTrue(shouldResetSubmittedOnEditError(rpcErr(data = mapOf("errorCode" to JSONValue.Str("EDIT_STALE"), "stage" to JSONValue.Str("superseded")))))
+        assertTrue(shouldResetSubmittedOnEditError(rpcErr(data = mapOf("errorCode" to JSONValue.Str("EDIT_REVERT_NOT_APPLIED"), "stage" to JSONValue.Str("prepared")))))
+        assertTrue(shouldResetSubmittedOnEditError(rpcErr(data = mapOf("notSubmitted" to JSONValue.Bool(true), "stage" to JSONValue.Str("reverting")))))
+        assertFalse(shouldResetSubmittedOnEditError(rpcErr(data = mapOf("errorCode" to JSONValue.Str("EDIT_UNCONFIRMED"), "stage" to JSONValue.Str("starting")))))
+    }
+
 }

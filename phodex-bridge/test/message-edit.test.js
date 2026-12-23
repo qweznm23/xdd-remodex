@@ -191,4 +191,36 @@ test('Desktop-style stop-first editing never interrupts a newly running turn',as
   assert.equal(f.state.calls.some(x=>x[0]==='thread/revert'),false);
   f.state.turns[1].status='interrupted';await f.editor.submit(p);
   assert.equal(f.state.calls.filter(x=>x[0]==='thread/revert').length,1);
+  assert.equal(f.state.calls.find(x=>x[0]==='thread/revert')[1].conversationOnly,true);
+});
+
+test('string-coded AGY explicit revert rejection rolls back to prepared instead of locking reverting',async t=>{
+  const f=fixture(t),p=await f.submission();
+  const agyReject=Object.assign(new Error('Native AGY RPC returned HTTP 400: cannot revert'),{
+    code:'NATIVE_HTTP_ERROR', data:{httpStatus:400, stage:'antigravity/native-revert'},
+  });
+  f.state.hook=async m=>{if(m==='thread/revert')throw agyReject;};
+  await assert.rejects(f.editor.submit(p),e=>e.cause===agyReject&&e.data.stage==='prepared');
+  f.state.hook=null;
+  // Retry with a fresh request or same request succeeds without EDIT_UNCONFIRMED deadlock.
+  await f.editor.submit(p);
+  assert.equal(f.state.calls.filter(x=>x[0]==='turn/start').length,1);
+});
+
+test('stale reverting receipt self-heals when conversation advances so future edits are unblocked',async t=>{
+  const f=fixture(t),p=await f.submission();
+  f.state.hook=async m=>{if(m==='thread/revert')throw Object.assign(new Error('timeout'),{code:'RPC_TIMEOUT',data:{outcomeUnknown:true}});};
+  await assert.rejects(f.editor.submit(p),e=>e.data.stage==='reverting');
+  f.state.hook=null;
+  // Original turn is still latest -> proves revert never applied and rolls receipt back to prepared.
+  await assert.rejects(f.editor.submit(p),e=>e.data.errorCode==='EDIT_REVERT_NOT_APPLIED'&&e.data.stage==='prepared');
+  // Simulate another reverting timeout followed by newer turns arriving.
+  f.state.hook=async m=>{if(m==='thread/revert')throw Object.assign(new Error('timeout'),{code:'RPC_TIMEOUT',data:{outcomeUnknown:true}});};
+  await assert.rejects(f.editor.submit(p),e=>e.data.stage==='reverting');
+  f.state.hook=null;
+  f.state.turns.push({id:'newer-turn',status:'completed'});
+  await assert.rejects(f.editor.submit(p),e=>e.data.errorCode==='EDIT_STALE'&&e.data.stage==='superseded');
+  // Subsequent edit on the new latest turn is no longer blocked by the retired receipt.
+  const newerPrepared=await f.editor.prepare({threadId:'thread',turnId:'newer-turn'});
+  assert.equal(newerPrepared.turnId,'newer-turn');
 });

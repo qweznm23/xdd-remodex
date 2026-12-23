@@ -73,7 +73,14 @@ function postOwnerRpc(owner, rpcPath, payload, {timeoutMs = 5000, stage = STAGE,
         if (response.statusCode !== 200) {
           const isAuth = response.statusCode === 401 || response.statusCode === 403;
           const code = isAuth && authCode ? authCode : 'NATIVE_HTTP_ERROR';
-          reject(acpError(code, `Native AGY RPC returned HTTP ${response.statusCode}`, stage, undefined,
+          let detail = '';
+          try {
+            const parsed = JSON.parse(body);
+            const msg = typeof parsed?.message === 'string' ? parsed.message.trim()
+              : (typeof parsed?.error === 'string' ? parsed.error.trim() : '');
+            if (msg) detail = `: ${msg.slice(0, 240)}`;
+          } catch {}
+          reject(acpError(code, `Native AGY RPC returned HTTP ${response.statusCode}${detail}`, stage, undefined,
             {...meta, httpStatus: response.statusCode, ...(isAuth ? {authError: true} : {}), body: body.slice(0, 4096), truncated: body.length > 4096}));
           return;
         }
@@ -1763,7 +1770,7 @@ function createNativeSessionForker({appDataDir = 'antigravity-cli', home = os.ho
 function revertOwnerCascadeStep(owner, cascadeId, stepIndex, {
   conversationOnly = false,
   suppressErrorStep = true,
-  timeoutMs = 15000,
+  timeoutMs = 45000,
 } = {}) {
   if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
     return Promise.reject(acpError('INVALID_INPUT', 'Missing Antigravity cascadeId for revert', REVERT_STAGE, undefined, {notSubmitted: true}));
@@ -1783,7 +1790,7 @@ function revertOwnerCascadeStep(owner, cascadeId, stepIndex, {
 
 function createNativeSessionReverter({appDataDir = 'antigravity-cli', home = os.homedir(),
   daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
-  revertStep = revertOwnerCascadeStep, timeoutMs = 15000, getOwners, onMutation} = {}) {
+  revertStep = revertOwnerCascadeStep, timeoutMs = 45000, getOwners, onMutation} = {}) {
   return async (sessionId, {stepIndex, conversationOnly = false, suppressErrorStep = true} = {}) => {
     const owners = getOwners
       ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true})

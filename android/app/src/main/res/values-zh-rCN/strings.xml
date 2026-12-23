@@ -726,6 +726,9 @@
     <string name="message_edit_send">重新发送</string>
     <string name="message_edit_resume">继续编辑消息</string>
     <string name="message_edit_discard">放弃修改</string>
+    <string name="message_edit_discard_submitted_title">放弃保留的编辑？</string>
+    <string name="message_edit_discard_submitted_body">这会清除本机编辑条，不会再次发送消息。如需重新修改，请刷新后选择最新消息。</string>
+    <string name="message_edit_revert_not_applied">上次撤销未生效，会话历史未被修改。你可以重试或放弃修改。</string>
     <string name="message_edit_not_ready">消息还在同步，请稍后重新读取。</string>
     <string name="message_edit_read_failed">原消息读取失败，会话尚未修改。请查看详情或重新读取。</string>
     <string name="message_edit_active">正在编辑消息</string>

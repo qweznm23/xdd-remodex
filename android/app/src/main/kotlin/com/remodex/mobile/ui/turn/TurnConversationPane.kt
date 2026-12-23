@@ -1406,6 +1406,30 @@ fun TurnConversationPane(
     }
 
     val imeBottomInset = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    LaunchedEffect(sentEdit?.turnId, sentEdit?.accepted, messages, sentEditor.busy) {
+        if (!sentEditor.busy && isSentEditSuperseded(sentEdit, messages)) {
+            saveSentEdit(null)
+            sentEditOpen = false
+        }
+    }
+    var confirmDiscardSubmittedEdit by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf(false) }
+    if (confirmDiscardSubmittedEdit && sentEdit != null) {
+        com.remodex.mobile.ui.theme.RemodexAlertDialog(
+            onDismissRequest = { confirmDiscardSubmittedEdit = false },
+            title = { Text(stringResource(R.string.message_edit_discard_submitted_title)) },
+            text = { Text(stringResource(R.string.message_edit_discard_submitted_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscardSubmittedEdit = false
+                    saveSentEdit(null)
+                    sentEditOpen = false
+                }) { Text(stringResource(R.string.message_edit_discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscardSubmittedEdit = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     LaunchedEffect(editingSentMessage, sentEdit?.fingerprint, sentEditBlock) {
         if (editingSentMessage && sentEdit?.fingerprint != null && !sentEdit.submitted) {
             compactComposer = false
@@ -2183,14 +2207,33 @@ fun TurnConversationPane(
                     }) else null,
                     auxiliaryActionsEnabled = !editingSentMessage,
                     composerHeader = if (sentEdit != null) { {
-                        if (editingSentMessage) SentMessageEditHeader(sentEdit, sentEditor, sentEditBlock,
-                            onBlock = { sentEditBlock = it }, onCancel = {
+                        if (editingSentMessage) SentMessageEditHeader(
+                            sentEdit,
+                            sentEditor,
+                            sentEditBlock,
+                            onBlock = { sentEditBlock = it },
+                            onCancel = {
                                 if (!sentEdit.submitted) saveSentEdit(null)
                                 sentEditOpen = false
                                 editFocusId = "restore-normal-draft"
-                            })
+                            },
+                            onDiscard = {
+                                saveSentEdit(null)
+                                sentEditOpen = false
+                                editFocusId = "restore-normal-draft"
+                            },
+                        )
                         else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            if (!sentEdit.submitted) TextButton(onClick = { saveSentEdit(null) }) { Text(stringResource(R.string.message_edit_discard)) }
+                            TextButton(
+                                enabled = !sentEditor.busy,
+                                onClick = {
+                                    if (sentEdit.submitted && !sentEdit.accepted) {
+                                        confirmDiscardSubmittedEdit = true
+                                    } else {
+                                        saveSentEdit(null)
+                                    }
+                                },
+                            ) { Text(stringResource(R.string.message_edit_discard)) }
                             TextButton(enabled = !sentEditor.busy && (!isThreadRunning || sentEdit.submitted), onClick = {
                                 sentEditOpen = true; compactComposer = false
                             }) { Text(stringResource(R.string.message_edit_resume)) }

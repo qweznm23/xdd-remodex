@@ -1664,10 +1664,13 @@ function startBridge({
     if (["remodex/message/prepareEdit", "remodex/message/editResend"].includes(parsedMessage?.method) && parsedMessage.id != null) {
       const action = parsedMessage.method === "remodex/message/prepareEdit" ? messageEditor.prepare : messageEditor.submit;
       action(parsedMessage.params).then(result => sendApplicationResponse(JSON.stringify({id: parsedMessage.id, result})))
-        .catch(error => sendApplicationResponse(JSON.stringify({id: parsedMessage.id, error: {
-          code: Number.isInteger(error.code) ? error.code : -32000, message: error.message,
-          data: {...error.data, operation: parsedMessage.method, diagnostic: downloadErrorDiagnostic(error)},
-        }})));
+        .catch(error => {
+          console.error(`[remodex][edit] operation=${parsedMessage.method} stage=${error?.data?.stage || "unknown"} code=${error?.data?.errorCode || error?.code || -32000} message=${error?.message || "unknown"}`);
+          sendApplicationResponse(JSON.stringify({id: parsedMessage.id, error: {
+            code: Number.isInteger(error.code) ? error.code : -32000, message: error.message,
+            data: {...error.data, operation: parsedMessage.method, diagnostic: downloadErrorDiagnostic(error)},
+          }}));
+        });
       return;
     }
     if (["remodex/queue/add", "remodex/queue/cancelPending"].includes(parsedMessage?.method) && parsedMessage.id != null) {

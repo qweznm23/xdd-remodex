@@ -73,6 +73,32 @@ internal fun latestEditableMessage(messages: List<CodexMessage>): CodexMessage? 
             !it.turnId.startsWith("ipc-turn-") && it.structuredUserInputRequest == null
     }
 
+/**
+ * Returns true when the conversation has unambiguously moved on past [draft.turnId],
+ * meaning a newer confirmed user turn exists after the original edited turn so the
+ * retained edit bar can no longer target the latest turn and should be cleared.
+ */
+internal fun isSentEditSuperseded(draft: SentMessageEditDraft?, messages: List<CodexMessage>): Boolean {
+    if (draft == null || draft.accepted) return false
+    val latest = latestEditableMessage(messages) ?: return false
+    if (latest.turnId == draft.turnId) return false
+    val draftIndex = messages.indexOfLast { it.turnId == draft.turnId }
+    val latestIndex = messages.indexOfLast { it.id == latest.id }
+    return draftIndex >= 0 && latestIndex > draftIndex
+}
+
+internal fun shouldResetSubmittedOnEditError(error: Exception): Boolean {
+    val rpc = (error as? CodexServiceError.RpcFailure)?.rpcError ?: return false
+    if (rpc.code == -32601) return true
+    val details = rpc.data?.objectValue ?: return false
+    if (details["notSubmitted"]?.boolValue == true) return true
+    val errorCode = details["errorCode"]?.stringValue
+    if (errorCode in listOf("EDIT_STALE", "EDIT_REVERT_NOT_APPLIED")) return true
+    val stage = details["stage"]?.stringValue
+    return stage in listOf("edit_validate", "prepared", "superseded") &&
+        errorCode !in listOf("EDIT_UNCONFIRMED", "EDIT_BUSY", "EDIT_CONFLICT")
+}
+
 internal suspend fun editRpc(repository: CodexRepository, method: String, draft: SentMessageEditDraft): Map<String, JSONValue> {
     val response = withTimeoutOrNull(90_000) { repository.sendRequest(method, draft.params()) }
         ?: throw java.util.concurrent.TimeoutException("stage=$method: acknowledgement timed out after 90 seconds; verify before retrying")
@@ -141,11 +167,9 @@ internal fun rememberSentMessageEditor(
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
                 failure = error
-                val rpc = (error as? CodexServiceError.RpcFailure)?.rpcError
-                val details = rpc?.data?.objectValue
-                val rejectedBeforeRevert = rpc?.code == -32601 || details?.get("stage")?.stringValue in listOf("edit_validate", "prepared") &&
-                    details?.get("errorCode")?.stringValue !in listOf("EDIT_UNCONFIRMED", "EDIT_BUSY", "EDIT_CONFLICT")
-                if (!attempt.accepted && rejectedBeforeRevert) onChange(attempt.copy(submitted = false, requestId = UUID.randomUUID().toString()))
+                if (!attempt.accepted && shouldResetSubmittedOnEditError(error)) {
+                    onChange(attempt.copy(submitted = false, requestId = UUID.randomUUID().toString()))
+                }
                 android.util.Log.e("RemodexEdit", "stage=submit request=${value.requestId}", error)
             } finally { busy = false }
         }
@@ -159,8 +183,10 @@ internal fun SentMessageEditHeader(
     block: Int,
     onBlock: (Int) -> Unit,
     onCancel: () -> Unit,
+    onDiscard: () -> Unit = onCancel,
 ) {
     var detailsOpen by remember(draft.requestId) { mutableStateOf(false) }
+    var discardConfirmOpen by remember(draft.requestId) { mutableStateOf(false) }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(stringResource(if (draft.submitted) R.string.message_edit_verify else R.string.message_edit_active),
@@ -182,6 +208,7 @@ internal fun SentMessageEditHeader(
                 draft.accepted -> R.string.message_edit_history_error
                 rpc?.code == -32601 -> R.string.message_edit_unsupported
                 code == "EDIT_STALE" -> R.string.message_edit_stale
+                code == "EDIT_REVERT_NOT_APPLIED" -> R.string.message_edit_revert_not_applied
                 code == "EDIT_QUEUE_PENDING" -> R.string.message_edit_queue
                 code == "EDIT_RUNNING" -> R.string.message_edit_stop_first
                 code == "EDIT_MULTIPLE_INPUTS" -> R.string.message_edit_multiple
@@ -193,12 +220,37 @@ internal fun SentMessageEditHeader(
                 Text(stringResource(hint), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = { detailsOpen = true }) { Text(stringResource(R.string.message_edit_details)) }
-                if (draft.fingerprint == null) TextButton(enabled = !editor.busy, onClick = editor.reload) { Text(stringResource(R.string.message_edit_load)) }
+                if (draft.fingerprint == null) {
+                    TextButton(enabled = !editor.busy, onClick = editor.reload) { Text(stringResource(R.string.message_edit_load)) }
+                } else {
+                    TextButton(
+                        enabled = !editor.busy,
+                        onClick = {
+                            if (draft.submitted && !draft.accepted) discardConfirmOpen = true else onDiscard()
+                        },
+                    ) { Text(stringResource(R.string.message_edit_discard)) }
+                }
             }
         } else {
             Text(stringResource(R.string.message_edit_inline_notice), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    if (discardConfirmOpen) {
+        com.remodex.mobile.ui.theme.RemodexAlertDialog(
+            onDismissRequest = { discardConfirmOpen = false },
+            title = { Text(stringResource(R.string.message_edit_discard_submitted_title)) },
+            text = { Text(stringResource(R.string.message_edit_discard_submitted_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardConfirmOpen = false
+                    onDiscard()
+                }) { Text(stringResource(R.string.message_edit_discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardConfirmOpen = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
     }
     if (detailsOpen) ChatDetailSheet(stringResource(R.string.message_edit_details), { detailsOpen = false }) {
         androidx.compose.foundation.text.selection.SelectionContainer {
