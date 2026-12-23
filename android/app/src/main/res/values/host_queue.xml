@@ -1,6 +1,9 @@
 <resources>
     <string name="queue_attachment_count">Attachments: %1$d</string>
     <string name="queue_waiting_sync">Waiting to sync</string>
+    <string name="queue_badge_waiting">Syncing</string>
+    <string name="queue_badge_recovery">Check</string>
+    <string name="queue_badge_desktop">Desktop</string>
     <string name="queue_on_host">Queued on computer</string>
     <string name="queue_steer_recovery">Check chat history before restoring</string>
     <string name="queue_retry_sync">Retry sync</string>

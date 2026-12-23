@@ -216,14 +216,15 @@ internal fun ActiveTaskProgressBar(
         )
         val showInlineJump = !footerInView
         val rowClickable = hasSteps || showInlineJump
-        val horizontalInset = if (embedded) 16.dp else 22.dp
+        val startInset = if (embedded) 17.dp else 20.dp
+        val endInset = if (embedded) 14.dp else 20.dp
 
         val trayContent: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (embedded) 44.dp else 32.dp)
+                        .heightIn(min = if (embedded) 44.dp else 30.dp)
                         .then(
                             if (rowClickable) {
                                 Modifier.clickable(role = Role.Button) {
@@ -234,8 +235,10 @@ internal fun ActiveTaskProgressBar(
                             },
                         )
                         .padding(
-                            horizontal = horizontalInset,
-                            vertical = if (embedded) 10.dp else 5.dp,
+                            start = startInset,
+                            end = endInset,
+                            top = if (embedded) 11.dp else 2.dp,
+                            bottom = if (embedded) 9.dp else 6.dp,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -330,7 +333,7 @@ internal fun ActiveTaskProgressBar(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HorizontalDivider(
                             color = colors.outlineVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.padding(horizontal = horizontalInset),
+                            modifier = Modifier.padding(horizontal = startInset),
                         )
                         CompositionLocalProvider(LocalOverscrollFactory provides null) {
                             StepsChecklistBody(
@@ -339,7 +342,7 @@ internal fun ActiveTaskProgressBar(
                                     .fillMaxWidth()
                                     .heightIn(max = 232.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = horizontalInset, vertical = 10.dp),
+                                    .padding(start = startInset, end = endInset, top = 10.dp, bottom = 10.dp),
                             )
                         }
                     }

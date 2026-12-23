@@ -3,6 +3,7 @@ package com.remodex.mobile.ui.turn
 import com.remodex.mobile.ui.theme.LocalSheetClose
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalOverscrollFactory
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -58,68 +59,141 @@ internal fun QueuedDraftsCard(
     embedded: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    val startInset = if (embedded) 16.dp else 12.dp
+    val startInset = if (embedded) 17.dp else 12.dp
     val endInset = if (embedded) 10.dp else 6.dp
     val body: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             if (totalCount > 0) {
                 CompositionLocalProvider(LocalOverscrollFactory provides null) {
-                    androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 152.dp)) {
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 136.dp)) {
                         items(previews.size, key = { previews[it].id }) { index ->
                             val item = previews[index]
+                            val rowEditable = canRestore && item.editable
+                            val isFirst = index == 0
+                            val isLast = index == previews.lastIndex
                             if (index > 0) {
                                 HorizontalDivider(
-                                    color = colors.outlineVariant.copy(alpha = 0.35f),
+                                    thickness = androidx.compose.ui.unit.Dp.Hairline,
+                                    color = colors.outlineVariant.copy(alpha = 0.32f),
                                     modifier = Modifier.padding(horizontal = startInset),
                                 )
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 42.dp)
-                                    .padding(start = startInset, end = endInset, top = 7.dp, bottom = 7.dp),
+                                    .heightIn(min = if (embedded && isFirst && isLast) 44.dp else 38.dp)
+                                    .padding(
+                                        start = startInset,
+                                        end = endInset,
+                                        top = if (embedded && isFirst) 10.dp else 6.dp,
+                                        bottom = if (embedded && isLast) 8.dp else 6.dp,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                androidx.compose.material3.Icon(
-                                    painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_clock),
-                                    contentDescription = null,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Column(Modifier.weight(1f)) {
+                                // Tapping the leading icon + message text restores the draft into the composer for editing.
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(
+                                            if (rowEditable) {
+                                                Modifier.clickable(
+                                                    role = androidx.compose.ui.semantics.Role.Button,
+                                                    onClickLabel = stringResource(R.string.turn_steer_edit_cd),
+                                                ) { onRestore(item.id) }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    when {
+                                        item.waiting || item.recovery -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.5.dp,
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                            )
+                                        }
+                                        !item.editable -> {
+                                            androidx.compose.material3.Icon(
+                                                painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_monitor),
+                                                contentDescription = null,
+                                                tint = colors.onSurfaceVariant.copy(alpha = 0.60f),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        else -> {
+                                            androidx.compose.material3.Icon(
+                                                painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_clock),
+                                                contentDescription = null,
+                                                tint = colors.onSurfaceVariant.copy(alpha = 0.60f),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = item.text.ifBlank { stringResource(R.string.turn_queue_item_empty) },
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurface,
+                                        color = colors.onSurface.copy(alpha = if (item.editable) 0.88f else 0.65f),
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    val status = stringResource(when {
-                                        item.recovery -> R.string.queue_steer_recovery
-                                        item.waiting -> R.string.queue_waiting_sync
-                                        !item.editable -> R.string.queue_source_editor
-                                        else -> R.string.queue_on_host
-                                    })
-                                    val detail = if (item.attachmentCount > 0) {
-                                        "$status · " + stringResource(R.string.queue_attachment_count, item.attachmentCount)
-                                    } else status
-                                    Text(
-                                        text = detail,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    )
+                                    val statusBadge = when {
+                                        item.recovery -> stringResource(R.string.queue_badge_recovery)
+                                        item.waiting -> stringResource(R.string.queue_badge_waiting)
+                                        !item.editable -> stringResource(R.string.queue_badge_desktop)
+                                        else -> null
+                                    }
+                                    if (item.attachmentCount > 0) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            androidx.compose.material3.Icon(
+                                                painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_file),
+                                                contentDescription = stringResource(R.string.queue_attachment_count, item.attachmentCount),
+                                                tint = colors.onSurfaceVariant.copy(alpha = 0.58f),
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = item.attachmentCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                    if (statusBadge != null) {
+                                        Text(
+                                            text = statusBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_square_pen, R.string.turn_steer_edit_cd, canRestore && item.editable) { onRestore(item.id) }
-                                    if (canSteer && !item.waiting && item.editable) QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_send_horizontal, R.string.turn_steer_cd, enabled) { onSteer(item.id) }
-                                    QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_trash_2, R.string.turn_steer_delete_cd, enabled) { onRemove(item.id) }
+                                    if (canSteer && !item.waiting && item.editable) {
+                                        QueueIcon(
+                                            icon = com.composables.icons.lucide.R.drawable.lucide_ic_send_horizontal,
+                                            label = R.string.turn_steer_cd,
+                                            enabled = enabled,
+                                        ) { onSteer(item.id) }
+                                    }
+                                    QueueIcon(
+                                        icon = com.composables.icons.lucide.R.drawable.lucide_ic_trash_2,
+                                        label = R.string.turn_steer_delete_cd,
+                                        enabled = enabled,
+                                    ) { onRemove(item.id) }
                                 }
                             }
                         }
@@ -129,7 +203,8 @@ internal fun QueuedDraftsCard(
             if (error != null) {
                 if (totalCount > 0) {
                     HorizontalDivider(
-                        color = colors.outlineVariant.copy(alpha = 0.35f),
+                        thickness = androidx.compose.ui.unit.Dp.Hairline,
+                        color = colors.outlineVariant.copy(alpha = 0.32f),
                         modifier = Modifier.padding(horizontal = startInset),
                     )
                 }
@@ -165,20 +240,20 @@ internal fun QueuedDraftsCard(
 @Composable
 private fun QueueIcon(icon: Int, label: Int, enabled: Boolean, click: () -> Unit) {
     val tint = if (enabled) {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f)
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
     }
     androidx.compose.material3.IconButton(
         onClick = click,
         enabled = enabled,
-        modifier = Modifier.size(32.dp),
+        modifier = Modifier.size(28.dp),
     ) {
         androidx.compose.material3.Icon(
             painter = androidx.compose.ui.res.painterResource(icon),
             contentDescription = stringResource(label),
             tint = tint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
     }
 }

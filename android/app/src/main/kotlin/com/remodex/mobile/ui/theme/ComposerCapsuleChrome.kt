@@ -1,6 +1,8 @@
 package com.remodex.mobile.ui.theme
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,9 +59,14 @@ internal fun RemodexDockedComposerShell(
     composerContent: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    // Match official Antigravity (Lnlm): a single unified 25dp surface using the exact same
-    // chat.input color as the composer, separated from the input area by a hairline divider
-    // (no grey cap, no double-rounded corner seam).
+    val isLight = isAgentLightChrome()
+    // Subtle 3% luminance tint on the docked tray zone inside the single 25dp outer surface:
+    // cleanly distinguishes tray vs input without a heavy grey cap or double-rounded seam.
+    val trayTint = if (isLight) {
+        colors.onSurface.copy(alpha = 0.028f)
+    } else {
+        Color.Black.copy(alpha = 0.16f)
+    }
     RemodexComposerCapsuleChrome(
         modifier = modifier,
         elevated = true,
@@ -78,11 +85,14 @@ internal fun RemodexDockedComposerShell(
                     androidx.compose.animation.core.tween(140),
                 ),
             ) {
-                androidx.compose.foundation.layout.Column {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.background(trayTint),
+                ) {
                     dockedTray()
                     androidx.compose.material3.HorizontalDivider(
                         thickness = Dp.Hairline,
-                        color = colors.outlineVariant.copy(alpha = 0.55f),
+                        color = colors.outlineVariant.copy(alpha = 0.36f),
+                        modifier = Modifier.padding(horizontal = 14.dp),
                     )
                 }
             }
