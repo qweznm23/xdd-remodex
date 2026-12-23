@@ -1,0 +1,29 @@
+# Hand-curated Baseline Profile for XDD Remodex startup, sidebar, chat timeline,
+# Markdown/code rendering, and Material 3 bottom sheets.
+# Compiled into assets/dexopt/baseline.prof by AGP and installed via androidx.profileinstaller.
+
+HSPLcom/remodex/mobile/RemodexApplication;->**(**)**
+HSPLcom/remodex/mobile/AppContainer;->**(**)**
+HSPLcom/remodex/mobile/MainActivity;->**(**)**
+HSPLcom/remodex/mobile/ui/home/RootScreenKt;->**(**)**
+HSPLcom/remodex/mobile/ui/home/RootViewModel;->**(**)**
+HSPLcom/remodex/mobile/ui/shell/MainShellKt;->**(**)**
+HSPLcom/remodex/mobile/ui/shell/PendingApprovalSheetKt;->**(**)**
+HSPLcom/remodex/mobile/ui/sidebar/SidebarScreenKt;->**(**)**
+HSPLcom/remodex/mobile/ui/sidebar/SidebarThreadRowKt;->**(**)**
+HSPLcom/remodex/mobile/ui/theme/ThemeKt;->**(**)**
+HSPLcom/remodex/mobile/ui/theme/RemodexPopupChromeKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/TurnConversationPaneKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/TurnMessageRowKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/TurnComposerBarKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/TurnMarkdownBodyKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/CommonmarkBlockParserKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/CodeSyntaxHighlighter;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/CodeBlockCardKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/ConversationMarkdownTableKt;->**(**)**
+HSPLcom/remodex/mobile/ui/turn/TimelineMarkdownCacheKt;->**(**)**
+HSPLcom/remodex/mobile/data/CodexRepository;->**(**)**
+HSPLcom/remodex/mobile/core/transport/RelayWebSocketClient;->**(**)**
+Lorg/commonmark/parser/Parser;
+Lorg/commonmark/node/Node;
+Ldev/snipme/highlights/Highlights;

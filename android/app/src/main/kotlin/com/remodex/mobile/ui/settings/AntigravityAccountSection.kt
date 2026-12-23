@@ -37,6 +37,7 @@ import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.core.model.decodeAntigravityQuotaGroups
 import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.ui.shared.RemainingQuotaBar
+import com.remodex.mobile.ui.theme.composerToolColor
 import com.remodex.mobile.ui.turn.formatUsageCalendarTime
 import com.remodex.mobile.ui.turn.quotaCountdownText
 import com.remodex.mobile.ui.turn.remainingQuotaResetMinutes
@@ -55,7 +56,7 @@ internal fun AccountProviderSegmentedBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val trackColor = if (inSheet) colors.surfaceContainerLow else colors.surface
+    val trackColor = if (inSheet) colors.composerToolColor() else colors.surface
     val thumbColor = colors.primary
     val thumbFraction by animateFloatAsState(
         targetValue = if (antigravitySelected) 1f else 0f,

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import com.remodex.mobile.MainActivity
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.PendingApprovalRequest
@@ -74,17 +75,52 @@ class RemodexLocalNotificationPresenter(
         if (isDedupedRecently(dedupeApproval, dedupeKey, now)) return
         dedupeApproval[dedupeKey] = now
 
+        val notificationId = stableNotificationId(NOTIFICATION_ID_APPROVAL_BASE, dedupeKey)
+        val tag = "approval|$dedupeKey"
+        val title = displayTitle.ifBlank { appContext.getString(R.string.app_name) }
+        val commandPreview = request.command?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.reason?.trim()?.takeIf { it.isNotEmpty() }
+        val body = commandPreview ?: appContext.getString(R.string.notification_approval_body)
+        val actionToken = issueActionToken(appContext, request.id)
+        val allowAction = NotificationCompat.Action.Builder(
+            0,
+            appContext.getString(R.string.notification_action_allow),
+            actionBroadcastIntent(
+                action = NotificationActionReceiver.ACTION_APPROVE_ONCE,
+                requestId = request.id,
+                tag = tag,
+                notificationId = notificationId,
+                title = title,
+                token = actionToken,
+                requestCode = notificationId * 2 + 1,
+            ),
+        ).build()
+        val denyAction = NotificationCompat.Action.Builder(
+            0,
+            appContext.getString(R.string.notification_action_deny),
+            actionBroadcastIntent(
+                action = NotificationActionReceiver.ACTION_DENY,
+                requestId = request.id,
+                tag = tag,
+                notificationId = notificationId,
+                title = title,
+                token = actionToken,
+                requestCode = notificationId * 2 + 2,
+            ),
+        ).build()
+
         showNotification(
-            notificationId = stableNotificationId(NOTIFICATION_ID_APPROVAL_BASE, dedupeKey),
-            tag = "approval|$dedupeKey",
-            title = displayTitle.ifBlank { appContext.getString(R.string.app_name) },
-            body = appContext.getString(R.string.notification_approval_body),
+            notificationId = notificationId,
+            tag = tag,
+            title = title,
+            body = body,
             contentIntent =
                 contentIntent(
                     threadId = th,
                     turnId = request.turnId?.trim()?.takeIf { it.isNotEmpty() },
                     source = SOURCE_PENDING_APPROVAL,
                 ),
+            actions = listOf(allowAction, denyAction),
         )
     }
 
@@ -101,17 +137,50 @@ class RemodexLocalNotificationPresenter(
         if (isDedupedRecently(dedupeStructured, dedupeKey, now)) return
         dedupeStructured[dedupeKey] = now
 
+        val notificationId = stableNotificationId(NOTIFICATION_ID_INPUT_BASE, dedupeKey)
+        val tag = "input|$dedupeKey"
+        val title = displayTitle.ifBlank { appContext.getString(R.string.app_name) }
+        val singleQuestion = request.questions.singleOrNull()?.takeIf { !it.isSecret }
         val n = request.questions.size
         val body =
-            if (n == 1) {
+            if (singleQuestion != null) {
+                singleQuestion.question.ifBlank { singleQuestion.header }
+                    .ifBlank { appContext.getString(R.string.notification_structured_input_one) }
+            } else if (n == 1) {
                 appContext.getString(R.string.notification_structured_input_one)
             } else {
                 appContext.getString(R.string.notification_structured_input_many, n)
             }
+        val actions = if (singleQuestion != null) {
+            val actionToken = issueActionToken(appContext, request.id)
+            val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_TEXT_REPLY)
+                .setLabel(appContext.getString(R.string.notification_reply_hint))
+                .build()
+            val replyIntent = actionBroadcastIntent(
+                action = NotificationActionReceiver.ACTION_QUICK_REPLY,
+                requestId = request.id,
+                tag = tag,
+                notificationId = notificationId,
+                title = title,
+                token = actionToken,
+                questionId = singleQuestion.id,
+                requestCode = notificationId * 2 + 3,
+                mutable = true,
+            )
+            listOf(
+                NotificationCompat.Action.Builder(
+                    0,
+                    appContext.getString(R.string.notification_action_reply),
+                    replyIntent,
+                ).addRemoteInput(remoteInput).build(),
+            )
+        } else {
+            emptyList()
+        }
         showNotification(
-            notificationId = stableNotificationId(NOTIFICATION_ID_INPUT_BASE, dedupeKey),
-            tag = "input|$dedupeKey",
-            title = displayTitle.ifBlank { appContext.getString(R.string.app_name) },
+            notificationId = notificationId,
+            tag = tag,
+            title = title,
             body = body,
             contentIntent =
                 contentIntent(
@@ -119,6 +188,7 @@ class RemodexLocalNotificationPresenter(
                     turnId = request.turnId?.trim()?.takeIf { it.isNotEmpty() },
                     source = SOURCE_STRUCTURED_INPUT,
                 ),
+            actions = actions,
         )
     }
 
@@ -150,14 +220,47 @@ class RemodexLocalNotificationPresenter(
         return PendingIntent.getActivity(appContext, source.hashCode() xor threadId.hashCode(), intent, flags)
     }
 
+    private fun actionBroadcastIntent(
+        action: String,
+        requestId: String,
+        tag: String,
+        notificationId: Int,
+        title: String,
+        token: String,
+        requestCode: Int,
+        questionId: String? = null,
+        mutable: Boolean = false,
+    ): PendingIntent {
+        val intent = Intent(appContext, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId)
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, tag)
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TITLE, title)
+            putExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN, token)
+            if (questionId != null) {
+                putExtra(NotificationActionReceiver.EXTRA_QUESTION_ID, questionId)
+            }
+        }
+        val mutability = if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_IMMUTABLE
+        } else {
+            0
+        }
+        return PendingIntent.getBroadcast(appContext, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or mutability)
+    }
+
     private fun showNotification(
         notificationId: Int,
         tag: String,
         title: String,
         body: String,
         contentIntent: PendingIntent,
+        actions: List<NotificationCompat.Action> = emptyList(),
     ) {
-        val notification =
+        val builder =
             NotificationCompat.Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(title)
@@ -166,8 +269,20 @@ class RemodexLocalNotificationPresenter(
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
-                .build()
-        NotificationManagerCompat.from(appContext).notify(tag, notificationId, notification)
+        actions.forEach(builder::addAction)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(appContext).notify(tag, notificationId, builder.build())
+        } catch (_: SecurityException) {
+            // Permission may have been revoked between check and post.
+        }
     }
 
     private fun runCompletionDedupeKey(
@@ -202,8 +317,11 @@ class RemodexLocalNotificationPresenter(
         private const val NOTIFICATION_ID_INPUT_BASE = 30_000
         private const val LAUNCH_TOKEN_PREFS = "remodex_notification_launch_tokens"
         private const val LAUNCH_TOKEN_BYTES = 32
-        private val launchThreadIdRegex = Regex("^[A-Za-z0-9_-]{1,128}$")
+        private val launchThreadIdRegex = Regex("^[A-Za-z0-9_:-]{1,160}$")
         private val launchTokenRandom = SecureRandom()
+
+        internal fun isValidLaunchThreadId(threadId: String): Boolean =
+            launchThreadIdRegex.matches(threadId.trim())
 
         fun consumeLaunchToken(
             context: Context,
@@ -278,6 +396,37 @@ class RemodexLocalNotificationPresenter(
             return token
         }
 
+        fun consumeActionToken(
+            context: Context,
+            intent: Intent,
+            requestId: String,
+        ): Boolean {
+            val rid = requestId.trim().takeIf { it.isNotEmpty() } ?: return false
+            val token = intent.getStringExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN)?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+            val prefs = context.applicationContext.getSharedPreferences(LAUNCH_TOKEN_PREFS, Context.MODE_PRIVATE)
+            val key = actionPrefsKey(rid)
+            val expected = prefs.getString(key, null) ?: return false
+            if (expected != token) return false
+            prefs.edit().remove(key).apply()
+            return true
+        }
+
+        private fun issueActionToken(
+            context: Context,
+            requestId: String,
+        ): String {
+            val bytes = ByteArray(LAUNCH_TOKEN_BYTES)
+            launchTokenRandom.nextBytes(bytes)
+            val token = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            context.applicationContext
+                .getSharedPreferences(LAUNCH_TOKEN_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(actionPrefsKey(requestId), token)
+                .apply()
+            return token
+        }
+
         private fun tokenPrefsKey(threadId: String): String = "thread:${threadId.trim()}"
+        private fun actionPrefsKey(requestId: String): String = "action:${requestId.trim()}"
     }
 }

@@ -45,6 +45,7 @@ import com.remodex.mobile.R
 import com.remodex.mobile.data.GitBranchDisplaySummary
 import com.remodex.mobile.data.GitBranchPickerRules
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 
 /** Read-only Git branch / worktree snapshot for the active thread (J.7c), with optional picker. */
 sealed class GitBranchPaneState {
@@ -128,13 +129,11 @@ internal fun TurnGitBranchAccessory(
 
     val sheetLoadedState = (state as? GitBranchPaneState.Loaded) ?: lastLoadedState
     if (sheetOpen && sheetLoadedState != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
         RemodexModalBottomSheet(
             onDismissRequest = {
                 closeBranchPicker(BranchPickerCloseCause.UserDismissed)
             },
-            sheetState = sheetState,
+            detent = RemodexSheetDetent.Expandable,
         ) {
             if (createDialogOpen) {
                 CreateBranchSheetContent(

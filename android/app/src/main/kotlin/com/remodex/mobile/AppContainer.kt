@@ -21,6 +21,9 @@ import com.remodex.mobile.terminal.SecureTerminalKeyValueStore
 import com.remodex.mobile.terminal.TerminalProfileRepository
 import com.remodex.mobile.terminal.TerminalTrustedHostRepository
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 
 /** Application-wide services (secure store, persistence, OkHttp, bridge client). */
@@ -29,6 +32,47 @@ object AppContainer {
 
     @Volatile
     private var pendingNotificationThreadId: String? = null
+
+    @Volatile
+    private var pendingStartNewChat: Boolean = false
+
+    @Volatile
+    private var pendingStartVoiceInput: Boolean = false
+
+    private val _pendingVoiceInputVersion = MutableStateFlow(0L)
+    val pendingVoiceInputVersion: StateFlow<Long> = _pendingVoiceInputVersion.asStateFlow()
+
+    /** Set when the user taps a Quick Settings tile or launcher shortcut to start a new chat. */
+    fun requestStartNewChat() {
+        synchronized(pendingNotificationThreadLock) {
+            pendingStartNewChat = true
+            pendingNotificationThreadId = null
+        }
+    }
+
+    /** Set when the user taps the Voice Chat Quick Settings tile to start a voice-dictated draft. */
+    fun requestStartVoiceChat() {
+        synchronized(pendingNotificationThreadLock) {
+            pendingStartNewChat = true
+            pendingStartVoiceInput = true
+            pendingNotificationThreadId = null
+        }
+        _pendingVoiceInputVersion.value = _pendingVoiceInputVersion.value + 1L
+    }
+
+    fun consumePendingVoiceInput(): Boolean =
+        synchronized(pendingNotificationThreadLock) {
+            val v = pendingStartVoiceInput
+            pendingStartVoiceInput = false
+            v
+        }
+
+    fun consumePendingStartNewChat(): Boolean =
+        synchronized(pendingNotificationThreadLock) {
+            val v = pendingStartNewChat
+            pendingStartNewChat = false
+            v
+        }
 
     /** Set when the user taps a local notification ([RemodexLocalNotificationPresenter]). */
     fun setPendingOpenThreadFromNotification(threadId: String?) {

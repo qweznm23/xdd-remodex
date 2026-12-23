@@ -81,4 +81,17 @@ class RuntimeModelControlsTest {
         val state = TurnComposerRuntimeSelectorState(selected, listOf(selected), enabled = false)
         org.junit.Assert.assertFalse(composerModelPopupOptions(state).single().enabled)
     }
+
+    @Test fun unknownTierIsNotLabeledStandard() {
+        val state = buildRuntimeControlsState(
+            models = emptyList(), isLoadingModels = false, selectedModelId = null,
+            selectedReasoningEffort = null, selectedAccessMode = null, selectedServiceTier = null,
+            loadingLabel = "Loading", modelFallbackLabel = "Model", noModelsLabel = "None", autoLabel = "Auto",
+            normalTierLabel = "Normal", reasoningEffortTitles = ReasoningEffortTitleStrings("Low", "Medium", "High", "Extra high"),
+            serviceTierKnown = false,
+        )
+        assertEquals(false, state.serviceTierKnown)
+        assertEquals("", reasoningOrSpeedCompactCaption(state))
+        assertEquals("Normal", reasoningOrSpeedCompactCaption(state.copy(serviceTierKnown = true)))
+    }
 }

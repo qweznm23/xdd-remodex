@@ -404,25 +404,28 @@ internal fun MessageList(
                 }
                 if (transientStatusText != null) {
                     item(key = "transient-activity-status") {
-                        Column(
-                            modifier = Modifier.then(
-                                transientStatusEnterMotion(activeTurnId ?: transientStatusText.resource),
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (waitingForAnswer) {
-                                com.remodex.mobile.ui.turn.WaitingQuestionAction(threadId)
-                            } else TransientActivityStatusRow(transientStatusText, activityTimings[activeTurnId],
-                                snapshots?.value?.get(threadId)?.turnUsage?.get(activeTurnId)?.tokens, Modifier.fillMaxWidth())
-                            if (presentation.activeSummary.isNotEmpty()) {
-                                ReasoningSummaryRow(presentation.activeSummary)
+                        // Live status text (`Thinking…` / `Replying…`) now lives solely in the
+                        // anchored tray above the composer; keep only interactive waiting prompts
+                        // and live frameless reasoning disclosures inline here.
+                        if (waitingForAnswer || presentation.activeSummary.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.then(
+                                    transientStatusEnterMotion(activeTurnId ?: transientStatusText.resource),
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (waitingForAnswer) {
+                                    com.remodex.mobile.ui.turn.WaitingQuestionAction(threadId)
+                                }
+                                if (presentation.activeSummary.isNotEmpty()) {
+                                    ReasoningSummaryRow(
+                                        parts = presentation.activeSummary,
+                                        isLive = true,
+                                    )
+                                }
                             }
-                            if (presentation.activeAntigravitySteps.isNotEmpty()) {
-                                AntigravityStepsCard(
-                                    steps = presentation.activeAntigravitySteps,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                        } else {
+                            Box(Modifier.size(1.dp))
                         }
                     }
                 }
@@ -582,58 +585,6 @@ private fun AssistantWorkGroupRow(
             }
         }
     }
-}
-
-@Composable
-private fun TransientActivityStatusRow(
-    statusText: TimelineActivityLabel,
-    timing: TurnActivityTiming?,
-    tokens: Long?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier =
-            modifier
-                .padding(horizontal = 4.dp, vertical = 2.dp)
-                .background(
-                    color = colors.surfaceVariant.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp),
-                )
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TimelineActivityDots(color = colors.onSurfaceVariant)
-        Text(
-            text = statusText.filename?.let { stringResource(statusText.resource, it) } ?: stringResource(statusText.resource),
-            modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant.copy(alpha = 0.64f),
-        )
-        if (tokens != null) {
-            Text(stringResource(R.string.turn_tokens_short, formatTokenCount(tokens)), Modifier.padding(start = 8.dp),
-                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-        }
-        if (timing?.start != null && timing.finalDuration == null) {
-            RunningActivityElapsed(timing.start)
-        }
-    }
-}
-
-@Composable
-private fun RunningActivityElapsed(start: Long) {
-    val visible = com.remodex.mobile.ui.turn.LocalTimelineRenderingEnabled.current
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val elapsed by androidx.compose.runtime.produceState(System.currentTimeMillis() - start, start, visible, lifecycle) {
-        if (!visible) return@produceState
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            while (true) {
-                value = System.currentTimeMillis() - start
-                kotlinx.coroutines.delay(1000L)
-            }
-        }
-    }
-    if (elapsed >= 0) ActivityElapsedText(elapsed, Modifier.padding(start = 8.dp))
 }
 
 @Composable

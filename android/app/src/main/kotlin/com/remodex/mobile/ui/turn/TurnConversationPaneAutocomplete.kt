@@ -121,6 +121,113 @@ internal fun extractThreadFileAutocompleteCandidates(messages: List<CodexMessage
     return out.toList()
 }
 
+internal data class SlashCommandSuggestion(
+    val name: String,
+    val description: String?,
+    val source: String = "builtin",
+)
+
+internal data class AntigravityAutocompleteCatalog(
+    val commands: List<SlashCommandSuggestion> = emptyList(),
+    val skills: List<SkillAutocompleteSuggestion> = emptyList(),
+)
+
+internal fun decodeAntigravityAutocompleteCatalog(result: JSONValue?): AntigravityAutocompleteCatalog {
+    val obj = result?.objectValue ?: return AntigravityAutocompleteCatalog()
+    val commands = buildList {
+        val seen = linkedSetOf<String>()
+        obj["commands"]?.arrayValue.orEmpty().forEach { entry ->
+            val m = entry.objectValue ?: return@forEach
+            val name = m["name"]?.stringValue?.trim()?.removePrefix("/").orEmpty()
+            if (name.isNotEmpty() && seen.add(name.lowercase())) {
+                add(
+                    SlashCommandSuggestion(
+                        name = name,
+                        description = m["description"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() },
+                        source = m["source"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() } ?: "slash",
+                    ),
+                )
+            }
+        }
+    }
+    val skills = buildList {
+        val seen = linkedSetOf<String>()
+        fun addSkillObj(m: Map<String, JSONValue>, fallbackScope: String) {
+            val name = m["name"]?.stringValue?.trim().orEmpty()
+            if (name.isEmpty() || !seen.add(name.lowercase())) return
+            val label = m["displayName"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() } ?: name
+            val path = m["path"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() }
+            val desc = m["description"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() }
+            add(
+                SkillAutocompleteSuggestion(
+                    id = name,
+                    label = label,
+                    path = path,
+                    description = desc,
+                    marketplace = m["scope"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackScope,
+                ),
+            )
+        }
+        obj["skills"]?.arrayValue.orEmpty().forEach { it.objectValue?.let { m -> addSkillObj(m, "skill") } }
+        obj["rules"]?.arrayValue.orEmpty().forEach { it.objectValue?.let { m -> addSkillObj(m, "rule") } }
+    }
+    return AntigravityAutocompleteCatalog(commands = commands, skills = skills)
+}
+
+internal fun decodeAntigravityFileSearchMatches(result: JSONValue?, defaultRoot: String): List<CodexFuzzyFileMatch> {
+    val files = result?.objectValue?.get("files")?.arrayValue.orEmpty()
+    return files.mapNotNull { entry ->
+        val m = entry.objectValue ?: return@mapNotNull null
+        val path = m["path"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val root = m["root"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() } ?: defaultRoot
+        val fileName = m["fileName"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() }
+            ?: path.substringAfterLast('/')
+        CodexFuzzyFileMatch(
+            root = root,
+            path = path,
+            fileName = fileName,
+            score = 0.0,
+            indices = null,
+        )
+    }
+}
+
+internal suspend fun loadAntigravityAutocompleteCatalog(
+    repository: CodexRepository,
+    threadId: String?,
+    cwd: String?,
+): AntigravityAutocompleteCatalog {
+    val params = JSONValue.Obj(
+        buildMap {
+            threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", JSONValue.Str(it)) }
+            cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", JSONValue.Str(it)) }
+        },
+    )
+    val response = repository.sendRequest("remodex/antigravity/autocomplete/list", params)
+    if (response.error != null) return AntigravityAutocompleteCatalog()
+    return decodeAntigravityAutocompleteCatalog(response.result)
+}
+
+internal suspend fun searchAntigravityFiles(
+    repository: CodexRepository,
+    threadId: String?,
+    cwd: String,
+    query: String,
+    maxResults: Int = 30,
+): List<CodexFuzzyFileMatch> {
+    val params = JSONValue.Obj(
+        buildMap {
+            threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", JSONValue.Str(it)) }
+            put("cwd", JSONValue.Str(cwd))
+            put("query", JSONValue.Str(query))
+            put("maxResults", JSONValue.NumLong(maxResults.toLong()))
+        },
+    )
+    val response = repository.sendRequest("remodex/antigravity/files/search", params)
+    if (response.error != null) return emptyList()
+    return decodeAntigravityFileSearchMatches(response.result, defaultRoot = cwd)
+}
+
 internal fun buildComposerAutocompleteState(
     parse: TrailingComposerMentionParse?,
     skillSuggestions: List<SkillAutocompleteSuggestion>,
@@ -130,41 +237,62 @@ internal fun buildComposerAutocompleteState(
     isThreadRunning: Boolean,
     isPluginLoading: Boolean = false,
     goalsSupported: Boolean = true,
+    extraSlashCommands: List<SlashCommandSuggestion> = emptyList(),
 ): TurnComposerAutocompleteState? {
     parse ?: return null
     val query = parse.payload.semanticValue.trim()
     return when (parse.payload.kind) {
         ComposerMentionKind.SlashCommand -> {
-            val slashCommands =
+            val builtins =
                 listOf(
-                    "review" to "Review current changes",
-                    "review-base" to "Review against default branch",
-                    "pet" to "Show the companion pet",
-                    "compact" to "Compact conversation context",
-                    "goal" to "Manage the conversation goal",
-                    "feedback" to "Report a bug or product feedback",
-                    "status" to "Summarize runtime status",
-                    "subagents" to "Delegate using subagents",
-                    "fork" to "Fork current thread",
-                ).filter { (cmd, _) ->
+                    SlashCommandSuggestion("review", "Review current changes", "builtin"),
+                    SlashCommandSuggestion("review-base", "Review against default branch", "builtin"),
+                    SlashCommandSuggestion("pet", "Show the companion pet", "builtin"),
+                    SlashCommandSuggestion("compact", "Compact conversation context", "builtin"),
+                    SlashCommandSuggestion("goal", "Manage the conversation goal", "builtin"),
+                    SlashCommandSuggestion("feedback", "Report a bug or product feedback", "builtin"),
+                    SlashCommandSuggestion("status", "Summarize runtime status", "builtin"),
+                    SlashCommandSuggestion("subagents", "Delegate using subagents", "builtin"),
+                    SlashCommandSuggestion("fork", "Fork current thread", "builtin"),
+                ).filter { (cmd, _, _) ->
                     (cmd != "goal" || goalsSupported) && (FeatureFlags.gitIntegrationEnabled || !cmd.startsWith("review")) &&
-                        (query.isBlank() || cmd.startsWith(query, ignoreCase = true)) &&
                         !(isThreadRunning && (cmd in setOf("fork", "compact") || cmd.startsWith("review")))
                 }
-                    .take(6)
-                    .map { (cmd, subtitle) ->
+            val merged = linkedMapOf<String, SlashCommandSuggestion>()
+            extraSlashCommands.forEach { merged.putIfAbsent(it.name.lowercase(), it) }
+            builtins.forEach { merged.putIfAbsent(it.name.lowercase(), it) }
+            val slashCommands =
+                merged.values
+                    .filter { item ->
+                        query.isBlank() ||
+                            item.name.startsWith(query, ignoreCase = true) ||
+                            (item.source != "builtin" && item.name.contains(query, ignoreCase = true))
+                    }
+                    .sortedWith(
+                        compareByDescending<SlashCommandSuggestion> {
+                            query.isNotBlank() && it.name.startsWith(query, ignoreCase = true)
+                        }.thenBy { it.source == "builtin" }.thenBy { it.name.lowercase() },
+                    )
+                    .take(8)
+                    .map { item ->
+                        val subtitle = when {
+                            item.source == "workflow" && !item.description.isNullOrBlank() -> "Workflow · ${item.description}"
+                            item.source == "workflow" -> "Workflow"
+                            !item.description.isNullOrBlank() -> item.description
+                            else -> item.source
+                        }
                         TurnComposerAutocompleteItem(
-                            id = "slash:$cmd",
-                            title = "/$cmd",
+                            id = "slash:${item.name}",
+                            title = "/${item.name}",
                             subtitle = subtitle,
                             payload =
                                 ComposerMentionChipPayload(
                                     kind = ComposerMentionKind.SlashCommand,
-                                    displayLabel = cmd,
-                                    semanticValue = cmd,
-                                    rawSegment = "/$cmd",
+                                    displayLabel = item.name,
+                                    semanticValue = item.name,
+                                    rawSegment = "/${item.name}",
                                 ),
-                            replacementText = "/$cmd ",
+                            replacementText = "/${item.name} ",
                         )
                     }
             if (slashCommands.isEmpty()) null else TurnComposerAutocompleteState("Commands", slashCommands)

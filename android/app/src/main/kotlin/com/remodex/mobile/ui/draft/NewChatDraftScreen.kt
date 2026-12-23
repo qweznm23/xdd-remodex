@@ -54,6 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.AppContainer
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.remodex.mobile.R
 import com.remodex.mobile.core.config.FeatureFlags
 import com.remodex.mobile.core.model.CodexAccessMode
@@ -132,6 +137,8 @@ private fun NewChatDraftContent(
     val availableModels by repository.availableModels.collectAsStateWithLifecycle()
     val isLoadingModels by repository.isLoadingModels.collectAsStateWithLifecycle()
     val modelCatalogError by repository.modelsErrorMessage.collectAsStateWithLifecycle()
+    val agyAccount by repository.antigravityAccount.collectAsStateWithLifecycle()
+    val codexRateLimitBuckets by repository.rateLimitBuckets.collectAsStateWithLifecycle()
     var selectedModelId by remember(route.id) { mutableStateOf(repository.selectedModelId.value) }
     var selectedReasoningEffort by remember(route.id) { mutableStateOf(repository.selectedReasoningEffort.value) }
     val selectedAccessMode by repository.selectedAccessMode.collectAsStateWithLifecycle()
@@ -178,6 +185,34 @@ private fun NewChatDraftContent(
         IncomingDraftShare(repository, deviceId, route.id, stringResource(R.string.new_chat_draft_title),
             attachmentActions, enabled = !sending && reviewTarget == null,
             appendText = { draft = if (draft.isEmpty()) it else draft + "\n" + it })
+    }
+
+    val voicePromptText = stringResource(R.string.voice_tile_prompt)
+    val voiceUnavailableText = stringResource(R.string.voice_tile_unavailable)
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { !it.isNullOrBlank() }
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                draft = if (draft.isBlank()) spoken else "$draft\n$spoken"
+            }
+        }
+    }
+    val pendingVoiceVersion by AppContainer.pendingVoiceInputVersion.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingVoiceVersion) {
+        if (AppContainer.consumePendingVoiceInput()) {
+            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, voicePromptText)
+            }
+            try {
+                voiceLauncher.launch(speechIntent)
+            } catch (_: Exception) {
+                sendError = voiceUnavailableText
+            }
+        }
     }
 
     val hasSelectedProject = !selectedProjectPath.isNullOrBlank()
@@ -557,6 +592,8 @@ private fun NewChatDraftContent(
                 model = composerModel,
                 isPlanModeEnabled = isPlanModeEnabled,
                 runtimeControls = runtimeControls,
+                antigravityAccount = agyAccount,
+                codexRateLimitBuckets = codexRateLimitBuckets,
                 mentionChips = mentionChips,
                 onRemoveMentionChip = { chip -> mentionChips = mentionChips - chip },
                 onDraftChange = {
@@ -568,12 +605,23 @@ private fun NewChatDraftContent(
                 onTakePhoto = attachmentActions.takePhoto,
                 onSetPlanModeEnabled = { isPlanModeEnabled = it },
                 onOpenModelPicker = {
-                    if (ready && availableModels.isEmpty() && !isLoadingModels) scope.launch {
-                        try { repository.refreshModels() }
-                        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                        catch (failure: Exception) { sendError = failure.localizedMessage }
+                    if (ready) scope.launch {
+                        if (availableModels.isEmpty() && !isLoadingModels) {
+                            try { repository.refreshModels() }
+                            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                            catch (failure: Exception) { sendError = failure.localizedMessage }
+                        }
+                        if (availableModels.any { it.id.startsWith("antigravity/") } && agyAccount == null) {
+                            runCatching { repository.refreshAntigravityAccount(force = false) }
+                        }
                     }
                 },
+                onRefreshModels = if (ready) ({
+                    repository.refreshModels()
+                    if (availableModels.any { it.id.startsWith("antigravity/") }) {
+                        runCatching { repository.refreshAntigravityAccount(force = true) }
+                    }
+                }) else null,
                 onSelectModel = { option ->
                     selectedModelId = option.id
                     selectedReasoningEffort = null

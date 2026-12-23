@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -31,6 +32,8 @@ import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.services.HostSystemInfo
 import com.remodex.mobile.services.readHostSystemInfo
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,23 +78,31 @@ internal fun HostSystemInfoSheet(repository: CodexRepository, deviceId: String, 
         }
     }
     val disclosure = stringResource(if (expanded) R.string.session_info_expanded else R.string.session_info_collapsed)
-    RemodexModalBottomSheet(onDismissRequest = onDismiss, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.host_system_info), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    RemodexModalBottomSheet(
+        onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.host_system_info),
+            showHeaderDivider = listState.canScrollBackward,
+            headerActions = {
                 IconButton(onClick = { refresh++ }, enabled = online) {
                     Icon(Icons.Outlined.Refresh, stringResource(R.string.host_info_refresh))
                 }
-            }
-            val data = snapshot
-            if (!online) Text(stringResource(R.string.host_info_offline), style = MaterialTheme.typography.bodySmall)
-            if (online) failure?.let { error ->
-                val rpc = (error as? CodexServiceError.RpcFailure)?.rpcError
-                Text(if (rpc?.code == -32601) stringResource(R.string.host_info_update_bridge) else error.message ?: error.javaClass.simpleName,
-                    color = MaterialTheme.colorScheme.error)
-            }
-            if (data == null && online && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (data != null) LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            },
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+                val data = snapshot
+                if (!online) Text(stringResource(R.string.host_info_offline), style = MaterialTheme.typography.bodySmall)
+                if (online) failure?.let { error ->
+                    val rpc = (error as? CodexServiceError.RpcFailure)?.rpcError
+                    Text(if (rpc?.code == -32601) stringResource(R.string.host_info_update_bridge) else error.message ?: error.javaClass.simpleName,
+                        color = MaterialTheme.colorScheme.error)
+                }
+                if (data == null && online && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (data != null) LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Text(data.hostname, style = MaterialTheme.typography.titleMedium)
                     Text("${data.system} ${data.release} · ${data.arch}", style = MaterialTheme.typography.bodyMedium)
@@ -137,6 +148,7 @@ internal fun HostSystemInfoSheet(repository: CodexRepository, deviceId: String, 
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            }
         }
     }
 }
@@ -149,8 +161,9 @@ private fun ResourceLine(label: String, used: Long, total: Long, useGiB: Boolean
         return
     }
     val fraction = used.toDouble() / total
-    val percentFormat = remember(context.resources.configuration.locales[0]) {
-        NumberFormat.getPercentInstance(context.resources.configuration.locales[0])
+    val locale = LocalConfiguration.current.locales[0]
+    val percentFormat = remember(locale) {
+        NumberFormat.getPercentInstance(locale)
     }
     val capacity = if (useGiB) {
         stringResource(R.string.host_info_memory_capacity_gib, label, percentFormat.format(fraction),

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sidebar_filter_needs_you">等你处理 (%1$d)</string>
+    <string name="sidebar_filter_needs_you_empty">当前没有等待你处理的会话</string>
+    <string name="sidebar_mark_read">标为已读</string>
+    <string name="sidebar_mark_unread">标为未读</string>
+</resources>

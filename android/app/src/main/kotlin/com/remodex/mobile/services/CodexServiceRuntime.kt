@@ -6,6 +6,7 @@ import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexModelOption
 import com.remodex.mobile.core.model.CodexServiceTier
+import com.remodex.mobile.core.model.ThreadServiceTier
 import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.core.persistence.RuntimeSelectionSnapshot
@@ -163,10 +164,11 @@ internal fun CodexService.selectedReasoningEffortForThread(threadId: String): St
     runtimeSelectionForThread(threadId).reasoningEffort
 
 internal fun CodexService.syncActiveThreadRuntimeSelection() = synchronized(threadRuntimeSelection) {
-    val selection = runtimeSelectionForThread(_activeThreadId.value)
-    if (supportsSettingsSync || _activeThreadId.value != null) {
-        _selectedServiceTier.value = if (threadRuntimeSelection.fastTier(_activeThreadId.value)) CodexServiceTier.fast else null
-    }
+    val id = _activeThreadId.value
+    val selection = runtimeSelectionForThread(id)
+    val tier = if (threadRuntimeSelection.fastTier(id)) CodexServiceTier.fast else null
+    _activeThreadTier.value = if (id != null && threadRuntimeSelection.hasTier(id)) ThreadServiceTier(id, tier) else null
+    if (supportsSettingsSync || id != null) _selectedServiceTier.value = tier
     _selectedModelId.value = selection.modelId
     _selectedReasoningEffort.value = selection.reasoningEffort
 }

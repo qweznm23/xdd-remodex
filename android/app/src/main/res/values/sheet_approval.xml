@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_sheet_minimize">Review chat first</string>
+    <string name="approval_sheet_minimized_title">Approval waiting</string>
+    <string name="approval_sheet_minimized_action">Review</string>
+    <string name="approval_sheet_allow_once">Allow once</string>
+    <string name="approval_sheet_allow_session">Allow for this conversation</string>
+    <string name="approval_sheet_deny">Deny</string>
+    <string name="approval_sheet_deny_with_instructions">Deny with instructions…</string>
+    <string name="approval_sheet_deny_and_send">Deny &amp; send</string>
+    <string name="approval_sheet_deny_placeholder">Tell the agent what to do instead…</string>
+    <string name="approval_sheet_cancel_instructions">Back</string>
+    <string name="approval_sheet_copy_command">Copy command</string>
+    <string name="approval_sheet_command_copied">Copied</string>
+    <string name="approval_sheet_permissions_label">Requested permissions</string>
+    <string name="approval_sheet_followup_failed">Declined, but failed to queue instructions: %1$s</string>
+    <string name="questions_answered_progress">%1$d of %2$d answered</string>
+</resources>

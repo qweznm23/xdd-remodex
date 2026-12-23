@@ -1,6 +1,8 @@
 package com.remodex.mobile.ui.turn
 
 import com.remodex.mobile.ui.theme.LocalSheetClose
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,10 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -21,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,12 +34,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexMessage
 import com.remodex.mobile.data.QueuedTurnDraftPreview
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import com.remodex.mobile.ui.theme.conversationColors
 import com.remodex.mobile.ui.theme.isAgentLightChrome
 
 @Composable
@@ -48,37 +57,94 @@ internal fun QueuedDraftsCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.conversationColors().dialog,
+        contentColor = colors.onSurface,
+        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
             if (totalCount > 0) {
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 144.dp)) {
-                    items(previews.size, key = { previews[it].id }) { index ->
-                        val item = previews[index]
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(item.text.ifBlank { stringResource(R.string.turn_queue_item_empty) }, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                val status = stringResource(when {
-                                    item.recovery -> R.string.queue_steer_recovery
-                                    item.waiting -> R.string.queue_waiting_sync
-                                    !item.editable -> R.string.queue_source_editor
-                                    else -> R.string.queue_on_host
-                                })
-                                val detail = if (item.attachmentCount > 0) {
-                                    "$status · " + stringResource(R.string.queue_attachment_count, item.attachmentCount)
-                                } else status
-                                Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 152.dp)) {
+                        items(previews.size, key = { previews[it].id }) { index ->
+                            val item = previews[index]
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = colors.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
                             }
-                            QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_square_pen, R.string.turn_steer_edit_cd, canRestore && item.editable) { onRestore(item.id) }
-                            if (canSteer && !item.waiting && item.editable) QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_send_horizontal, R.string.turn_steer_cd, enabled) { onSteer(item.id) }
-                            QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_trash_2, R.string.turn_steer_delete_cd, enabled) { onRemove(item.id) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 40.dp)
+                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                androidx.compose.material3.Icon(
+                                    painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_clock),
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.text.ifBlank { stringResource(R.string.turn_queue_item_empty) },
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.onSurface,
+                                    )
+                                    val status = stringResource(when {
+                                        item.recovery -> R.string.queue_steer_recovery
+                                        item.waiting -> R.string.queue_waiting_sync
+                                        !item.editable -> R.string.queue_source_editor
+                                        else -> R.string.queue_on_host
+                                    })
+                                    val detail = if (item.attachmentCount > 0) {
+                                        "$status · " + stringResource(R.string.queue_attachment_count, item.attachmentCount)
+                                    } else status
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_square_pen, R.string.turn_steer_edit_cd, canRestore && item.editable) { onRestore(item.id) }
+                                    if (canSteer && !item.waiting && item.editable) QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_send_horizontal, R.string.turn_steer_cd, enabled) { onSteer(item.id) }
+                                    QueueIcon(com.composables.icons.lucide.R.drawable.lucide_ic_trash_2, R.string.turn_steer_delete_cd, enabled) { onRemove(item.id) }
+                                }
+                            }
                         }
                     }
                 }
             }
-            if (error != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
-                TextButton(onClick = onRetry) { Text(stringResource(R.string.queue_retry_sync)) }
+            if (error != null) {
+                if (totalCount > 0) {
+                    HorizontalDivider(
+                        color = colors.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                    TextButton(onClick = onRetry) { Text(stringResource(R.string.queue_retry_sync)) }
+                }
             }
         }
     }
@@ -86,8 +152,22 @@ internal fun QueuedDraftsCard(
 
 @Composable
 private fun QueueIcon(icon: Int, label: Int, enabled: Boolean, click: () -> Unit) {
-    androidx.compose.material3.IconButton(onClick = click, enabled = enabled) {
-        androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(icon), stringResource(label), Modifier.size(18.dp))
+    val tint = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    }
+    androidx.compose.material3.IconButton(
+        onClick = click,
+        enabled = enabled,
+        modifier = Modifier.size(32.dp),
+    ) {
+        androidx.compose.material3.Icon(
+            painter = androidx.compose.ui.res.painterResource(icon),
+            contentDescription = stringResource(label),
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -167,7 +247,6 @@ internal fun WorktreeHandoffActionSheet(
     onConfirm: (String?) -> Unit,
 ) {
     if (!visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val choices =
         remember(availableBaseBranches, currentBranch, defaultBaseBranch) {
             worktreeHandoffBaseBranchChoices(
@@ -192,7 +271,8 @@ internal fun WorktreeHandoffActionSheet(
 
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = !inProgress,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -351,65 +431,67 @@ internal fun ForkThreadActionSheet(
     onConfirm: () -> Unit,
 ) {
     if (!visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Compact,
+        sheetGesturesEnabled = !inProgress,
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        RemodexSheetScaffold(
+            title = stringResource(R.string.turn_fork_sheet_title),
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(
+                        onClick = LocalSheetClose.current,
+                        enabled = !inProgress,
+                    ) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        enabled = canConfirm && !inProgress,
+                    ) {
+                        if (inProgress) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp).padding(end = 6.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                        Text(stringResource(R.string.turn_fork_sheet_confirm))
+                    }
+                }
+            },
         ) {
-            Text(
-                text = stringResource(R.string.turn_fork_sheet_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = stringResource(if (replyPreview == null) R.string.turn_fork_sheet_message else R.string.turn_fork_through_reply),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (replyPreview != null) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    text = replyPreview,
-                    maxLines = 3,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    text = stringResource(if (replyPreview == null) R.string.turn_fork_sheet_message else R.string.turn_fork_through_reply),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            projectPath
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { path ->
+                if (replyPreview != null) {
                     Text(
-                        text = stringResource(R.string.turn_fork_sheet_project_path, path),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = replyPreview,
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(
-                    onClick = LocalSheetClose.current,
-                    enabled = !inProgress,
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-                TextButton(
-                    onClick = onConfirm,
-                    enabled = canConfirm && !inProgress,
-                ) {
-                    if (inProgress) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(end = 8.dp),
-                            strokeWidth = 2.dp,
+                projectPath
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { path ->
+                        Text(
+                            text = stringResource(R.string.turn_fork_sheet_project_path, path),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(stringResource(R.string.turn_fork_sheet_confirm))
-                }
             }
         }
     }
@@ -425,7 +507,6 @@ internal fun PlanDetailsActionSheet(
     onApplyPlan: () -> Unit,
 ) {
     if (!visible || message == null) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = PlanAccessorySnapshot.fromMessage(message)
     val lightChrome = isAgentLightChrome()
     val accent =
@@ -448,7 +529,7 @@ internal fun PlanDetailsActionSheet(
         }
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
     ) {
         Surface(
             modifier =

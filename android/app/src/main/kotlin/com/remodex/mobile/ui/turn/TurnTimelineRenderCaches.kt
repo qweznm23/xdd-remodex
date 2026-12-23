@@ -21,10 +21,14 @@ internal object TurnMarkdownRenderCache {
             SkillReferenceFormatter.formatVisibleProse(markdown)
         }
 
-    fun fenceSegments(markdown: String): List<MarkdownFenceSegment> =
-        fenceSegments.getOrPut(TurnTimelineCacheKey.textKey("markdown-fences", markdown)) {
-            MarkdownFenceSegmentParser.parse(markdown)
+    fun fenceSegments(markdown: String, allowUnclosedFence: Boolean = false): List<MarkdownFenceSegment> {
+        if (allowUnclosedFence) {
+            return MarkdownFenceSegmentParser.parse(markdown, allowUnclosedFence = true)
         }
+        return fenceSegments.getOrPut(TurnTimelineCacheKey.textKey("markdown-fences", markdown)) {
+            MarkdownFenceSegmentParser.parse(markdown, allowUnclosedFence = false)
+        }
+    }
 
     fun humanizeCommand(
         command: String,

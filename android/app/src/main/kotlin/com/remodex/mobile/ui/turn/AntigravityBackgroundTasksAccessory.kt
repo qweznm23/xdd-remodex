@@ -55,6 +55,9 @@ import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.ui.shared.DialogConfirmButton
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import com.remodex.mobile.ui.theme.conversationColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -282,15 +285,18 @@ internal fun AntigravityBackgroundTasksAccessory(
             modifier =
                 modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
                     .semantics { role = Role.Button },
-            shape = RoundedCornerShape(12.dp),
-            color = colors.surfaceContainerLow,
+            shape = RoundedCornerShape(14.dp),
+            color = colors.conversationColors().dialog,
             contentColor = colors.onSurface,
-            border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+            border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -303,6 +309,7 @@ internal fun AntigravityBackgroundTasksAccessory(
                     text = summaryLabel,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
                     color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -406,25 +413,23 @@ private fun AntigravityBackgroundTasksSheet(
     onRefreshLog: (AntigravityRunningTask) -> Unit,
     onStopTask: (AntigravityRunningTask) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmStopTarget by remember { mutableStateOf<AntigravityRunningTask?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
     ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.agy_bg_tasks_sheet_title, tasks.size),
+            showHeaderDivider = listState.canScrollBackward,
+        ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "bg-tasks-header") {
-                Text(
-                    text = stringResource(R.string.agy_bg_tasks_sheet_title, tasks.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
             error?.takeIf { it.isNotBlank() }?.let { message ->
                 item(key = "bg-tasks-error") {
                     Text(
@@ -578,6 +583,7 @@ private fun AntigravityBackgroundTasksSheet(
                 }
             }
         }
+        }
     }
 
     confirmStopTarget?.let { target ->
@@ -635,7 +641,9 @@ private fun TaskElapsedLabel(startedAtMs: Long, modifier: Modifier = Modifier) {
     Text(
         text = label,
         modifier = modifier,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
     )
 }

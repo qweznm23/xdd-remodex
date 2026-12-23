@@ -188,6 +188,11 @@ class RootViewModel(
 
     suspend fun restoreActiveThreadIfNeeded(allowBeforeSessionReady: Boolean = false) {
         if (!allowBeforeSessionReady && !repository.isSessionReady.value) return
+        if (AppContainer.consumePendingStartNewChat()) {
+            repository.setActiveThreadId(null)
+            restoredActiveThread = true
+            return
+        }
         val pending = AppContainer.consumePendingOpenThreadFromNotification()
         if (pending != null) {
             repository.setActiveThreadId(pending)

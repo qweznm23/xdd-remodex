@@ -1,5 +1,6 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,6 +23,7 @@ import com.remodex.mobile.core.transport.ConnectionState
 import com.remodex.mobile.ui.home.RootReconnectAttempt
 import com.remodex.mobile.ui.home.RootReconnectRecoveryAction
 import com.remodex.mobile.ui.home.RootReconnectUiState
+import com.remodex.mobile.ui.theme.conversationColors
 
 internal enum class TurnConnectionRecoveryStatus(val label: String) {
     Interrupted("Interrupted"),
@@ -101,15 +104,18 @@ internal fun TurnConnectionRecoveryCard(
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
         onClick = onTap,
         enabled = snapshot.isActionable,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.small,
+        color = colors.conversationColors().dialog,
+        contentColor = colors.onSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

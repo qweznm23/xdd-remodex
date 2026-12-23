@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 
 @Composable
 fun DesignExportSheet(
@@ -54,6 +55,7 @@ fun DesignExportSheet(
 
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
     ) {
         Column(
             modifier = Modifier

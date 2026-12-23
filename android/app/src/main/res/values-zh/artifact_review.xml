@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="artifact_review_add_action">添加批注</string>
+    <string name="artifact_review_bar_count">已暂存 %1$d 条批注</string>
+    <string name="artifact_review_bar_count_single">已暂存 1 条批注</string>
+    <string name="artifact_review_view_action">查看</string>
+    <string name="artifact_review_send_action">发送</string>
+    <string name="artifact_review_sheet_title">待发送批注</string>
+    <string name="artifact_review_dialog_title">添加批注</string>
+    <string name="artifact_review_location_label">位置或摘录（可选）</string>
+    <string name="artifact_review_location_placeholder">例如：第 42 行 或 认证流程小节</string>
+    <string name="artifact_review_comment_label">批注内容</string>
+    <string name="artifact_review_comment_placeholder">说明希望修改的内容或疑问…</string>
+    <string name="artifact_review_add_button">加入批注</string>
+    <string name="artifact_review_clear_all">清空</string>
+    <string name="artifact_review_remove_cd">删除该批注</string>
+    <string name="artifact_review_send_all">发送全部 %1$d 条批注</string>
+    <string name="artifact_review_send_single">发送批注</string>
+</resources>

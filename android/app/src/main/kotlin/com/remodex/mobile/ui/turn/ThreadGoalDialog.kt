@@ -1,6 +1,9 @@
 package com.remodex.mobile.ui.turn
 
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
+import com.remodex.mobile.ui.theme.conversationColors
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -131,15 +134,58 @@ internal fun ActiveGoalButton(repository: CodexRepository, threadId: String, ope
         listener.join()
     }
     goal?.let { row ->
-        val status = when (val raw = row["status"]?.stringValue) {
+        val rawStatus = row["status"]?.stringValue
+        val status = when (rawStatus) {
             "active" -> stringResource(R.string.goal_state_active)
             "paused" -> stringResource(R.string.goal_state_paused)
             "complete", "completed" -> stringResource(R.string.goal_state_done)
-            else -> raw.orEmpty()
+            else -> rawStatus.orEmpty()
         }
-        TextButton(onClick = open, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)) {
-            Text(stringResource(R.string.goal_inline, status, row["objective"]?.stringValue.orEmpty()), maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        val colors = MaterialTheme.colorScheme
+        val dotColor = when (rawStatus) {
+            "active" -> colors.primary
+            "complete", "completed" -> colors.tertiary
+            else -> colors.onSurfaceVariant
+        }
+        Surface(
+            onClick = open,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            color = colors.conversationColors().dialog,
+            contentColor = colors.onSurface,
+            border = androidx.compose.foundation.BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.size(8.dp),
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = dotColor,
+                ) {}
+                Text(
+                    text = stringResource(R.string.goal_inline, status, row["objective"]?.stringValue.orEmpty()),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

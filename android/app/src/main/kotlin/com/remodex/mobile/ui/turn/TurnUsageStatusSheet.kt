@@ -70,6 +70,7 @@ import com.remodex.mobile.data.QueuedTurnDraftPreview
 import com.remodex.mobile.services.AiChangeSetRevertService
 import com.remodex.mobile.ui.LocalAIChangeSetPersistence
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import java.time.Instant
 import kotlinx.coroutines.launch
 
@@ -92,7 +93,6 @@ internal fun ThreadUsageStatusBottomSheet(
     initialProvider: UsageQuotaProvider? = null,
 ) {
     if (!visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val agySnapshot by repository.antigravityAccount.collectAsStateWithLifecycle()
     val defaultProvider = initialProvider ?: if (threadId.startsWith("antigravity:")) UsageQuotaProvider.Antigravity else UsageQuotaProvider.Codex
     var selectedProvider by rememberSaveable(threadId, initialProvider) { mutableStateOf(defaultProvider) }
@@ -100,7 +100,7 @@ internal fun ThreadUsageStatusBottomSheet(
 
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Compact,
         sheetGesturesEnabled = true,
     ) {
         val closeSheet = LocalSheetClose.current

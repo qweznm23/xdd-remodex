@@ -49,7 +49,7 @@ android {
         minSdk = 26
         targetSdk = 36
 
-        versionCode = 251
+        versionCode = 270
         versionName = "0.1.7"
         buildConfigField("boolean", "BUNDLED_FONT_PAIR", (bundledFontAssets != null).toString())
         buildConfigField("boolean", "BETA_ENABLED", betaEnabled.toString())
@@ -75,10 +75,10 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-ws-fix234"
+            versionNameSuffix = "-ws-fix253"
         }
         release {
-            versionNameSuffix = "-ws-fix234"
+            versionNameSuffix = "-ws-fix253"
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
@@ -180,6 +180,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("com.google.android.material:material:1.12.0")
@@ -199,6 +201,13 @@ dependencies {
     implementation("com.mikepenz:multiplatform-markdown-renderer:$markdownRenderer")
     implementation("com.mikepenz:multiplatform-markdown-renderer-m3:$markdownRenderer")
     implementation("com.mikepenz:multiplatform-markdown-renderer-code:$markdownRenderer")
+    val commonmarkVersion = "0.24.0"
+    implementation("org.commonmark:commonmark:$commonmarkVersion")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:$commonmarkVersion")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:$commonmarkVersion")
+    implementation("org.commonmark:commonmark-ext-autolink:$commonmarkVersion")
+    implementation("org.commonmark:commonmark-ext-task-list-items:$commonmarkVersion")
+    implementation("dev.snipme:highlights:1.0.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

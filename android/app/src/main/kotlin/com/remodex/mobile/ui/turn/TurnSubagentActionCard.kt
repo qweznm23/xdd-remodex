@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -123,6 +124,13 @@ private fun TurnSubagentAgentRow(
     val labelParts = parseSubagentLabel(agent.label)
     val agentColor = subagentAccentColor(labelParts.nickname, colors.secondary)
     val message = agent.message?.trim()?.takeIf { it.isNotEmpty() } ?: statusText
+    val normalizedStatus = (agent.status ?: statusText).trim().lowercase()
+    val isAgentRunning = normalizedStatus.contains("running") ||
+        normalizedStatus.contains("working") ||
+        normalizedStatus.contains("inprogress") ||
+        normalizedStatus.contains("in_progress") ||
+        normalizedStatus.contains("pending") ||
+        normalizedStatus.contains("spawning")
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -130,6 +138,15 @@ private fun TurnSubagentAgentRow(
     ) {
         TimelineActionRow(
             onClick = onToggleExpanded,
+            leading = if (isAgentRunning) {
+                {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.6.dp,
+                        color = agentColor,
+                    )
+                }
+            } else null,
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!modelLabel.isNullOrBlank()) {

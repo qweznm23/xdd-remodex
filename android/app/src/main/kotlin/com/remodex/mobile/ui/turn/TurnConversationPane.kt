@@ -115,6 +115,8 @@ import com.remodex.mobile.ui.agent.MessageList
 import com.remodex.mobile.ui.home.RootReconnectRecoveryAction
 import com.remodex.mobile.ui.home.RootReconnectUiState
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import com.remodex.mobile.ui.theme.RemodexPopupChrome
 import com.remodex.mobile.services.CodexLookupService
 import com.remodex.mobile.services.isPluginListUnsupported
@@ -192,10 +194,14 @@ fun TurnConversationPane(
     val availableModels by repository.availableModels.collectAsStateWithLifecycle()
     val isLoadingModels by repository.isLoadingModels.collectAsStateWithLifecycle()
     val modelCatalogError by repository.modelsErrorMessage.collectAsStateWithLifecycle()
+    val agyAccount by repository.antigravityAccount.collectAsStateWithLifecycle()
+    val codexRateLimitBuckets by repository.rateLimitBuckets.collectAsStateWithLifecycle()
+    val contextUsageByThread by repository.contextWindowUsageByThread.collectAsStateWithLifecycle()
     val selectedModelId by repository.selectedModelId.collectAsStateWithLifecycle()
     val selectedReasoningEffort by repository.selectedReasoningEffort.collectAsStateWithLifecycle()
     val selectedAccessMode by repository.selectedAccessMode.collectAsStateWithLifecycle()
-    val selectedServiceTier by repository.selectedServiceTier.collectAsStateWithLifecycle()
+    val activeTier by repository.activeThreadTier.collectAsStateWithLifecycle()
+    val threadTier = activeTier?.takeIf { it.threadId == threadId }
     val conversationVisible by rememberUpdatedState(LocalTimelineRenderingEnabled.current)
     val displayVisibility = remember { snapshotFlow { conversationVisible } }
     val displayMessages = remember(repository, threadId, displayVisibility) {
@@ -266,6 +272,7 @@ fun TurnConversationPane(
     }
     var editFocusId by remember(threadId) { mutableStateOf<String?>(null) }
     var availableSkills by remember(threadId) { mutableStateOf<List<SkillAutocompleteSuggestion>>(emptyList()) }
+    var availableAgySlashCommands by remember(threadId) { mutableStateOf<List<SlashCommandSuggestion>>(emptyList()) }
     var availablePlugins by remember(threadId) { mutableStateOf<List<CodexPluginMetadata>>(emptyList()) }
     var pluginAutocompleteLoading by remember(threadId) { mutableStateOf(false) }
     var cachedPluginSearchIndexByRoot by remember(repository) { mutableStateOf<Map<String, List<CodexPluginMetadata>>>(emptyMap()) }
@@ -587,12 +594,27 @@ fun TurnConversationPane(
     LaunchedEffect(threadId, ready, connectionState, activeThread?.cwd) {
         if (!ready || connectionState !is ConnectionState.Connected) {
             availableSkills = emptyList()
+            availableAgySlashCommands = emptyList()
             return@LaunchedEffect
         }
-        availableSkills =
+        val baseSkills =
             runCatching {
                 com.remodex.mobile.ui.turn.loadSkillAutocompleteSuggestions(repository, activeThread?.cwd)
             }.getOrDefault(emptyList())
+        if (threadId.startsWith("antigravity:")) {
+            val agyCatalog =
+                runCatching {
+                    com.remodex.mobile.ui.turn.loadAntigravityAutocompleteCatalog(repository, threadId, activeThread?.cwd)
+                }.getOrDefault(AntigravityAutocompleteCatalog())
+            availableAgySlashCommands = agyCatalog.commands
+            val merged = linkedMapOf<String, SkillAutocompleteSuggestion>()
+            agyCatalog.skills.forEach { merged.putIfAbsent(it.id.lowercase(), it) }
+            baseSkills.forEach { merged.putIfAbsent(it.id.lowercase(), it) }
+            availableSkills = merged.values.toList()
+        } else {
+            availableAgySlashCommands = emptyList()
+            availableSkills = baseSkills
+        }
     }
 
     fun restoreUnsentDraft(saved: MissingThreadDraft) {
@@ -762,9 +784,28 @@ fun TurnConversationPane(
             return@LaunchedEffect
         }
         availableFileMatches =
-            runCatching {
-                lookupService.fuzzyFileSearch(query = query, roots = listOf(cwd))
-            }.getOrDefault(emptyList())
+            if (threadId.startsWith("antigravity:")) {
+                val nativeMatches =
+                    runCatching {
+                        com.remodex.mobile.ui.turn.searchAntigravityFiles(
+                            repository = repository,
+                            threadId = threadId,
+                            cwd = cwd,
+                            query = query,
+                        )
+                    }.getOrDefault(emptyList())
+                if (nativeMatches.isNotEmpty()) {
+                    nativeMatches
+                } else {
+                    runCatching {
+                        lookupService.fuzzyFileSearch(query = query, roots = listOf(cwd))
+                    }.getOrDefault(emptyList())
+                }
+            } else {
+                runCatching {
+                    lookupService.fuzzyFileSearch(query = query, roots = listOf(cwd))
+                }.getOrDefault(emptyList())
+            }
     }
     LaunchedEffect(threadId, ready, connectionState, activeThread?.cwd, trailingToken?.payload?.kind, trailingToken?.payload?.semanticValue) {
         val parse = trailingToken
@@ -810,6 +851,7 @@ fun TurnConversationPane(
         remember(
             trailingToken,
             availableSkills,
+            availableAgySlashCommands,
             availablePlugins,
             pluginAutocompleteLoading,
             fileAutocompleteCandidates,
@@ -826,6 +868,7 @@ fun TurnConversationPane(
                 isThreadRunning = isThreadRunning,
                 isPluginLoading = pluginAutocompleteLoading,
                 goalsSupported = goalsSupported,
+                extraSlashCommands = availableAgySlashCommands,
             )
         }
     val presentation = rememberTimelinePresentation(
@@ -1114,7 +1157,7 @@ fun TurnConversationPane(
             selectedModelId,
             selectedReasoningEffort,
             selectedAccessMode,
-            selectedServiceTier,
+            threadTier,
             runtimeLoadingLabel,
             runtimeModelFallbackLabel,
             runtimeNoModelsLabel,
@@ -1130,7 +1173,8 @@ fun TurnConversationPane(
                 selectedModelId = selectedModelId,
                 selectedReasoningEffort = selectedReasoningEffort,
                 selectedAccessMode = selectedAccessMode,
-                selectedServiceTier = selectedServiceTier,
+                selectedServiceTier = threadTier?.tier,
+                serviceTierKnown = threadTier != null,
                 loadingLabel = runtimeLoadingLabel,
                 modelFallbackLabel = runtimeModelFallbackLabel,
                 noModelsLabel = runtimeNoModelsLabel,
@@ -1461,16 +1505,35 @@ fun TurnConversationPane(
     val footerInView by remember(listState) {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == PREDICTION_FOOTER_KEY }
     }
+    val liveFooterInView by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            if (info.totalItemsCount == 0 || lastVisible == null) {
+                true
+            } else {
+                lastVisible.key == "transient-activity-status" ||
+                    lastVisible.key == PREDICTION_FOOTER_KEY ||
+                    !listState.canScrollForward
+            }
+        }
+    }
     val chatColors = MaterialTheme.colorScheme.conversationColors()
     Column(modifier.fillMaxSize().background(chatColors.reading)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                CompositionLocalProvider(LocalThreadGitProjectRoot provides activeThread?.gitWorkingDirectory) {
+                CompositionLocalProvider(
+                    LocalThreadGitProjectRoot provides activeThread?.gitWorkingDirectory,
+                    com.remodex.mobile.ui.agent.LocalQuoteMessageReply provides { quotedPrefix ->
+                        val nextDraft = if (draft.isBlank()) quotedPrefix else "${draft.trimEnd()}\n\n$quotedPrefix"
+                        draft = nextDraft
+                    },
+                ) {
                     ConversationImageGalleryHost(threadId, messages) {
                     MessageList(
                         presentation = presentation,
                         waitingForAnswer = waitingForAnswer,
                         activityTimings = activityTimings,
-                        editableMessageId = if (!threadId.startsWith("antigravity:") && !isThreadRunning && !sending && !sentEditor.busy && ready) remember(messages) { latestEditableMessage(messages)?.id } else null,
+                        editableMessageId = if (!isThreadRunning && !sending && !sentEditor.busy && ready) remember(messages) { latestEditableMessage(messages)?.id } else null,
                         failedActions = { message ->
                             FailedSendActions(message, enabled = !sending && !sentEditor.busy && !editingSentMessage &&
                                 loadedDraftKey == "${sourceDeviceId.orEmpty()}|$threadId" && sourceDeviceId != null,
@@ -1573,7 +1636,7 @@ fun TurnConversationPane(
                         lastError = null
                     },
                     forkThreadEnabled =
-                        !threadId.startsWith("antigravity:") && ready &&
+                        ready &&
                             connectionState is ConnectionState.Connected &&
                             !isThreadRunning &&
                             !forkingThread,
@@ -1640,7 +1703,7 @@ fun TurnConversationPane(
                     modifier =
                         Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 8.dp),
+                            .padding(end = 16.dp, bottom = 8.dp),
                 )
             }
             Column(
@@ -1649,6 +1712,42 @@ fun TurnConversationPane(
                         .fillMaxWidth()
                         .padding(bottom = TurnConversationComposerBottomLift),
             ) {
+        if (conversationVisible) {
+            val activeStatusLabel = presentation.statusText?.let { status ->
+                status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
+            }
+            val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
+                contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
+            } else null
+            ActiveTaskProgressBar(
+                isThreadRunning = isThreadRunning,
+                footerInView = liveFooterInView,
+                waitingForAnswer = waitingForAnswer,
+                statusLabel = activeStatusLabel,
+                activeSteps = presentation.activeAntigravitySteps,
+                startedAtMs = activityTimings[activeTurnId]?.start,
+                tokens = activeTurnTokens,
+                onJumpToLatest = {
+                    awaitingUserScrollEnd = false
+                    readingEarlier = false
+                    pulledHistoryAtTop = false
+                    scope.launch {
+                        listState.stopScroll()
+                        compactComposer = false
+                        visibleTailCount = initialRenderTail
+                        firstRenderedMessageId = null
+                        shouldAutoFollowBottom = true
+                        androidx.compose.runtime.withFrameNanos { }
+                        val total = listState.layoutInfo.totalItemsCount
+                        if (total > 0) {
+                            listState.scrollToItem(total - 1)
+                        }
+                    }
+                },
+                onStopTurn = { stopActiveTurn() },
+                threadId = threadId,
+            )
+        }
         if (threadId.startsWith("antigravity:") && conversationVisible) {
             AntigravityBackgroundTasksAccessory(
                 repository = repository,
@@ -1761,10 +1860,14 @@ fun TurnConversationPane(
                         else -> onReconnectSavedPairing()
                     }
                 },
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             )
         }
-        if (queuedDraftCount > 0 || queueErrors[threadId] != null) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = queuedDraftCount > 0 || queueErrors[threadId] != null,
+            enter = expandVertically(androidx.compose.animation.core.tween(200)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
+            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(180)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+        ) {
             fun queueAction(action: suspend () -> Unit) {
                 if (sending) return
                 sending = true
@@ -1830,7 +1933,7 @@ fun TurnConversationPane(
                         repository.removeQueuedTurnDraft(threadId, draftId, currentTrustedMacDeviceId)
                     }
                 },
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             )
         }
         reviewTarget?.let { target ->
@@ -1850,7 +1953,7 @@ fun TurnConversationPane(
                     clearReviewTarget()
                     draft = ""
                 },
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             )
         }
         val onGitCheckout: (String) -> Unit =
@@ -2060,6 +2163,8 @@ fun TurnConversationPane(
                     model = if (editingSentMessage) sentEdit!!.composerModel(ready, sentEditor.busy, isThreadRunning) else composerModel,
                     isPlanModeEnabled = isPlanModeEnabled && !editingSentMessage,
                     runtimeControls = runtimeControls,
+                    antigravityAccount = agyAccount,
+                    codexRateLimitBuckets = codexRateLimitBuckets,
                     mentionChips = if (editingSentMessage) emptyList() else mentionChips,
                     autocomplete = if (editingSentMessage) null else autocompleteState,
                     modifier = Modifier.fillMaxWidth().onSizeChanged { composerHeightPx = it.height },
@@ -2083,12 +2188,23 @@ fun TurnConversationPane(
             onTakePhoto = attachmentActions.takePhoto,
             onSetPlanModeEnabled = { setPlanModeEnabled(it) },
             onOpenModelPicker = {
-                if (ready && availableModels.isEmpty() && !isLoadingModels) scope.launch {
-                    try { repository.refreshModels() }
-                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (failure: Exception) { lastError = failure.localizedMessage }
+                if (ready) scope.launch {
+                    if (availableModels.isEmpty() && !isLoadingModels) {
+                        try { repository.refreshModels() }
+                        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (failure: Exception) { lastError = failure.localizedMessage }
+                    }
+                    if ((threadId.startsWith("antigravity:") || availableModels.any { it.id.startsWith("antigravity/") }) && agyAccount == null) {
+                        runCatching { repository.refreshAntigravityAccount(force = false) }
+                    }
                 }
             },
+            onRefreshModels = if (ready) ({
+                repository.refreshModels()
+                if (threadId.startsWith("antigravity:") || availableModels.any { it.id.startsWith("antigravity/") }) {
+                    runCatching { repository.refreshAntigravityAccount(force = true) }
+                }
+            }) else null,
             onSelectModel = { option ->
                 repository.setSelectedModelId(option.id)
             },
@@ -2517,34 +2633,37 @@ private fun FullTimelineMessageSheet(
     onDismiss: () -> Unit,
 ) {
     if (message == null) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    RemodexModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
-        val chunks =
-            remember(message) {
-                val raw = message.visibleAssistantText().trim()
-                val full = if (message.role == CodexMessageRole.user) displayUserMessageBody(raw, message.attachments) else raw
-                if (full.isBlank()) {
-                    emptyList()
-                } else {
-                    com.remodex.mobile.ui.agent.splitAssistantMarkdownForTimeline(full)
-                }
+    val listState = rememberLazyListState()
+    val chunks =
+        remember(message) {
+            val raw = message.visibleAssistantText().trim()
+            val full = if (message.role == CodexMessageRole.user) displayUserMessageBody(raw, message.attachments) else raw
+            if (full.isBlank()) {
+                emptyList()
+            } else {
+                com.remodex.mobile.ui.agent.splitAssistantMarkdownForTimeline(full)
             }
-        val assistantProse = message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat
+        }
+    val totalChars = remember(chunks) { chunks.sumOf { it.length } }
+    val totalLines = remember(chunks) { chunks.sumOf { chunk -> chunk.count { it == '\n' } + 1 } }
+    val heightTier = remember(totalChars, totalLines) {
+        com.remodex.mobile.ui.theme.estimateMarkdownSheetTier(totalChars, totalLines)
+    }
+    val assistantProse = message.role == CodexMessageRole.assistant && message.kind == CodexMessageKind.chat
+    ChatDetailSheet(
+        title = stringResource(R.string.turn_message_full_sheet_title),
+        detent = RemodexSheetDetent.Compact,
+        heightTier = heightTier,
+        showHeaderDivider = listState.canScrollBackward,
+        onDismiss = onDismiss,
+    ) {
         LazyColumn(
+            state = listState,
+            overscrollEffect = null,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "full-sheet-title") {
-                Text(
-                    text = stringResource(R.string.turn_message_full_sheet_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
             itemsIndexed(
                 items = chunks,
                 key = { index, _ -> "full-${message.id}-chunk-$index" },

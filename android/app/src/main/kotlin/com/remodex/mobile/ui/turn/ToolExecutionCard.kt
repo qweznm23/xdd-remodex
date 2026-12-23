@@ -7,8 +7,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Error
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,10 +33,11 @@ internal fun ToolExecutionCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isRunning = ui.status == ExecutionStatus.Running
     val accent =
         when (ui.status) {
             ExecutionStatus.Failed -> colors.error
-            ExecutionStatus.Running -> colors.onSecondaryContainer
+            ExecutionStatus.Running -> colors.primary
             ExecutionStatus.Cancelled -> colors.onSurfaceVariant
             ExecutionStatus.Completed -> colors.onPrimaryContainer
         }
@@ -53,16 +55,34 @@ internal fun ToolExecutionCard(
     TimelineActionRow(
         onClick = openDetails,
         modifier = modifier.semantics { contentDescription = cd },
-        leading = { Icon(statusIcon(ui.status), null, Modifier.size(20.dp), tint = accent) },
+        leading = {
+            if (isRunning) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 1.75.dp,
+                    color = accent,
+                )
+            } else {
+                Icon(statusIcon(ui.status), null, Modifier.size(20.dp), tint = accent)
+            }
+        },
         trailing = if (expandable) {
-            { Icon(Icons.Rounded.ChevronRight, null, Modifier.size(rowChevronSize), tint = colors.onSurfaceVariant) }
+            {
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    null,
+                    Modifier.size(rowChevronSize),
+                    tint = colors.onSurfaceVariant,
+                )
+            }
         } else null,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = ui.title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
+                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
+                color = if (isRunning) colors.onSurface else colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -73,7 +93,7 @@ internal fun ToolExecutionCard(
                         MaterialTheme.typography.bodySmall.copy(
                             lineHeight = 18.sp,
                         ),
-                    color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    color = colors.onSurfaceVariant.copy(alpha = if (isRunning) 0.85f else 0.72f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -84,7 +104,7 @@ internal fun ToolExecutionCard(
 
 private fun statusIcon(status: ExecutionStatus): ImageVector =
     when (status) {
-        ExecutionStatus.Running -> Icons.Outlined.Schedule
+        ExecutionStatus.Running -> Icons.Outlined.CheckCircle
         ExecutionStatus.Completed -> Icons.Outlined.CheckCircle
         ExecutionStatus.Failed -> Icons.Outlined.Error
         ExecutionStatus.Cancelled -> Icons.Outlined.Cancel

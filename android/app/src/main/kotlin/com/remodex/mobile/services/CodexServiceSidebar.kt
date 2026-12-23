@@ -5,14 +5,25 @@ import com.remodex.mobile.core.error.CodexServiceError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal suspend fun CodexService.markCodexThreadRead(threadId: String, deviceId: String, revision: String) {
+internal suspend fun CodexService.markCodexThreadRead(threadId: String, deviceId: String, revision: String) =
+    updateCodexThreadReadState(threadId, deviceId, revision, unread = false)
+
+internal suspend fun CodexService.markCodexThreadUnread(threadId: String, deviceId: String, revision: String) =
+    updateCodexThreadReadState(threadId, deviceId, revision, unread = true)
+
+private suspend fun CodexService.updateCodexThreadReadState(
+    threadId: String,
+    deviceId: String,
+    revision: String,
+    unread: Boolean,
+) {
     if (!sessionReady || resolvedMacScopedPersistenceDeviceId() != deviceId) throw CodexServiceError.Disconnected
     val generation = connectionGeneration
     val request = codexSidebar.begin(deviceId)
     try {
         val result = sendRequestImpl("thread/readState/update", JSONValue.Obj(mapOf(
             "threadId" to JSONValue.Str(threadId), "expectedRevision" to JSONValue.Str(revision),
-            "operation" to JSONValue.Obj(mapOf("type" to JSONValue.Str("read"))),
+            "operation" to JSONValue.Obj(mapOf("type" to JSONValue.Str(if (unread) "unread" else "read"))),
         ))).result?.objectValue ?: throw CodexServiceError.InvalidResponse("thread/readState/update missing result")
         val receipt = CodexThreadReadState.decode(result["readState"])
             ?: throw CodexServiceError.InvalidResponse("thread/readState/update missing read state")

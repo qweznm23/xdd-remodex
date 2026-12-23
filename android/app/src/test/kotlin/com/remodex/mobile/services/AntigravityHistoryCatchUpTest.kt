@@ -419,6 +419,7 @@ class AntigravityHistoryCatchUpTest {
         service.setReplayTestField("_selectedModelId", MutableStateFlow<String?>("antigravity/gemini"))
         service.setReplayTestField("_selectedReasoningEffort", MutableStateFlow<String?>(null))
         service.setReplayTestField("_selectedServiceTier", MutableStateFlow<CodexServiceTier?>(null))
+        service.setReplayTestField("_activeThreadTier", MutableStateFlow<com.remodex.mobile.core.model.ThreadServiceTier?>(null))
         service.setReplayTestField("_selectedAccessMode", MutableStateFlow(CodexAccessMode.onRequest))
         service.setReplayTestField("executionStates", MutableStateFlow(emptyMap<String, ThreadExecutionState>()))
         service.setReplayTestField("resumedThreadIds", Collections.synchronizedSet(mutableSetOf<String>()))

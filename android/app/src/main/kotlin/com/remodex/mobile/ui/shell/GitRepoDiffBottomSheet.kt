@@ -80,6 +80,7 @@ import com.remodex.mobile.ui.sidebar.RemodexCircleIconButton
 import com.remodex.mobile.ui.sidebar.SidebarColorPalette
 import com.remodex.mobile.ui.sidebar.rememberSidebarColorPalette
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import kotlinx.coroutines.launch
 import com.remodex.mobile.ui.turn.RepoMarkdownFileLink
 import kotlinx.coroutines.delay
@@ -119,13 +120,9 @@ fun GitRepoDiffBottomSheet(
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    LaunchedEffect(sheetState) {
-        sheetState.expand()
-    }
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Compact,
     ) {
         var selectedTabIx by remember { mutableIntStateOf(GitRepoDiffUiTab.Review.ordinal) }
         val selectedTab =
@@ -759,6 +756,7 @@ private fun GitRepoDiffExpandableFile(
                             if (!diffPatchEditMode) {
                                 GitPatchHighlightedBlock(
                                     patch = patchText,
+                                    filePath = path,
                                     verticalScrollEnabled = false,
                                     modifier =
                                         Modifier

@@ -76,10 +76,9 @@ internal suspend fun CodexService.ensureThreadResumedInternal(
     val decoded = CodexThread.fromJsonObject(jsonObjectFromRpc(threadEl))
     if (decoded.id != tid) throw CodexServiceError.InvalidResponse("thread/resume returned another thread")
     observeExecution(tid, threadEl.map + result.map, before, compareSnapshot = true, generation = generation)
-    // Older bridges do not attach runtimeSettings. Do not lose the native resume's
-    // top-level effort/tier, or let a delayed snapshot undo a newer settings event.
-    if (threadEl.map["runtimeSettings"]?.objectValue == null) synchronized(threadRuntimeSelection) {
-        threadRuntimeSelection.observeSnapshot(tid, runtimeSelectionForThread(tid), result.map, settingsBefore)
+    synchronized(threadRuntimeSelection) {
+        threadRuntimeSelection.observeResume(tid, runtimeSelectionForThread(tid), result.map,
+            threadEl.map["runtimeSettings"]?.objectValue, settingsBefore)
     }
     val current = _threads.value.firstOrNull { it.id == tid }
     val statusChanged = current != null && (current.waitingOnUserInput != beforeResume?.waitingOnUserInput ||

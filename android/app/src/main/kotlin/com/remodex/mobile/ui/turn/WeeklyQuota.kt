@@ -130,6 +130,8 @@ internal fun WeeklyQuotaMoreMenu(
     val track = MaterialTheme.colorScheme.outlineVariant
     var usageSheetProvider by remember { mutableStateOf<UsageQuotaProvider?>(null) }
     var infoDeviceId by remember { mutableStateOf<String?>(null) }
+    var artifactsThreadId by remember { mutableStateOf<String?>(null) }
+    var localhostPreviewOpen by remember { mutableStateOf(false) }
     val badge: @Composable () -> Unit = {
         Box(Modifier.size(36.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             if (badgePercent == null) {
@@ -148,7 +150,7 @@ internal fun WeeklyQuotaMoreMenu(
         }
     }
     // A detail sheet replaces the popup; ordinary dismissals keep the return-to-anchor transition.
-    val transition = if (usageSheetProvider != null || infoDeviceId != null) null else updateTransition(expanded, label = "Quota menu")
+    val transition = if (usageSheetProvider != null || infoDeviceId != null || artifactsThreadId != null || localhostPreviewOpen) null else updateTransition(expanded, label = "Quota menu")
     val atSource = transition == null || (!expanded && !transition.currentState && !transition.isRunning)
     Box {
         RemodexCircleIconButton(
@@ -181,7 +183,18 @@ internal fun WeeklyQuotaMoreMenu(
                     },
                 )
                 environment?.invoke()
+                if (isAgyActive && !activeThreadId.isNullOrBlank()) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.agy_artifacts_menu_item)) },
+                        onClick = { artifactsThreadId = activeThreadId; setExpanded(false) },
+                    )
+                }
                 val deviceId by repository.relayMacDeviceId.collectAsStateWithLifecycle()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.localhost_preview_menu_item)) },
+                    enabled = deviceId != null,
+                    onClick = { localhostPreviewOpen = true; setExpanded(false) },
+                )
                 DropdownMenuItem(text = { Text(stringResource(R.string.host_system_info)) }, enabled = deviceId != null,
                     onClick = { infoDeviceId = deviceId; setExpanded(false) })
             } else {
@@ -216,5 +229,20 @@ internal fun WeeklyQuotaMoreMenu(
     infoDeviceId?.let { device ->
         val cwd = activeThread?.cwd
         com.remodex.mobile.ui.mydevices.HostSystemInfoSheet(repository, device, cwd) { infoDeviceId = null }
+    }
+    artifactsThreadId?.let { targetThreadId ->
+        AntigravityArtifactsSheet(
+            repository = repository,
+            threadId = targetThreadId,
+            cwd = activeThread?.cwd,
+            onDismiss = { artifactsThreadId = null },
+        )
+    }
+    if (localhostPreviewOpen) {
+        LocalhostPreviewSheet(
+            initialUrl = null,
+            repository = repository,
+            onDismiss = { localhostPreviewOpen = false },
+        )
     }
 }

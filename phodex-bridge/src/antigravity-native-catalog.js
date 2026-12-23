@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const zlib = require('node:zlib');
-const {createHash} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const {fileURLToPath, pathToFileURL} = require('node:url');
 const {acpError} = require('./acp-stdio-client');
 const {diagnostic} = require('./ai-session-rpc');
@@ -24,6 +24,7 @@ const GET_USER_STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetU
 const RETRIEVE_QUOTA_SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary';
 const LOAD_TRAJECTORY_PATH = '/exa.language_server_pb.LanguageServerService/LoadTrajectory';
 const SUBSCRIBE_SUMMARIES_PATH = '/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries';
+const STREAM_AGENT_STATE_PATH = '/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates';
 const UPDATE_ANNOTATIONS_PATH = '/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations';
 const START_CASCADE_PATH = '/exa.language_server_pb.LanguageServerService/StartCascade';
 const LIST_PROJECTS_PATH = '/exa.language_server_pb.LanguageServerService/ListProjects';
@@ -34,7 +35,24 @@ const GET_MODEL_RESPONSE_PATH = '/exa.language_server_pb.LanguageServerService/G
 const CANCEL_INVOCATION_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation';
 const CANCEL_STEPS_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascadeSteps';
 const HANDLE_INTERACTION_PATH = '/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction';
+const DELETE_TRAJECTORY_PATH = '/exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory';
+const FORK_CONVERSATION_PATH = '/exa.language_server_pb.LanguageServerService/ForkConversation';
+const REVERT_CASCADE_STEP_PATH = '/exa.language_server_pb.LanguageServerService/RevertToCascadeStep';
+const GET_REVERT_PREVIEW_PATH = '/exa.language_server_pb.LanguageServerService/GetRevertPreview';
+const GET_ARTIFACT_SNAPSHOTS_PATH = '/exa.language_server_pb.LanguageServerService/GetArtifactSnapshots';
+const GET_TRAJECTORY_FILE_DIFFS_PATH = '/exa.language_server_pb.LanguageServerService/GetTrajectoryFileDiffs';
+const GET_TURN_DIFF_PATH = '/exa.language_server_pb.LanguageServerService/GetTurnDiff';
+const GET_SLASH_COMMANDS_PATH = '/exa.language_server_pb.LanguageServerService/GetSlashCommands';
+const GET_ALL_WORKFLOWS_PATH = '/exa.language_server_pb.LanguageServerService/GetAllWorkflows';
+const GET_ALL_SKILLS_PATH = '/exa.language_server_pb.LanguageServerService/GetAllSkills';
+const GET_ALL_RULES_PATH = '/exa.language_server_pb.LanguageServerService/GetAllRules';
+const SEARCH_FILES_PATH = '/exa.language_server_pb.LanguageServerService/SearchFiles';
 const BG_TASK_STAGE = 'antigravity/native-bg-task';
+const DELETE_STAGE = 'antigravity/native-delete';
+const FORK_STAGE = 'antigravity/native-fork';
+const REVERT_STAGE = 'antigravity/native-revert';
+const ARTIFACTS_STAGE = 'antigravity/native-artifacts';
+const AUTOCOMPLETE_STAGE = 'antigravity/native-autocomplete';
 
 function postOwnerRpc(owner, rpcPath, payload, {timeoutMs = 5000, stage = STAGE, sessionId, authCode, maxBytes = MAX_BYTES} = {}) {
   return new Promise((resolve, reject) => {
@@ -467,12 +485,15 @@ function normalizeNativeModels(modelConfigs) {
         || m.modelOrAlias?.model
         || m.modelOrAlias?.alias;
       const fullId = `antigravity/${slug}`;
+      const badge = typeof m.tagTitle === 'string' && m.tagTitle.trim() ? m.tagTitle.trim() : null;
       return {
         id: fullId,
         model: fullId,
         displayName: m.label.trim(),
         runtimeProvider: 'antigravity',
-        description: typeof m.tagDescription === 'string' ? m.tagDescription : '',
+        description: typeof m.tagDescription === 'string' ? m.tagDescription.trim() : '',
+        badge,
+        isRecommended: Boolean(m.isRecommended),
         isDefault: Boolean(defaultModelEnum && m.modelOrAlias?.model === defaultModelEnum),
         supportedReasoningEfforts: [],
         defaultReasoningEffort: null,
@@ -567,6 +588,20 @@ function openConnectStream(owner, rpcPath, payload, {onMessage, onClose = () => 
 
 function subscribeOwnerSummaries(owner, callbacks) {
   return openConnectStream(owner, SUBSCRIBE_SUMMARIES_PATH, {}, callbacks);
+}
+
+function subscribeOwnerAgentState(owner, conversationId, callbacks = {}) {
+  const {subscriberId = `remodex-${randomUUID()}`, trajectoryVerbosity = 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI', ...streamCallbacks} = callbacks;
+  return openConnectStream(
+    owner,
+    STREAM_AGENT_STATE_PATH,
+    {
+      conversationId,
+      subscriberId,
+      trajectoryVerbosity,
+    },
+    streamCallbacks,
+  );
 }
 
 function slugifyModelLabel(label) {
@@ -780,7 +815,10 @@ function sendOwnerMessage(owner, cascadeId, blocks, {
 
 const SUPPORTED_INTERACTION_KEYS = [
   'runCommand', 'filePermission', 'permission', 'mcp', 'approvalInteraction',
-  'sendCommandInput', 'readUrlContent', 'openBrowserUrl', 'browserAction', 'askQuestion',
+  'sendCommandInput', 'readUrlContent', 'openBrowserUrl', 'browserAction',
+  'captureBrowserScreenshot', 'clickBrowserPixel', 'confirmBrowserSetup',
+  'deploy', 'elicitation', 'executeBrowserJavascript', 'openBrowserSetup',
+  'runExtensionCode', 'askQuestion',
 ];
 
 function normalizeAskQuestions(rawQuestions) {
@@ -829,20 +867,55 @@ function normalizeWaitingSteps(rawSteps) {
       ? normalizeAskQuestions(req.askQuestion?.questions || step.askQuestion?.questions)
       : null;
     if (interactionKind === 'askQuestion' && (!questions || !questions.length)) continue;
+    const permissionTarget = typeof req.permission?.target === 'string' && req.permission.target.trim()
+      ? req.permission.target.trim()
+      : typeof req.permission?.action === 'string' && req.permission.action.trim()
+        ? req.permission.action.trim()
+        : null;
+    const browserUrl = [
+      req.openBrowserUrl?.url,
+      req.readUrlContent?.url,
+      req.browserAction?.url,
+      step.openBrowserUrl?.url,
+      step.readUrlContent?.url,
+      step.browserAction?.url,
+    ].find(v => typeof v === 'string' && v.trim())?.trim() || null;
+    const mcpServer = [req.mcp?.serverName, step.mcpTool?.serverName, step.mcp?.serverName]
+      .find(v => typeof v === 'string' && v.trim())?.trim() || null;
+    const mcpTool = [req.mcp?.toolName, req.mcp?.name, step.mcpTool?.toolName, step.mcpTool?.name]
+      .find(v => typeof v === 'string' && v.trim())?.trim() || null;
+    const toolTarget = mcpServer && mcpTool
+      ? `${mcpServer}/${mcpTool}`
+      : (mcpTool || mcpServer || permissionTarget || null);
+    const sendInput = [req.sendCommandInput?.input, step.sendCommandInput?.input]
+      .find(v => typeof v === 'string' && v.trim())?.trim() || null;
+    const effectiveCommand = command || sendInput || null;
     const reason = command
       ? `Run command: ${command}`
-      : filePath
-        ? `File permission: ${filePath}`
-        : interactionKind === 'askQuestion'
-          ? questions[0].question
-          : `Antigravity Desktop requests approval (${interactionKind || step.type || 'step'})`;
+      : sendInput
+        ? `Send input to command: ${sendInput}`
+        : filePath
+          ? `File permission: ${filePath}`
+          : interactionKind === 'mcp' && toolTarget
+            ? `MCP tool: ${toolTarget}`
+            : browserUrl
+              ? `Browser access: ${browserUrl}`
+              : permissionTarget
+                ? `Permission (${interactionKind}): ${permissionTarget}`
+                : interactionKind === 'askQuestion'
+                  ? questions[0].question
+                  : `Antigravity Desktop requests approval (${interactionKind || step.type || 'step'})`;
     out.push({
       stepIndex,
       stepType: typeof step.type === 'string' ? step.type : null,
       interactionKind,
-      command,
+      command: effectiveCommand,
       filePath,
       fileUri,
+      browserUrl,
+      toolTarget,
+      mcpServer,
+      mcpTool,
       reason,
       proposedCommandLine: runCmd?.proposedCommandLine || runCmd?.commandLine || null,
       ...(questions ? {questions} : {}),
@@ -887,7 +960,15 @@ function buildAskQuestionInteraction(waitingStep, {answers = null, cancelled = f
   return {responses: built};
 }
 
-function buildCascadeUserInteraction({trajectoryId, stepIndex, allow, forSession = false, waitingStep, askQuestion = null}) {
+function buildCascadeUserInteraction({
+  trajectoryId,
+  stepIndex,
+  allow,
+  forSession = false,
+  waitingStep,
+  askQuestion = null,
+  denyInstruction = null,
+}) {
   const kind = waitingStep?.interactionKind;
   if (!kind || !SUPPORTED_INTERACTION_KEYS.includes(kind)) {
     throw acpError('UNSUPPORTED_INTERACTION', `Unsupported Antigravity desktop interaction: ${kind || 'unknown'}`, INTERACTION_STAGE, undefined, {stepIndex, notSubmitted: true});
@@ -898,6 +979,9 @@ function buildCascadeUserInteraction({trajectoryId, stepIndex, allow, forSession
   }
   const confirmed = allow === true;
   const scope = confirmed && forSession ? 'PERMISSION_SCOPE_CONVERSATION' : 'PERMISSION_SCOPE_ONCE';
+  const cleanedDeny = !confirmed && typeof denyInstruction === 'string' && denyInstruction.trim()
+    ? denyInstruction.trim()
+    : null;
   if (kind === 'runCommand') {
     const cmd = waitingStep.proposedCommandLine || waitingStep.command || '';
     return {...base, runCommand: {confirm: confirmed, proposedCommandLine: cmd, submittedCommandLine: cmd}};
@@ -906,7 +990,14 @@ function buildCascadeUserInteraction({trajectoryId, stepIndex, allow, forSession
     return {...base, filePermission: {allow: confirmed, scope, ...(waitingStep.fileUri ? {absolutePathUri: waitingStep.fileUri} : {})}};
   }
   if (kind === 'permission') {
-    return {...base, permission: {allow: confirmed, scope}};
+    return {
+      ...base,
+      permission: {
+        allow: confirmed,
+        scope,
+        ...(cleanedDeny ? {userDenyInstruction: cleanedDeny} : {}),
+      },
+    };
   }
   return {...base, [kind]: {confirm: confirmed}};
 }
@@ -1581,17 +1672,508 @@ function createNativeBackgroundTaskController({appDataDir = 'antigravity-cli', h
   };
 }
 
+function deleteOwnerCascade(owner, cascadeId, {timeoutMs = 10000} = {}) {
+  if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Missing native Antigravity cascadeId', DELETE_STAGE, undefined, {notSubmitted: true}));
+  }
+  return postOwnerRpc(owner, DELETE_TRAJECTORY_PATH, {cascadeId: cascadeId.trim()}, {
+    timeoutMs, stage: DELETE_STAGE, sessionId: cascadeId.trim(), authCode: 'NATIVE_AUTH_FAILED',
+  });
+}
+
+function createNativeSessionDeleter({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  deleteCascade = deleteOwnerCascade, timeoutMs = 10000, getOwners, onMutation} = {}) {
+  return async sessionId => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${DELETE_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to delete this chat',
+        `${DELETE_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
+    }
+    const target = owners[0];
+    await deleteCascade(target, sessionId, {timeoutMs});
+    onMutation?.(sessionId, target);
+    return {deleted: true};
+  };
+}
+
+function forkOwnerConversation(owner, sourceCascadeId, {
+  cwd = null,
+  forkAtStepIndex = null,
+  targetForkWorkspace = 'FORK_TARGET_CURRENT_WORKSPACE',
+  timeoutMs = 15000,
+} = {}) {
+  if (typeof sourceCascadeId !== 'string' || !sourceCascadeId.trim()) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Missing source Antigravity cascadeId for fork', FORK_STAGE, undefined, {notSubmitted: true}));
+  }
+  const payload = {
+    sourceCascadeId: sourceCascadeId.trim(),
+    targetForkWorkspace,
+  };
+  if (typeof cwd === 'string' && cwd.trim()) {
+    payload.sourceWorkspaceUris = [pathToFileURL(cwd.trim()).href];
+  }
+  if (Number.isInteger(forkAtStepIndex) && forkAtStepIndex >= 0) {
+    payload.forkAtStepIndex = forkAtStepIndex;
+  }
+  return postOwnerRpc(owner, FORK_CONVERSATION_PATH, payload, {
+    timeoutMs, stage: FORK_STAGE, sessionId: sourceCascadeId.trim(), authCode: 'NATIVE_AUTH_FAILED',
+  });
+}
+
+function createNativeSessionForker({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  forkConversation = forkOwnerConversation, timeoutMs = 15000, getOwners, onMutation} = {}) {
+  return async (sessionId, {cwd = null, forkAtStepIndex = null, targetForkWorkspace = 'FORK_TARGET_CURRENT_WORKSPACE'} = {}) => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${FORK_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to fork this chat',
+        `${FORK_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
+    }
+    const target = owners[0];
+    const res = await forkConversation(target, sessionId, {cwd, forkAtStepIndex, targetForkWorkspace, timeoutMs});
+    const newCascadeId = typeof res?.newCascadeId === 'string' && res.newCascadeId.trim()
+      ? res.newCascadeId.trim()
+      : (typeof res?.newConversationId === 'string' && res.newConversationId.trim() ? res.newConversationId.trim() : null);
+    if (!newCascadeId) {
+      throw acpError('PROTOCOL_ERROR', 'Native AGY ForkConversation omitted newCascadeId', FORK_STAGE, undefined, {sessionId});
+    }
+    let resolvedCwd = cwd;
+    if (typeof res?.newWorkspaceUri === 'string' && res.newWorkspaceUri.trim()) {
+      try {
+        const parsed = fileURLToPath(res.newWorkspaceUri.trim());
+        if (path.isAbsolute(parsed)) resolvedCwd = parsed;
+      } catch {}
+    }
+    onMutation?.(newCascadeId, target);
+    return {
+      sessionId: newCascadeId,
+      cwd: resolvedCwd,
+      projectId: typeof res?.newProjectId === 'string' && res.newProjectId.trim() ? res.newProjectId.trim() : null,
+      forkedAtStepIndex: Number.isInteger(res?.forkedAtStepIndex) ? res.forkedAtStepIndex
+        : (Number.isInteger(res?.forkedStepIndex) ? res.forkedStepIndex : null),
+    };
+  };
+}
+
+function revertOwnerCascadeStep(owner, cascadeId, stepIndex, {
+  conversationOnly = false,
+  suppressErrorStep = true,
+  timeoutMs = 15000,
+} = {}) {
+  if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Missing Antigravity cascadeId for revert', REVERT_STAGE, undefined, {notSubmitted: true}));
+  }
+  if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+    return Promise.reject(acpError('INVALID_INPUT', 'Missing valid stepIndex for revert', REVERT_STAGE, undefined, {sessionId: cascadeId.trim(), notSubmitted: true}));
+  }
+  return postOwnerRpc(owner, REVERT_CASCADE_STEP_PATH, {
+    cascadeId: cascadeId.trim(),
+    stepIndex,
+    conversationOnly: conversationOnly === true,
+    suppressErrorStep: suppressErrorStep !== false,
+  }, {
+    timeoutMs, stage: REVERT_STAGE, sessionId: cascadeId.trim(), authCode: 'NATIVE_AUTH_FAILED',
+  });
+}
+
+function createNativeSessionReverter({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  revertStep = revertOwnerCascadeStep, timeoutMs = 15000, getOwners, onMutation} = {}) {
+  return async (sessionId, {stepIndex, conversationOnly = false, suppressErrorStep = true} = {}) => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${REVERT_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to revert this chat',
+        `${REVERT_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
+    }
+    const target = owners[0];
+    const res = await revertStep(target, sessionId, stepIndex, {conversationOnly, suppressErrorStep, timeoutMs});
+    onMutation?.(sessionId, target);
+    return {
+      reverted: true,
+      stepIndex,
+      sentAsPrompt: typeof res?.sentAsPrompt === 'string' ? res.sentAsPrompt : null,
+    };
+  };
+}
+
+function safeUriToPath(uri) {
+  if (typeof uri !== 'string' || !uri.trim()) return null;
+  const trimmed = uri.trim();
+  if (trimmed.startsWith('file://')) {
+    try { return fileURLToPath(trimmed); } catch { return trimmed; }
+  }
+  return trimmed;
+}
+
+function buildCompactUnifiedDiff(filePath, originalContent, modifiedContent, {maxChangedLines = 360} = {}) {
+  const before = typeof originalContent === 'string' ? originalContent : '';
+  const after = typeof modifiedContent === 'string' ? modifiedContent : '';
+  const oldLines = before.length ? before.replace(/\r\n/g, '\n').split('\n') : [];
+  const newLines = after.length ? after.replace(/\r\n/g, '\n').split('\n') : [];
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const removed = oldLines.slice(prefix, oldLines.length - suffix);
+  const added = newLines.slice(prefix, newLines.length - suffix);
+  const additions = added.length;
+  const deletions = removed.length;
+  if (additions === 0 && deletions === 0) {
+    return {additions: 0, deletions: 0, unifiedDiff: '', truncated: false};
+  }
+  const ctxBeforeStart = Math.max(0, prefix - 3);
+  const ctxAfterEnd = Math.min(newLines.length, newLines.length - suffix + 3);
+  const ctxBefore = oldLines.slice(ctxBeforeStart, prefix);
+  const ctxAfter = newLines.slice(newLines.length - suffix, ctxAfterEnd);
+  const oldCount = ctxBefore.length + removed.length + ctxAfter.length;
+  const newCount = ctxBefore.length + added.length + ctxAfter.length;
+  const displayPath = filePath || 'file';
+  const lines = [
+    `--- a/${displayPath}`,
+    `+++ b/${displayPath}`,
+    `@@ -${ctxBeforeStart + 1},${oldCount} +${ctxBeforeStart + 1},${newCount} @@`,
+  ];
+  for (const l of ctxBefore) lines.push(` ${l}`);
+  let emitted = 0;
+  let truncated = false;
+  for (const l of removed) {
+    if (emitted >= maxChangedLines) { truncated = true; break; }
+    lines.push(`-${l}`);
+    emitted++;
+  }
+  for (const l of added) {
+    if (emitted >= maxChangedLines) { truncated = true; break; }
+    lines.push(`+${l}`);
+    emitted++;
+  }
+  if (!truncated) {
+    for (const l of ctxAfter) lines.push(` ${l}`);
+  } else {
+    lines.push(` ... (${additions} additions, ${deletions} deletions truncated)`);
+  }
+  return {additions, deletions, unifiedDiff: lines.join('\n'), truncated};
+}
+
+function normalizeArtifactSnapshots(rawSnapshots) {
+  if (!Array.isArray(rawSnapshots)) return [];
+  const out = [];
+  for (const snap of rawSnapshots) {
+    if (!snap || typeof snap !== 'object') continue;
+    const uri = typeof snap.artifactAbsoluteUri === 'string' ? snap.artifactAbsoluteUri.trim()
+      : (typeof snap.uri === 'string' ? snap.uri.trim() : '');
+    const resolvedPath = safeUriToPath(uri);
+    const name = typeof snap.artifactName === 'string' && snap.artifactName.trim()
+      ? snap.artifactName.trim()
+      : (resolvedPath ? path.basename(resolvedPath) : '');
+    if (!resolvedPath && !name) continue;
+    const content = typeof snap.content === 'string' ? snap.content : null;
+    out.push({
+      name: name || path.basename(resolvedPath),
+      path: resolvedPath || name,
+      ...(uri ? {uri} : {}),
+      ...(snap.lastEdited ? {updatedAt: snap.lastEdited} : {}),
+      ...(typeof snap.reviewState === 'string' ? {reviewState: snap.reviewState} : {}),
+      sizeBytes: content != null ? Buffer.byteLength(content, 'utf8') : null,
+      hasContent: content != null,
+    });
+  }
+  return out;
+}
+
+function normalizeTrajectoryFileDiffs(rawDiffs) {
+  if (!Array.isArray(rawDiffs)) return [];
+  const out = [];
+  for (const entry of rawDiffs) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.isNoop === true) continue;
+    const uri = typeof entry.uri === 'string' ? entry.uri.trim()
+      : (typeof entry.fileUri === 'string' ? entry.fileUri.trim() : '');
+    const resolvedPath = safeUriToPath(uri) || (typeof entry.path === 'string' ? entry.path.trim() : null);
+    if (!resolvedPath) continue;
+    const orig = typeof entry.originalContent === 'string' ? entry.originalContent : '';
+    const mod = typeof entry.modifiedContent === 'string' ? entry.modifiedContent : '';
+    let status = 'modified';
+    if (!orig && mod) status = 'added';
+    else if (orig && !mod) status = 'deleted';
+    const computed = buildCompactUnifiedDiff(resolvedPath, orig, mod);
+    const additions = Number.isInteger(entry.additions) ? entry.additions : computed.additions;
+    const deletions = Number.isInteger(entry.deletions) ? entry.deletions : computed.deletions;
+    const unifiedDiff = typeof entry.unifiedDiff === 'string' && entry.unifiedDiff
+      ? entry.unifiedDiff
+      : computed.unifiedDiff;
+    out.push({
+      path: resolvedPath,
+      ...(uri ? {uri} : {}),
+      status,
+      additions,
+      deletions,
+      isArtifactFile: entry.isArtifactFile === true,
+      ...(Number.isInteger(entry.firstTouchedStepIndex) ? {firstStepIndex: entry.firstTouchedStepIndex} : {}),
+      ...(Number.isInteger(entry.lastTouchedStepIndex) ? {lastStepIndex: entry.lastTouchedStepIndex} : {}),
+      ...(entry.lastModifiedAt ? {updatedAt: entry.lastModifiedAt} : {}),
+      unifiedDiff,
+      truncated: computed.truncated,
+    });
+  }
+  return out;
+}
+
+async function readOwnerArtifactsAndDiffs(owner, cascadeId, {stepIndex = null, timeoutMs = 10000} = {}) {
+  if (typeof cascadeId !== 'string' || !cascadeId.trim()) {
+    throw acpError('INVALID_INPUT', 'Missing Antigravity cascadeId for artifacts read', ARTIFACTS_STAGE, undefined, {notSubmitted: true});
+  }
+  const cleanId = cascadeId.trim();
+  const tasks = [
+    postOwnerRpc(owner, GET_ARTIFACT_SNAPSHOTS_PATH, {cascadeId: cleanId}, {
+      timeoutMs, stage: `${ARTIFACTS_STAGE}/snapshots`, sessionId: cleanId, authCode: 'NATIVE_AUTH_FAILED',
+    }),
+    Number.isInteger(stepIndex) && stepIndex >= 0
+      ? postOwnerRpc(owner, GET_TURN_DIFF_PATH, {conversationId: cleanId, stepIndex}, {
+        timeoutMs, stage: `${ARTIFACTS_STAGE}/turn-diff`, sessionId: cleanId, authCode: 'NATIVE_AUTH_FAILED',
+      })
+      : postOwnerRpc(owner, GET_TRAJECTORY_FILE_DIFFS_PATH, {conversationId: cleanId}, {
+        timeoutMs, stage: `${ARTIFACTS_STAGE}/diffs`, sessionId: cleanId, authCode: 'NATIVE_AUTH_FAILED', maxBytes: STEPS_MAX_BYTES,
+      }),
+  ];
+  const [snapRes, diffRes] = await Promise.allSettled(tasks);
+  if (snapRes.status === 'rejected' && diffRes.status === 'rejected') {
+    const primary = snapRes.reason;
+    (primary.suppressed ||= []).push(diffRes.reason);
+    throw primary;
+  }
+  const partialErrors = [];
+  const artifacts = snapRes.status === 'fulfilled'
+    ? normalizeArtifactSnapshots(snapRes.value?.artifactSnapshots)
+    : (partialErrors.push({stage: 'snapshots', message: snapRes.reason?.message || 'snapshots failed'}), []);
+  const rawDiffs = diffRes.status === 'fulfilled'
+    ? (diffRes.value?.diffs || diffRes.value?.fileDiffs || [])
+    : (partialErrors.push({stage: 'diffs', message: diffRes.reason?.message || 'diffs failed'}), []);
+  const diffs = normalizeTrajectoryFileDiffs(rawDiffs);
+  const totalAdditions = Number.isInteger(diffRes.value?.totalAdditions)
+    ? diffRes.value.totalAdditions
+    : diffs.reduce((acc, d) => acc + (d.additions || 0), 0);
+  const totalDeletions = Number.isInteger(diffRes.value?.totalDeletions)
+    ? diffRes.value.totalDeletions
+    : diffs.reduce((acc, d) => acc + (d.deletions || 0), 0);
+  return {
+    artifacts,
+    diffs,
+    totalAdditions,
+    totalDeletions,
+    ...(partialErrors.length ? {partialErrors} : {}),
+  };
+}
+
+function createNativeArtifactsReader({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  readArtifactsAndDiffs = readOwnerArtifactsAndDiffs, timeoutMs = 10000, getOwners} = {}) {
+  return async (sessionId, {stepIndex = null} = {}) => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: false})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${ARTIFACTS_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to read artifacts',
+        `${ARTIFACTS_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
+    }
+    return readArtifactsAndDiffs(owners[0], sessionId, {stepIndex, timeoutMs});
+  };
+}
+
+async function readOwnerAutocompleteCatalog(owner, {cascadeId = null, cwd = null, timeoutMs = 5000} = {}) {
+  const workspaceUris = typeof cwd === 'string' && cwd.trim() && path.isAbsolute(cwd.trim())
+    ? [pathToFileURL(cwd.trim()).href]
+    : [];
+  const [slashRes, workflowRes, skillsRes, rulesRes] = await Promise.allSettled([
+    postOwnerRpc(owner, GET_SLASH_COMMANDS_PATH, {
+      ...(cascadeId ? {cascadeId} : {}),
+      ...(workspaceUris.length ? {workspaceUris} : {}),
+    }, {timeoutMs, stage: `${AUTOCOMPLETE_STAGE}/slash`, authCode: 'NATIVE_AUTH_FAILED'}),
+    postOwnerRpc(owner, GET_ALL_WORKFLOWS_PATH, {
+      ...(workspaceUris.length ? {workspaceUris} : {}),
+    }, {timeoutMs, stage: `${AUTOCOMPLETE_STAGE}/workflows`, authCode: 'NATIVE_AUTH_FAILED'}),
+    postOwnerRpc(owner, GET_ALL_SKILLS_PATH, {
+      ...(workspaceUris.length ? {workspaceUris} : {}),
+    }, {timeoutMs, stage: `${AUTOCOMPLETE_STAGE}/skills`, authCode: 'NATIVE_AUTH_FAILED'}),
+    postOwnerRpc(owner, GET_ALL_RULES_PATH, {
+      ...(workspaceUris.length ? {workspaceUris} : {}),
+    }, {timeoutMs, stage: `${AUTOCOMPLETE_STAGE}/rules`, authCode: 'NATIVE_AUTH_FAILED'}),
+  ]);
+  const allRejected = [slashRes, workflowRes, skillsRes, rulesRes].every(r => r.status === 'rejected');
+  if (allRejected) {
+    const primary = slashRes.reason;
+    (primary.suppressed ||= []).push(workflowRes.reason, skillsRes.reason, rulesRes.reason);
+    throw primary;
+  }
+  const commandMap = new Map();
+  const addCommand = (rawName, description, source, filePath = null) => {
+    const clean = String(rawName || '').trim().replace(/^\/+/, '');
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!commandMap.has(key)) {
+      commandMap.set(key, {
+        name: clean,
+        description: typeof description === 'string' && description.trim() ? description.trim() : null,
+        source,
+        ...(filePath ? {path: filePath} : {}),
+      });
+    }
+  };
+  if (slashRes.status === 'fulfilled' && Array.isArray(slashRes.value?.commands)) {
+    for (const c of slashRes.value.commands) {
+      if (!c || typeof c !== 'object') continue;
+      addCommand(c.name || c.info?.name || c.title, c.description || c.instructions || c.info?.description, 'slash');
+    }
+  }
+  if (workflowRes.status === 'fulfilled' && Array.isArray(workflowRes.value?.workflows)) {
+    for (const w of workflowRes.value.workflows) {
+      if (!w || typeof w !== 'object') continue;
+      const wPath = safeUriToPath(w.uri || w.path || w.filePath);
+      const fallbackName = wPath ? path.basename(wPath, path.extname(wPath)) : '';
+      addCommand(w.name || w.title || fallbackName, w.description || w.summary, 'workflow', wPath);
+    }
+  }
+  const skillMap = new Map();
+  const addSkill = (rawName, displayName, description, filePath, scope) => {
+    const clean = String(rawName || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!skillMap.has(key)) {
+      skillMap.set(key, {
+        name: clean,
+        displayName: typeof displayName === 'string' && displayName.trim() ? displayName.trim() : clean,
+        description: typeof description === 'string' && description.trim() ? description.trim() : null,
+        path: filePath || null,
+        scope,
+      });
+    }
+  };
+  if (skillsRes.status === 'fulfilled' && Array.isArray(skillsRes.value?.skills)) {
+    for (const sk of skillsRes.value.skills) {
+      if (!sk || typeof sk !== 'object') continue;
+      const skPath = safeUriToPath(sk.path || sk.uri || sk.skillPath || sk.filePath);
+      const name = sk.name || sk.id || (skPath ? path.basename(path.dirname(skPath)) : '');
+      addSkill(name, sk.displayName || sk.title || name, sk.description, skPath, 'skill');
+    }
+  }
+  const rules = [];
+  if (rulesRes.status === 'fulfilled' && Array.isArray(rulesRes.value?.memories)) {
+    for (const r of rulesRes.value.memories) {
+      if (!r || typeof r !== 'object') continue;
+      const rPath = safeUriToPath(r.uri || r.path || r.filePath);
+      const name = String(r.name || r.title || (rPath ? path.basename(rPath) : '')).trim();
+      if (!name) continue;
+      rules.push({
+        name,
+        description: typeof r.description === 'string' && r.description.trim() ? r.description.trim() : null,
+        path: rPath || null,
+      });
+    }
+  }
+  return {
+    commands: [...commandMap.values()],
+    skills: [...skillMap.values()],
+    rules,
+  };
+}
+
+async function searchOwnerFiles(owner, {query = '', cwd = null, conversationId = null, maxResults = 30, timeoutMs = 4000} = {}) {
+  const payload = {
+    query: String(query || ''),
+    maxResults: Math.min(Math.max(1, Number(maxResults) || 30), 100),
+    includeDirectories: false,
+    userInitiated: true,
+  };
+  if (typeof cwd === 'string' && cwd.trim() && path.isAbsolute(cwd.trim())) {
+    payload.workspaceUri = pathToFileURL(cwd.trim()).href;
+  }
+  if (typeof conversationId === 'string' && conversationId.trim()) {
+    payload.conversationId = conversationId.trim();
+  }
+  const res = await postOwnerRpc(owner, SEARCH_FILES_PATH, payload, {
+    timeoutMs, stage: `${AUTOCOMPLETE_STAGE}/search-files`, authCode: 'NATIVE_AUTH_FAILED',
+  });
+  const rawList = Array.isArray(res?.matches) ? res.matches : (Array.isArray(res?.results) ? res.results : []);
+  const files = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.isDirectory === true) continue;
+    const rel = typeof item.relativePath === 'string' && item.relativePath.trim() ? item.relativePath.trim() : null;
+    const abs = safeUriToPath(item.path || item.uri);
+    const chosen = rel || (abs && cwd && abs.startsWith(cwd + path.sep) ? path.relative(cwd, abs) : abs);
+    if (!chosen || seen.has(chosen)) continue;
+    seen.add(chosen);
+    files.push({
+      path: chosen,
+      root: cwd || '',
+      fileName: path.basename(chosen),
+      ...(abs ? {absolutePath: abs} : {}),
+    });
+  }
+  return {files, truncated: res?.truncated === true};
+}
+
+function createNativeAutocompleteReader({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  readCatalog = readOwnerAutocompleteCatalog, timeoutMs = 5000, getOwners} = {}) {
+  return async ({sessionId = null, cwd = null} = {}) => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: false})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${AUTOCOMPLETE_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available for autocomplete',
+        `${AUTOCOMPLETE_STAGE}/discover`, undefined, {notSubmitted: true});
+    }
+    return readCatalog(owners[0], {cascadeId: sessionId, cwd, timeoutMs});
+  };
+}
+
+function createNativeFileSearcher({appDataDir = 'antigravity-cli', home = os.homedir(),
+  daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
+  searchFiles = searchOwnerFiles, timeoutMs = 4000, getOwners} = {}) {
+  return async ({query = '', cwd = null, sessionId = null, maxResults = 30} = {}) => {
+    const owners = getOwners
+      ? await getOwners({allowStartPrivate: true, sessionId, forWrite: false})
+      : discoverAliveOwners({daemonDir, isAlive, stage: `${AUTOCOMPLETE_STAGE}/discover`});
+    if (!owners || !owners.length) {
+      throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to search files',
+        `${AUTOCOMPLETE_STAGE}/discover`, undefined, {notSubmitted: true});
+    }
+    return searchFiles(owners[0], {query, cwd, conversationId: sessionId, maxResults, timeoutMs});
+  };
+}
+
 module.exports = {
   createNativeCatalogReader, createNativeCanceller, createNativeStepReader, createNativeInteractionResponder,
   createNativeSessionStarter, createNativeMessageSender, createNativeBackgroundTaskController,
+  createNativeSessionDeleter, createNativeSessionForker, createNativeSessionReverter,
+  createNativeArtifactsReader, createNativeAutocompleteReader, createNativeFileSearcher,
   resolveDesktopPlanModel, resolveLowEffortPredictionModel, callOwnerModelResponse,
   normalizeNativeCatalog, normalizeCancelRow, normalizeWaitingSteps, buildCascadeUserInteraction,
+  normalizeArtifactSnapshots, normalizeTrajectoryFileDiffs, buildCompactUnifiedDiff,
   nativeStatus, readOwner, readOwnerBackgroundTasks, extractActiveBackgroundConversationIds,
   extractActiveBackgroundTasksByConversation, extractAllRunningTasksByConversation,
   classifyRunningTasksForRow, filterAwaitedBackgroundTasksForRow,
   isTruthyDaemonFlag, isStandingDaemonCommand, isDaemonBackgroundTaskEntry,
   readOwnerSteps, readOwnerModelConfigs, readOwnerUserStatus, readOwnerQuotaSummary,
   normalizeNativeQuotaSummary, normalizeNativeModels, resolveNativeModelIdFromEnum, loadOwnerTrajectory,
-  openConnectStream, subscribeOwnerSummaries, startOwnerCascade, sendOwnerMessage, createAnnotationWriter, nativeReadState,
+  openConnectStream, subscribeOwnerSummaries, subscribeOwnerAgentState, startOwnerCascade, sendOwnerMessage,
+  deleteOwnerCascade, forkOwnerConversation, revertOwnerCascadeStep,
+  readOwnerArtifactsAndDiffs, readOwnerAutocompleteCatalog, searchOwnerFiles,
+  createAnnotationWriter, nativeReadState,
   cancelOwnerCascade, cancelOwnerCascadeSteps, respondOwnerInteraction, discoverAliveOwners,
 };

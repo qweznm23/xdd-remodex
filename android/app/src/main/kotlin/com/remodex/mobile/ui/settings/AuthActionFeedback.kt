@@ -157,13 +157,31 @@ internal fun AuthSwitchFeedback(state: AuthProfilesState, id: String, connected:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AuthDiagnosticSheet(title: String, diagnostic: String, dismiss: () -> Unit) {
-    com.remodex.mobile.ui.theme.RemodexModalBottomSheet(onDismissRequest = dismiss, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
+    val scrollState = rememberScrollState()
+    val isDark = !com.remodex.mobile.ui.theme.isAgentLightChrome()
+    val highlighted = remember(diagnostic, isDark) {
+        val trimmed = diagnostic.trimStart()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            com.remodex.mobile.ui.turn.CodeSyntaxHighlighter.highlight(diagnostic, "json", isDark)
+        } else {
+            androidx.compose.ui.text.AnnotatedString(diagnostic)
+        }
+    }
+    com.remodex.mobile.ui.theme.RemodexModalBottomSheet(
+        onDismissRequest = dismiss,
+        detent = com.remodex.mobile.ui.theme.RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        com.remodex.mobile.ui.theme.RemodexSheetScaffold(
+            title = title,
+            showHeaderDivider = scrollState.value > 0,
+        ) {
             SelectionContainer {
-                Text(diagnostic, Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
-                    style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = highlighted,
+                    modifier = Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.remodex.mobile.ui.theme.CodeFontFamily),
+                )
             }
         }
     }

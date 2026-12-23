@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sidebar_filter_needs_you">Needs you (%1$d)</string>
+    <string name="sidebar_filter_needs_you_empty">Nothing needs your attention right now</string>
+    <string name="sidebar_mark_read">Mark as read</string>
+    <string name="sidebar_mark_unread">Mark as unread</string>
+</resources>

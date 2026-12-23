@@ -20,6 +20,7 @@ import com.remodex.mobile.core.model.CodexPairingQRPayload
 import com.remodex.mobile.core.model.CodexReviewTarget
 import com.remodex.mobile.core.model.CodexSecureSession
 import com.remodex.mobile.core.model.CodexServiceTier
+import com.remodex.mobile.core.model.ThreadServiceTier
 import com.remodex.mobile.core.model.CodexTurnMention
 import com.remodex.mobile.core.model.CodexTurnSkillMention
 import com.remodex.mobile.core.model.CodexThread
@@ -272,6 +273,8 @@ class CodexService(
 
     override val selectedAccessMode: StateFlow<CodexAccessMode?> = _selectedAccessMode.asStateFlow()
 
+    internal val _activeThreadTier = MutableStateFlow<ThreadServiceTier?>(null)
+    override val activeThreadTier = _activeThreadTier.asStateFlow()
     internal val _selectedServiceTier =
         MutableStateFlow(
             runCatching {
@@ -356,6 +359,7 @@ class CodexService(
         } },
         { stage, failure -> Log.e("RemodexQueue", stage, failure) },
         waitingForAnswer = { id -> _threads.value.any { it.id == id && it.waitingOnUserInput } },
+        expectSteer = { thread, turn, clientId -> messageTimelineStore.expectSteer(thread, turn, clientId) },
     )
 
     internal val pendingApprovalQueue = linkedMapOf<String, PendingApprovalRequest>()
@@ -452,6 +456,7 @@ class CodexService(
     internal val codexSidebar = CodexSidebarController()
     override val sidebarActivity get() = codexSidebar.state
     override suspend fun markThreadRead(threadId: String, deviceId: String, revision: String) = markCodexThreadRead(threadId, deviceId, revision)
+    override suspend fun markThreadUnread(threadId: String, deviceId: String, revision: String) = markCodexThreadUnread(threadId, deviceId, revision)
     override suspend fun setThreadPinned(threadId: String, deviceId: String, pinned: Boolean) = setCodexThreadPinned(threadId, deviceId, pinned)
 
     init {

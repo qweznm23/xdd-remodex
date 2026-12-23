@@ -26,11 +26,17 @@ class TurnDraftQueueStoreTest {
     private var latestStatus = "inProgress"
     private var readFailure: Throwable? = null
 
+    private var steerTimeline: MessageTimelineStore? = null
+
     private fun service() = RemoteTurnQueue(QueueOutbox({dir}, {key}), { device }, { online }, { 1L }, { "thread" }, { method, body, _, _ ->
         calls += method
         val p = body.map
         when (method) {
             "turn/steer" -> {
+                // Simulate the server echo before the steer acknowledgement.
+                steerTimeline?.appendMirroredUser(p.getValue("threadId").stringValue!!,
+                    p.getValue("expectedTurnId").stringValue, "queued text", itemId = "input",
+                    clientId = p.getValue("clientUserMessageId").stringValue)
                 if (failSteer) throw java.net.SocketTimeoutException("steer outcome unknown")
                 steerRpcError?.let { return@RemoteTurnQueue RPCMessage.failure(JSONValue.NumLong(1), it) }
             }
@@ -56,10 +62,24 @@ class TurnDraftQueueStoreTest {
             else -> error("Unexpected method $method")
         }
         RPCMessage.success(JSONValue.NumLong(1), JSONValue.Obj(result))
-    }, { _, _ -> }, waitingForAnswer = { it == waitingThread })
+    }, { _, _ -> }, waitingForAnswer = { it == waitingThread },
+        expectSteer = { thread, turn, id -> steerTimeline?.expectSteer(thread, turn, id) })
     private val draft = QueuedTurnDraft("id", "queued text", listOf(CodexImageAttachment(thumbnailBase64JPEG="", remotePath="/upload/p.png")),
         listOf(CodexTurnSkillMention("name","name","/skill")), listOf(CodexTurnMention("A","/a")), null, "editor text",
         listOf(CodexFileAttachment(fileName="file", mimeType="text/plain",sizeBytes=1,textContent="x",remotePath="/file")))
+
+    @Test fun queueSteerCorrelatesAnEarlyOrdinaryUserMessage() = runTest {
+        val timeline = MessageTimelineStore()
+        steerTimeline = timeline
+        timeline.appendThinkingDelta("thread", "active", "progress", "working")
+        val app = service()
+        online = true
+        app.enqueue(device, "thread", draft)
+        app.sync()
+        app.steer(device, "thread", "host-id", "active")
+        assertEquals(listOf("progress", "input"), timeline.messagesByThread.value.getValue("thread").map { it.itemId })
+        assertTrue(native.isEmpty())
+    }
 
     @AfterTest fun cleanup() { dir.deleteRecursively() }
 

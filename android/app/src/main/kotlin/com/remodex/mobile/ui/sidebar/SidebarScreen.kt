@@ -10,7 +10,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Surface
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +44,15 @@ import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.MarkChatRead
+import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
 import com.remodex.mobile.ui.shared.DialogConfirmButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,6 +104,7 @@ import kotlinx.coroutines.launch
 private const val SIDEBAR_THREADS_PER_GROUP = 5
 private val SidebarFloatingBarBottomPadding = 12.dp
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SidebarScreen(
     repository: CodexRepository,
@@ -113,6 +122,7 @@ fun SidebarScreen(
     onCloseDrawer: (() -> Unit)? = null,
 ) {
     val threads by repository.threads.collectAsStateWithLifecycle()
+    val pendingApproval by repository.pendingApprovalRequest.collectAsStateWithLifecycle()
     val pendingQuestions by repository.pendingStructuredInputRequests.collectAsStateWithLifecycle()
     val questionThreads by repository.questionThreadIds.collectAsStateWithLifecycle()
     val activeId by repository.activeThreadId.collectAsStateWithLifecycle()
@@ -226,6 +236,33 @@ fun SidebarScreen(
     }
     val live = remember(threads) { threads.filter { it.syncState == CodexThreadSyncState.live } }
     val questionIds = remember(pendingQuestions) { pendingQuestions.values.mapTo(hashSetOf()) { it.threadId } }
+    val needsYouIds = remember(live, pendingApproval, questionIds, questionThreads) {
+        computeNeedsYouThreadIds(
+            liveThreads = live,
+            pendingApprovalThreadId = pendingApproval?.threadId,
+            pendingQuestionThreadIds = questionIds,
+            questionThreadIds = questionThreads,
+        )
+    }
+    val liveWorkingIds = remember(live, workingIds) {
+        live.asSequence().filter { it.id in workingIds }.mapTo(linkedSetOf()) { it.id }
+    }
+    val liveUnreadIds = remember(live, activity) {
+        live.asSequence().filter { activity?.threads?.get(it.id)?.unread == true }.mapTo(linkedSetOf()) { it.id }
+    }
+    var statusFilter by rememberSaveable(pinDeviceId) { mutableStateOf(SidebarStatusFilter.None) }
+    val filterNeedsYou = statusFilter != SidebarStatusFilter.None
+    LaunchedEffect(needsYouIds.size, liveWorkingIds.size, liveUnreadIds.size, statusFilter) {
+        val emptyForCurrent = when (statusFilter) {
+            SidebarStatusFilter.None -> false
+            SidebarStatusFilter.NeedsYou -> needsYouIds.isEmpty()
+            SidebarStatusFilter.Working -> liveWorkingIds.isEmpty()
+            SidebarStatusFilter.Unread -> liveUnreadIds.isEmpty()
+        }
+        if (emptyForCurrent) {
+            statusFilter = SidebarStatusFilter.None
+        }
+    }
     val projects = if (listTab == SidebarListTab.Projects) remember(live, projectlessRoots) {
         SidebarThreadGrouping.makeGroups(live, projectlessRoots = projectlessRoots)
     } else emptyList()
@@ -233,8 +270,8 @@ fun SidebarScreen(
     LaunchedEffect(projectId, selectedProject, ready, projects) {
         if (inProject && ready && projects.isNotEmpty() && selectedProject == null) projectId = null
     }
-    val directory = !searching && listTab == SidebarListTab.Projects && !inProject
-    val visibleGroups = when {
+    val directory = !searching && !filterNeedsYou && listTab == SidebarListTab.Projects && !inProject
+    val baseVisibleGroups = when {
         searching -> remember(live, query) {
             val matches = SidebarThreadGrouping.sortThreadsByRecentActivity(filterThreadsForSidebar(live, query))
             listOf(SidebarThreadGroup("__search__", "", SidebarThreadGroupKind.Chats, java.time.Instant.EPOCH, null, matches))
@@ -250,7 +287,20 @@ fun SidebarScreen(
             }
         }
     }
-    val home = !searching && listTab == SidebarListTab.Home
+    val visibleGroups = remember(baseVisibleGroups, statusFilter, needsYouIds, liveWorkingIds, liveUnreadIds, searching) {
+        if (searching || statusFilter == SidebarStatusFilter.None) {
+            baseVisibleGroups
+        } else {
+            val ids = when (statusFilter) {
+                SidebarStatusFilter.NeedsYou -> needsYouIds
+                SidebarStatusFilter.Working -> liveWorkingIds
+                SidebarStatusFilter.Unread -> liveUnreadIds
+                SidebarStatusFilter.None -> emptySet()
+            }
+            filterSidebarGroupsByIds(baseVisibleGroups, ids)
+        }
+    }
+    val home = !searching && !filterNeedsYou && listTab == SidebarListTab.Home
     val collapsibleGroupIds = remember(home, visibleGroups) {
         if (home) visibleGroups.mapTo(mutableSetOf()) { it.id } else emptySet()
     }
@@ -409,6 +459,67 @@ fun SidebarScreen(
                 onSearch = { searchResults.requestScrollToItem(0); searching = true },
             )
         }
+        val hasStatusChips = needsYouIds.isNotEmpty() || liveWorkingIds.isNotEmpty() || liveUnreadIds.isNotEmpty() || statusFilter != SidebarStatusFilter.None
+        if (!searching && hasStatusChips) {
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (needsYouIds.isNotEmpty() || statusFilter == SidebarStatusFilter.NeedsYou) {
+                    FilterChip(
+                        selected = statusFilter == SidebarStatusFilter.NeedsYou,
+                        onClick = {
+                            statusFilter = if (statusFilter == SidebarStatusFilter.NeedsYou) SidebarStatusFilter.None else SidebarStatusFilter.NeedsYou
+                        },
+                        label = {
+                            Text(
+                                stringResource(R.string.sidebar_filter_needs_you, needsYouIds.size),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+                if (liveWorkingIds.isNotEmpty() || statusFilter == SidebarStatusFilter.Working) {
+                    FilterChip(
+                        selected = statusFilter == SidebarStatusFilter.Working,
+                        onClick = {
+                            statusFilter = if (statusFilter == SidebarStatusFilter.Working) SidebarStatusFilter.None else SidebarStatusFilter.Working
+                        },
+                        label = {
+                            Text(
+                                stringResource(R.string.sidebar_filter_working, liveWorkingIds.size),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                    )
+                }
+                if (liveUnreadIds.isNotEmpty() || statusFilter == SidebarStatusFilter.Unread) {
+                    FilterChip(
+                        selected = statusFilter == SidebarStatusFilter.Unread,
+                        onClick = {
+                            statusFilter = if (statusFilter == SidebarStatusFilter.Unread) SidebarStatusFilter.None else SidebarStatusFilter.Unread
+                        },
+                        label = {
+                            Text(
+                                stringResource(R.string.sidebar_filter_unread, liveUnreadIds.size),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                    )
+                }
+            }
+        }
         if (searching) {
             val count = visibleGroups.single().totalCount
             val summary = when {
@@ -418,6 +529,9 @@ fun SidebarScreen(
             }
             Text(summary, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.labelMedium, color = sidebarColors.secondaryText)
+        } else if (filterNeedsYou && visibleGroups.isEmpty()) {
+            Text(stringResource(R.string.sidebar_filter_needs_you_empty), Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyMedium, color = sidebarColors.secondaryText)
         } else if (ready && visibleGroups.isEmpty()) {
             Text(stringResource(R.string.drawer_empty), Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodyMedium, color = sidebarColors.secondaryText)
@@ -571,24 +685,66 @@ fun SidebarScreen(
                         deleteLocalTarget = thread
                         deleteLocalError = null
                     }
+                    val receipt = activity?.threads?.get(thread.id)
+                    val isUnread = receipt?.unread == true
+                    val canToggleRead = ready && pinDeviceId != null && receipt != null
+                    val onToggleReadState = {
+                        val device = pinDeviceId
+                        val currentReceipt = activity?.threads?.get(thread.id)
+                        if (ready && device != null && currentReceipt != null) {
+                            readError = null
+                            val markUnread = !currentReceipt.unread
+                            scope.launch {
+                                try {
+                                    if (markUnread) {
+                                        repository.markThreadUnread(thread.id, device, currentReceipt.revision)
+                                    } else {
+                                        repository.markThreadRead(thread.id, device, currentReceipt.revision)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    Log.e(
+                                        "RemodexSidebarActivity",
+                                        "operation=${if (markUnread) "mark-unread" else "mark-read"} stage=long-press-menu thread=${thread.id} revision=${currentReceipt.revision}",
+                                        failure,
+                                    )
+                                    readError = failure.message ?: failure.javaClass.name
+                                }
+                            }
+                        }
+                    }
                     val menu = remember(pinDeviceId, thread.id) { PressContextMenuState() }
                     Box(Modifier.observeMenuPress(menu)) {
-                        val shortcut = searching || home
+                        val shortcut = searching || home || filterNeedsYou
                         SidebarThreadRow(
                             thread = thread,
                             selected = isActive,
                             projectLabel = if (shortcut && !SidebarThreadGrouping.isProjectless(thread, projectlessRoots)) thread.projectDisplayName else null,
                             isRunning = isRunning,
-                            isUnread = activity?.threads?.get(thread.id)?.unread == true,
-                            needsAnswer = thread.id in questionIds,
+                            isUnread = isUnread,
+                            needsAnswer = thread.id in questionIds || thread.id == pendingApproval?.threadId,
                             hasQuestions = thread.id in questionThreads,
-                            onAnswerRequest = { questionDialogThreadId = thread.id },
+                            onAnswerRequest = {
+                                if (thread.id == pendingApproval?.threadId) {
+                                    onSelectThread()
+                                } else {
+                                    questionDialogThreadId = thread.id
+                                }
+                            },
                             activeMetadata = activeChatMetadata,
                             colors = sidebarColors,
                             onSelect = onSelectThread,
                             onActionsRequest = menu::open,
                         )
                         PressContextMenu(menu) {
+                            if (canToggleRead) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(if (isUnread) R.string.sidebar_mark_read else R.string.sidebar_mark_unread)) },
+                                    leadingIcon = { Icon(if (isUnread) Icons.Outlined.MarkChatRead else Icons.Outlined.MarkChatUnread, null) },
+                                    onClick = { menu.close(); onToggleReadState() },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(if (thread.id in pinnedIds) R.string.sidebar_unpin_thread else R.string.sidebar_pin_thread)) },
                                 leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
@@ -614,7 +770,7 @@ fun SidebarScreen(
                                 leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) },
                                 onClick = { menu.close(); onDeleteThread() },
                             )
-                            if (thread.isCodexThread) {
+                            if (thread.isCodexThread || thread.id.startsWith("antigravity:")) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.thread_delete_permanently)) },
                                     leadingIcon = { Icon(Icons.Outlined.DeleteForever, null) },

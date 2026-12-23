@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="markdown_alert_note">备注</string>
+    <string name="markdown_alert_tip">提示</string>
+    <string name="markdown_alert_important">重要</string>
+    <string name="markdown_alert_warning">警告</string>
+    <string name="markdown_alert_caution">注意</string>
+    <string name="markdown_details_default_summary">详细信息</string>
+    <string name="markdown_code_copied">已复制</string>
+    <string name="markdown_code_show_all_lines">查看全部 %1$d 行</string>
+    <string name="markdown_code_streaming">生成中…</string>
+    <string name="markdown_code_wrap_on">自动换行</string>
+    <string name="markdown_code_wrap_off">横向滚动</string>
+    <string name="markdown_table_mode_grid">表格</string>
+    <string name="markdown_table_mode_cards">卡片</string>
+    <string name="markdown_table_expand">全屏查看</string>
+    <string name="markdown_table_fullscreen_title">表格</string>
+    <string name="markdown_table_row_count">共 %1$d 行</string>
+    <string name="markdown_table_show_all_rows">展开全部 %1$d 行</string>
+    <string name="markdown_table_show_fewer_rows">收起表格</string>
+    <string name="markdown_diff_dedented">（已去缩进 -%1$d 空格）</string>
+    <string name="turn_message_quote">引用回复</string>
+</resources>

@@ -125,6 +125,8 @@ import java.util.UUID
 
 private const val GIT_OPERATION_TIMEOUT_MS = 150_000L
 
+internal fun shouldUseExpandedTwoPaneLayout(screenWidthDp: Int): Boolean = screenWidthDp >= 840
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainShell(
@@ -186,6 +188,13 @@ fun MainShell(
     val runningTurnByThread by repository.runningTurnIdByThread.collectAsStateWithLifecycle()
     val protectedRunningFallback by repository.protectedRunningFallbackThreadIds.collectAsStateWithLifecycle()
     val pendingApprovalRequest by repository.pendingApprovalRequest.collectAsStateWithLifecycle()
+    var minimizedApprovalRequestId by remember { mutableStateOf<String?>(null) }
+    var approvalFollowupError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingApprovalRequest?.id) {
+        if (pendingApprovalRequest == null || minimizedApprovalRequestId != pendingApprovalRequest?.id) {
+            minimizedApprovalRequestId = null
+        }
+    }
     val bridgeUpdatePrompt by repository.bridgeUpdatePrompt.collectAsStateWithLifecycle()
     val connectionState by repository.connectionState.collectAsStateWithLifecycle()
     val reconnectUiState by viewModel.reconnectUiState.collectAsStateWithLifecycle()
@@ -1030,48 +1039,46 @@ fun MainShell(
         }
     }
 
+    val useTwoPane = shouldUseExpandedTwoPaneLayout(LocalConfiguration.current.screenWidthDp)
+    var twoPaneSidebarVisible by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var localhostPreviewUrl by remember { mutableStateOf<String?>(null) }
+    var pendingExternalLinkUrl by remember { mutableStateOf<String?>(null) }
+
     // The conversation is the root route; Back should reveal the chat list.
     // Register before child content so dialogs and nested navigation take priority.
-    BackHandler(enabled = showShellHeader && activeThreadId != null && drawerState.isClosed) {
+    BackHandler(enabled = !useTwoPane && showShellHeader && activeThreadId != null && drawerState.isClosed) {
         scope.launch { drawerState.moveToSessionDrawer(DrawerValue.Open) }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.90f).coerceAtMost(360.dp)
-            ModalDrawerSheet(
-                modifier =
-                    Modifier
-                        .width(drawerWidth)
-                        .fillMaxHeight(),
-                drawerContainerColor = sidebarColors.background,
-                drawerContentColor = sidebarColors.primaryText,
-            ) {
-                if (pendingShare != null) {
-                    androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.share_choose_thread), Modifier.weight(1f))
-                        TextButton(onClick = { shareInbox?.take(pendingShare.id) }) { Text(stringResource(R.string.auth_profiles_cancel)) }
-                    }
+    val sidebarPaneContent: @Composable (suspend () -> Unit) -> Unit = { closeAction ->
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (pendingShare != null) {
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.share_choose_thread), Modifier.weight(1f))
+                    TextButton(onClick = { shareInbox?.take(pendingShare.id) }) { Text(stringResource(R.string.auth_profiles_cancel)) }
                 }
-                SidebarDrawerContent(
-                    repository = repository,
-                    navController = navController,
-                    drawerScope = scope,
-                    drawerState = drawerState,
-                    onOpenPairingScanner = onOpenPairingScanner,
-                    onReconnectSavedPairing = viewModel::reconnectSavedPairingManually,
-                    onWakeSavedComputer = viewModel::wakeSavedComputerDisplay,
-                    closeDrawer = { drawerState.moveToSessionDrawer(DrawerValue.Closed) },
-                    sessionReady = ready,
-                    connectionState = connectionState,
-                    reconnectUiState = reconnectUiState,
-                    activeChatMetadata = sidebarActiveChatMetadata,
-                )
             }
-        },
-    ) {
+            SidebarDrawerContent(
+                repository = repository,
+                navController = navController,
+                drawerScope = scope,
+                drawerState = drawerState,
+                onOpenPairingScanner = onOpenPairingScanner,
+                onReconnectSavedPairing = viewModel::reconnectSavedPairingManually,
+                onWakeSavedComputer = viewModel::wakeSavedComputerDisplay,
+                closeDrawer = closeAction,
+                sessionReady = ready,
+                connectionState = connectionState,
+                reconnectUiState = reconnectUiState,
+                activeChatMetadata = sidebarActiveChatMetadata,
+            )
+        }
+    }
+
+    val mainScaffold: @Composable () -> Unit = {
         Scaffold(
             modifier = modifier.fillMaxSize(),
             containerColor = if (showShellHeader) MaterialTheme.colorScheme.conversationColors().reading else MaterialTheme.colorScheme.background,
@@ -1142,7 +1149,11 @@ fun MainShell(
                         handingOffWorktree = handingOffWorktree,
                         isWorktreeProject = isWorktreeProject,
                         onOpenDrawer = {
-                            scope.launch { drawerState.moveToSessionDrawer(DrawerValue.Open) }
+                            if (useTwoPane) {
+                                twoPaneSidebarVisible = !twoPaneSidebarVisible
+                            } else {
+                                scope.launch { drawerState.moveToSessionDrawer(DrawerValue.Open) }
+                            }
                         },
                         onContinueDesktop = {
                             val tid = activeThreadId
@@ -1203,24 +1214,47 @@ fun MainShell(
                     )
                 }
                 if (showShellHeader) {
-                    ThreadCompletionBanner(
-                        bannerMessage = gitToastMessage,
-                        gitProgress = gitProgressToast,
-                        onTap = { if (gitStatusFailed) gitToolbarRefreshNonce++ },
-                        onDismiss = {
-                            gitStatusFailed = false
-                            if (gitActionProgressMessage != null) {
-                                gitActionProgressMessage = null
-                            }
-                            if (gitActionProgressPhase != null) {
-                                gitActionProgressPhase = null
-                            }
-                        },
+                    Column(
                         modifier =
                             Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 8.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ThreadCompletionBanner(
+                            bannerMessage = approvalFollowupError ?: gitToastMessage,
+                            gitProgress = gitProgressToast,
+                            onTap = {
+                                if (approvalFollowupError != null) {
+                                    approvalFollowupError = null
+                                } else if (gitStatusFailed) {
+                                    gitToolbarRefreshNonce++
+                                }
+                            },
+                            onDismiss = {
+                                approvalFollowupError = null
+                                gitStatusFailed = false
+                                if (gitActionProgressMessage != null) {
+                                    gitActionProgressMessage = null
+                                }
+                                if (gitActionProgressPhase != null) {
+                                    gitActionProgressPhase = null
+                                }
+                            },
+                        )
+                        val minimizedApproval = pendingApprovalRequest?.takeIf { minimizedApprovalRequestId == it.id }
+                        if (minimizedApproval != null) {
+                            val bannerThreadTitle =
+                                remember(minimizedApproval.threadId, threads) {
+                                    threads.firstOrNull { it.id == minimizedApproval.threadId }?.displayTitle
+                                }
+                            PendingApprovalMinimizedBanner(
+                                request = minimizedApproval,
+                                threadTitle = bannerThreadTitle,
+                                onOpen = { minimizedApprovalRequestId = null },
+                            )
+                        }
+                    }
                 }
                 PetCompanionOverlay(
                     repository = repository,
@@ -1231,6 +1265,68 @@ fun MainShell(
                 )
             }
         }
+    }
+
+    CompositionLocalProvider(
+        com.remodex.mobile.ui.turn.LocalOpenLocalhostPreview provides { url -> localhostPreviewUrl = url },
+        com.remodex.mobile.ui.turn.LocalConfirmExternalLink provides { url -> pendingExternalLinkUrl = url },
+    ) {
+        if (useTwoPane) {
+            androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxSize()) {
+                androidx.compose.animation.AnimatedVisibility(visible = twoPaneSidebarVisible) {
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.width(320.dp).fillMaxHeight(),
+                        color = sidebarColors.background,
+                        contentColor = sidebarColors.primaryText,
+                    ) {
+                        sidebarPaneContent {}
+                    }
+                }
+                if (twoPaneSidebarVisible) {
+                    androidx.compose.material3.VerticalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    mainScaffold()
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.90f).coerceAtMost(360.dp)
+                    ModalDrawerSheet(
+                        modifier =
+                            Modifier
+                                .width(drawerWidth)
+                                .fillMaxHeight(),
+                        drawerContainerColor = sidebarColors.background,
+                        drawerContentColor = sidebarColors.primaryText,
+                    ) {
+                        sidebarPaneContent { drawerState.moveToSessionDrawer(DrawerValue.Closed) }
+                    }
+                },
+            ) {
+                mainScaffold()
+            }
+        }
+    }
+
+    localhostPreviewUrl?.let { targetUrl ->
+        com.remodex.mobile.ui.turn.LocalhostPreviewSheet(
+            initialUrl = targetUrl,
+            repository = repository,
+            onDismiss = { localhostPreviewUrl = null },
+        )
+    }
+    pendingExternalLinkUrl?.let { externalUrl ->
+        val fallbackUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+        com.remodex.mobile.ui.turn.ExternalLinkConfirmDialog(
+            url = externalUrl,
+            onOpen = { runCatching { fallbackUriHandler.openUri(externalUrl) } },
+            onDismiss = { pendingExternalLinkUrl = null },
+        )
     }
 
     if (showPathDialog) {
@@ -1299,6 +1395,28 @@ fun MainShell(
             request = effectiveRequest,
             service = workspaceTextFileService,
             onDismiss = { workspaceTextFilePreviewRequest = null },
+            onSubmitReview = activeThread?.id?.takeIf { it.isNotBlank() }?.let { targetThreadId ->
+                { reviewPrompt ->
+                    workspaceTextFilePreviewRequest = null
+                    scope.launch {
+                        try {
+                            repository.enqueueTurnDraft(
+                                threadId = targetThreadId,
+                                text = reviewPrompt,
+                            )
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (failure: Exception) {
+                            android.util.Log.e(
+                                "RemodexArtifactReview",
+                                "review_submit_failed thread=$targetThreadId",
+                                failure,
+                            )
+                            approvalFollowupError = failure.message ?: failure.javaClass.name
+                        }
+                    }
+                }
+            },
         )
     }
 
@@ -1441,101 +1559,38 @@ fun MainShell(
         )
     }
 
-    pendingApprovalRequest?.let { request ->
-        val supportsSession = PendingRequestPresentation.supportsAcceptForSession(request.method)
-        var replyError by remember(request.id) { mutableStateOf<String?>(null) }
-        fun resolve(decision: PendingApprovalDecision) {
-            scope.launch {
-                try { repository.resolvePendingApproval(request.id, decision) }
-                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                catch (failure: Exception) {
-                    android.util.Log.e("RemodexApproval", "reply id=${request.id}", failure)
-                    replyError = failure.message ?: failure.javaClass.name
-                }
+    pendingApprovalRequest?.takeIf { minimizedApprovalRequestId != it.id }?.let { request ->
+        val requestThreadTitle =
+            remember(request.threadId, threads) {
+                threads.firstOrNull { it.id == request.threadId }?.displayTitle?.takeIf { it.isNotBlank() }
             }
-        }
-        RemodexAlertDialog(
-            onDismissRequest = { resolve(PendingApprovalDecision.Decline) },
-            title = { Text(stringResource(R.string.approval_dialog_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    replyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    request.permissions?.let { permissions ->
-                        Text(com.remodex.mobile.core.model.JSONValue.toJsonElement(permissions).toString(),
-                            modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()))
-                    }
-                    val cmdLine =
-                        request.command
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { c -> stringResource(R.string.approval_command_line, c) }
-                    val message =
-                        PendingRequestPresentation.approvalMessageOrNull(
-                            request.reason,
-                            cmdLine,
+        PendingApprovalSheet(
+            request = request,
+            threadTitle = requestThreadTitle,
+            onMinimize = { minimizedApprovalRequestId = request.id },
+            onResolve = { decision, instructions ->
+                repository.resolvePendingApproval(request.id, decision)
+                minimizedApprovalRequestId = null
+                val followup = instructions?.trim()?.takeIf { it.isNotEmpty() }
+                val targetThreadId = request.threadId?.trim()?.takeIf { it.isNotEmpty() }
+                if (decision == PendingApprovalDecision.Decline && followup != null && targetThreadId != null) {
+                    try {
+                        repository.enqueueTurnDraft(
+                            threadId = targetThreadId,
+                            text = followup,
                         )
-                    val isAntigravityRequest = request.threadId?.startsWith("antigravity:") == true
-                    val requestThreadTitle =
-                        remember(request.threadId, threads) {
-                            threads.firstOrNull { it.id == request.threadId }?.displayTitle?.takeIf { it.isNotBlank() }
-                        }
-                    if (requestThreadTitle != null) {
-                        val providerPrefix = if (isAntigravityRequest) "Antigravity" else "Codex"
-                        Text(
-                            text = "$providerPrefix · $requestThreadTitle",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (followupFailure: Exception) {
+                        android.util.Log.e(
+                            "RemodexApproval",
+                            "followup_queue_failed id=${request.id} thread=$targetThreadId",
+                            followupFailure,
                         )
-                    }
-                    Text(
-                        text = message ?: stringResource(
-                            if (isAntigravityRequest) R.string.agy_approval_default_body else R.string.approval_default_body,
-                        ),
-                    )
-                    Text(
-                        text = stringResource(PendingRequestPresentation.approvalKindTitleRes(request.method)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                if (supportsSession) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        TextButton(
-                            onClick = { resolve(PendingApprovalDecision.Accept) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.approval_approve))
-                        }
-                        TextButton(
-                            onClick = { resolve(PendingApprovalDecision.AcceptForSession) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.approval_approve_for_session))
-                        }
-                        TextButton(
-                            onClick = { resolve(PendingApprovalDecision.Decline) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.approval_decline))
-                        }
-                    }
-                } else {
-                    TextButton(onClick = { resolve(PendingApprovalDecision.Accept) }) {
-                        Text(stringResource(R.string.approval_approve))
-                    }
-                }
-            },
-            dismissButton = {
-                if (!supportsSession) {
-                    TextButton(onClick = { resolve(PendingApprovalDecision.Decline) }) {
-                        Text(stringResource(R.string.approval_decline))
+                        approvalFollowupError = context.getString(
+                            R.string.approval_sheet_followup_failed,
+                            followupFailure.message ?: followupFailure.javaClass.name,
+                        )
                     }
                 }
             },

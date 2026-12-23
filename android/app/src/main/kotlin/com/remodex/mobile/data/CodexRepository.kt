@@ -13,6 +13,7 @@ import com.remodex.mobile.core.model.CodexModelOption
 import com.remodex.mobile.core.model.CodexRateLimitBucket
 import com.remodex.mobile.core.model.CodexReviewTarget
 import com.remodex.mobile.core.model.CodexServiceTier
+import com.remodex.mobile.core.model.ThreadServiceTier
 import com.remodex.mobile.core.model.CodexTurnMention
 import com.remodex.mobile.core.model.CodexTurnSkillMention
 import com.remodex.mobile.core.model.CodexPairingQRPayload
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.emptyFlow
  * Facade for bridge WebSocket, secure transport, and JSON-RPC.
  */
 data class ComposerPrediction(val sourceTurnId: String, val text: String, val collapsedByTyping: Boolean = false)
+private val unknownThreadTier = kotlinx.coroutines.flow.MutableStateFlow<ThreadServiceTier?>(null)
 private val emptyFollowUps = kotlinx.coroutines.flow.MutableStateFlow<Map<String, List<ThreadFollowUp>>>(emptyMap())
 private val emptyPredictions = kotlinx.coroutines.flow.MutableStateFlow<Map<String, ComposerPrediction>>(emptyMap())
 
@@ -68,6 +70,7 @@ interface CodexRepository {
         get() = EmptySidebarActivity
     suspend fun setThreadPinned(threadId: String, deviceId: String, pinned: Boolean) {}
     suspend fun markThreadRead(threadId: String, deviceId: String, revision: String) {}
+    suspend fun markThreadUnread(threadId: String, deviceId: String, revision: String) {}
 
 
     /** Per-thread message rows (persisted + live notifications). */
@@ -154,6 +157,7 @@ interface CodexRepository {
     val selectedAccessMode: StateFlow<CodexAccessMode?>
 
     val selectedServiceTier: StateFlow<CodexServiceTier?>
+    val activeThreadTier: StateFlow<ThreadServiceTier?> get() = unknownThreadTier
 
     val pendingApprovalRequest: StateFlow<PendingApprovalRequest?>
 

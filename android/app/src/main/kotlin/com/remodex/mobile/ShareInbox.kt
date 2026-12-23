@@ -26,6 +26,16 @@ internal class ShareInbox {
     fun receive(context: Context, intent: Intent) {
         val streams = linkedSetOf<Uri>()
         when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
+                require(selected.isNotBlank()) { context.getString(R.string.share_invalid) }
+                val item = SharedContent(UUID.randomUUID().toString(), emptyList(), selected, "text/plain")
+                require(item.savedSize.toLong() + pending.sumOf { it.savedSize } <= 64 * 1024) {
+                    context.getString(R.string.share_batch_large)
+                }
+                pending.add(item)
+                return
+            }
             Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(streams::add)
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(streams::addAll)
             else -> return

@@ -34,6 +34,22 @@ test("only the legacy phone boundary translates omitted speed into Standard", ()
   assert.equal(JSON.parse(normalizePhoneRuntimeRequest(JSON.stringify(request))).params.serviceTier, null);
 });
 
+test("question submissions inherit speed on both old and v2 phones without altering other legacy starts", () => {
+  const normalize = params => JSON.parse(normalizePhoneRuntimeRequest(JSON.stringify({ method: "turn/start", params }))).params;
+  const legacy = {
+    threadId: "task", clientUserMessageId: "9a5d393d-0b8c-3e5f-82c2-d0e913c37356",
+    input: [{ type: "text", text: "<send_user_message_question_reply>[]</send_user_message_question_reply>", text_elements: [] }],
+  };
+  assert.deepEqual(normalize(legacy), legacy);
+  assert.deepEqual(normalize({ ...legacy, remodexRuntimeSettingsVersion: 2 }), legacy);
+  const historical = { ...legacy, input: [{ type: "text", text: "Question\nAnswer", text_elements: [] }] };
+  assert.deepEqual(normalize(historical), historical);
+  assert.equal(normalize({ ...legacy, serviceTier: "default" }).serviceTier, "default");
+  assert.equal(normalize({ ...legacy, serviceTier: "fast" }).serviceTier, "priority");
+  assert.equal(normalize({ ...legacy, model: "gpt-6-astra" }).serviceTier, "default");
+  assert.equal(normalize({ ...legacy, clientUserMessageId: legacy.clientUserMessageId.replace("-3e5f", "-4e5f") }).serviceTier, "default");
+});
+
 test("null top-level effort inherits collaboration effort, matching the installed runtime", () => {
   const request = { method: "turn/start", params: { model: "gpt-6-astra", effort: null, collaborationMode: { mode: "plan", settings: { model: "gpt-5.5", reasoning_effort: "high" } } } };
   const result = JSON.parse(normalizeTurnStartForCodex(JSON.stringify(request)));

@@ -2,6 +2,9 @@ package com.remodex.mobile.core.model
 
 import kotlinx.serialization.Serializable
 
+/** Null snapshot means unreported. A confirmed null tier means standard speed. */
+data class ThreadServiceTier(val threadId: String, val tier: CodexServiceTier?)
+
 @Serializable
 enum class CodexServiceTier {
     fast;

@@ -62,7 +62,128 @@ class AntigravityRuntimeControlsTest {
         assertEquals("antigravity/claude-sonnet-5-5-high", families[3].pickOptionForEffort("high").id)
         assertEquals("antigravity/claude-sonnet-5-5-high", families[3].pickOptionForEffort("xhigh").id)
         assertEquals("antigravity/claude-sonnet-5-5-low", families[3].pickOptionForEffort("low").id)
+        assertFalse(families[0].isOrchestrator)
+        assertTrue(families[1].isOrchestrator)
+        assertTrue(families[2].isOrchestrator)
     }
+
+    @Test fun antigravityModelsGroupExtendedEffortVariantsAndMetadata() {
+        val raw = listOf(
+            TurnComposerRuntimeOption(
+                id = "antigravity/gemini-4-max",
+                label = "Gemini 4 Pro (Max)",
+                detail = "Deepest reasoning",
+                badge = "Preview",
+            ),
+            TurnComposerRuntimeOption(
+                id = "antigravity/gemini-4-extra",
+                label = "Gemini 4 Pro (Extra High)",
+                isDefault = true,
+            ),
+            TurnComposerRuntimeOption(
+                id = "antigravity/gemini-4-minimal",
+                label = "Gemini 4 Pro (Minimal)",
+            ),
+            TurnComposerRuntimeOption(
+                id = "antigravity/gemini-4-low",
+                label = "Gemini 4 Pro (Low)",
+            ),
+        )
+        val families = groupAntigravityModelOptions(raw)
+        assertEquals(1, families.size)
+        val family = families.single()
+        assertEquals("Gemini 4 Pro", family.displayName)
+        assertEquals("Preview", family.badge)
+        assertEquals("Deepest reasoning", family.detail)
+        assertTrue(family.isDefault)
+        assertEquals(listOf("minimal", "low", "xhigh", "max"), family.variants.map { it.effortKey })
+        assertEquals(listOf("Minimal", "Low", "Extra", "Max"), family.variants.map { it.effortLabel })
+    }
+
+    @Test fun antigravityModelQuotaStatusMatchesGroupAndExhaustionState() {
+        val resetAt = java.time.Instant.parse("2026-12-24T10:00:00Z")
+        val snapshot = AntigravityAccountSnapshot(
+            enabled = true,
+            groups = listOf(
+                AntigravityQuotaGroup(
+                    name = "Gemini Models",
+                    buckets = listOf(
+                        AntigravityQuotaBucket(name = "5h", remaining = 0.0, resetAt = resetAt, window = "5h"),
+                        AntigravityQuotaBucket(name = "Weekly", remaining = 0.6, resetAt = resetAt, window = "weekly"),
+                    ),
+                ),
+                AntigravityQuotaGroup(
+                    name = "Claude & GPT",
+                    buckets = listOf(
+                        AntigravityQuotaBucket(name = "Weekly", remaining = 0.12, resetAt = resetAt, window = "weekly"),
+                    ),
+                ),
+            ),
+        )
+        val geminiStatus = resolveAntigravityModelQuotaStatus(snapshot, "antigravity/gemini-4-neon-high")
+        assertNotNull(geminiStatus)
+        assertTrue(geminiStatus.isExhausted)
+        assertTrue(geminiStatus.isLow)
+        assertEquals(0, geminiStatus.remainingPercent)
+        assertEquals(resetAt, geminiStatus.resetAt)
+
+        val claudeStatus = resolveAntigravityModelQuotaStatus(snapshot, "antigravity/claude-sonnet-5-5-high")
+        assertNotNull(claudeStatus)
+        assertFalse(claudeStatus.isExhausted)
+        assertTrue(claudeStatus.isLow)
+        assertEquals(12, claudeStatus.remainingPercent)
+
+        assertNull(resolveAntigravityModelQuotaStatus(snapshot.copy(enabled = false), "antigravity/gemini-4-neon-high"))
+    }
+
+    @Test fun modelSheetTierAndEffortDescriptionsCoverAllLevels() {
+        assertEquals(
+            com.remodex.mobile.ui.theme.RemodexSheetHeightTier.Small,
+            estimateModelSheetTier(visibleItemCount = 3, hasBothProviders = false, hasBottomAdjustments = false),
+        )
+        assertEquals(
+            com.remodex.mobile.ui.theme.RemodexSheetHeightTier.Medium,
+            estimateModelSheetTier(visibleItemCount = 5, hasBothProviders = true, hasBottomAdjustments = true),
+        )
+        assertEquals(
+            com.remodex.mobile.ui.theme.RemodexSheetHeightTier.Large,
+            estimateModelSheetTier(visibleItemCount = 9, hasBothProviders = true, hasBottomAdjustments = true),
+        )
+
+        val codexEfforts = listOf(
+            TurnComposerRuntimeOption(TURN_COMPOSER_RUNTIME_AUTO_ID, "Auto"),
+            TurnComposerRuntimeOption("low", "Low"),
+            TurnComposerRuntimeOption("high", "High"),
+        )
+        assertEquals(
+            "High",
+            resolveCodexActiveEffortLabel(
+                TurnComposerRuntimeSelectorState(selected = codexEfforts[2], options = codexEfforts),
+                pendingEffort = null,
+            ),
+        )
+        assertEquals(
+            "Low",
+            resolveCodexActiveEffortLabel(
+                TurnComposerRuntimeSelectorState(selected = codexEfforts[2], options = codexEfforts),
+                pendingEffort = "low",
+            ),
+        )
+        assertNull(
+            resolveCodexActiveEffortLabel(
+                TurnComposerRuntimeSelectorState(selected = codexEfforts[0], options = codexEfforts),
+                pendingEffort = null,
+            ),
+        )
+        assertEquals(ModelBrand.Gemini, resolveModelBrand("antigravity/gemini-4-neon-high", "Gemini Neon"))
+        assertEquals(ModelBrand.Claude, resolveModelBrand("antigravity/claude-sonnet-5-5-high", "Claude Sonnet 5.5"))
+        assertEquals(ModelBrand.OpenAi, resolveModelBrand("gpt-5.4", "GPT-5.4"))
+        assertNull(filterModelBadge("New"))
+        assertNull(filterModelBadge("Default"))
+        assertEquals("Preview", filterModelBadge("Preview"))
+        assertEquals("Beta", filterModelBadge("Beta"))
+    }
+
     @Test fun unsupportedQueueDoesNotClearDraftOrDisableTyping() {
         val state = TurnComposerModel(draftText = "next message", threadRunning = true, allowRunningQueue = false)
         assertFalse(state.derive().canSend)

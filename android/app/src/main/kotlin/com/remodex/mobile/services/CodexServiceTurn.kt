@@ -71,7 +71,8 @@ internal suspend fun CodexService.startTurnInternal(
         val isAntigravity = threadId.startsWith("antigravity:")
         var includeStructuredSkillItems = !isAntigravity && supportsStructuredSkillInput && skillMentions.isNotEmpty()
         var includeStructuredMentionItems = !isAntigravity && supportsStructuredMentionInput && fileMentions.isNotEmpty()
-        var includesServiceTier = !isAntigravity && shouldWireServiceTier(supportsServiceTier, _selectedServiceTier.value != null)
+        val hasFastTier = if (supportsSettingsSync) threadRuntimeSelection.fastTier(threadId) else _selectedServiceTier.value != null
+        var includesServiceTier = !isAntigravity && shouldWireServiceTier(supportsServiceTier, hasFastTier)
         var effortWireMode: TurnStartEffortWireMode? =
             selectedReasoningEffortForThread(threadId)?.takeUnless { isAntigravity }?.let { TurnStartEffortWireMode.UseEffort }
         var didDowngradePlanModeForRuntime = false

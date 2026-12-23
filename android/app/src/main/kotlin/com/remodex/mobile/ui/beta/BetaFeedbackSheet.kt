@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.beta.BetaFeedbackCategory
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -38,6 +39,8 @@ fun BetaFeedbackSheet(
 
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = !submitting,
     ) {
         Column(
             modifier =

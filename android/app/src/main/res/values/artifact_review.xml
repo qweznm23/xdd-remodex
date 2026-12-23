@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="artifact_review_add_action">Add review comment</string>
+    <string name="artifact_review_bar_count">%1$d comments queued</string>
+    <string name="artifact_review_bar_count_single">1 comment queued</string>
+    <string name="artifact_review_view_action">Review</string>
+    <string name="artifact_review_send_action">Send</string>
+    <string name="artifact_review_sheet_title">Review comments</string>
+    <string name="artifact_review_dialog_title">Add comment</string>
+    <string name="artifact_review_location_label">Section or line (optional)</string>
+    <string name="artifact_review_location_placeholder">e.g. Line 42 or Auth section</string>
+    <string name="artifact_review_comment_label">Comment</string>
+    <string name="artifact_review_comment_placeholder">Describe the requested change or question…</string>
+    <string name="artifact_review_add_button">Add</string>
+    <string name="artifact_review_clear_all">Clear all</string>
+    <string name="artifact_review_remove_cd">Remove comment</string>
+    <string name="artifact_review_send_all">Send %1$d comments</string>
+    <string name="artifact_review_send_single">Send comment</string>
+</resources>

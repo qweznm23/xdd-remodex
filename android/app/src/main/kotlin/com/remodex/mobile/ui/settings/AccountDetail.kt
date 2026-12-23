@@ -36,6 +36,7 @@ import com.remodex.mobile.services.ResetCardReply
 import com.remodex.mobile.services.resetCard
 import com.remodex.mobile.ui.shared.RemainingQuotaBar
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import com.remodex.mobile.ui.turn.AccountUsageDetailsContent
 import com.remodex.mobile.ui.turn.formatUsageCalendarTime
 import com.remodex.mobile.ui.turn.weeklyQuotaCountdown
@@ -46,7 +47,11 @@ import kotlinx.coroutines.launch
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun AccountDetailSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    RemodexModalBottomSheet(onDismissRequest = dismiss, sheetGesturesEnabled = true) {
+    RemodexModalBottomSheet(
+        onDismissRequest = dismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp), content = content)
     }

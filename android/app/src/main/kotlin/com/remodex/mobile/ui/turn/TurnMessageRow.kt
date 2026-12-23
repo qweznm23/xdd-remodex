@@ -213,10 +213,11 @@ fun TurnMessageRow(
                         )
                     }
                     CodexMessageKind.plan -> {
-                        val agySteps = message.planState?.steps.orEmpty()
-                        if (message.threadId.startsWith("antigravity:") && agySteps.isNotEmpty()) {
+                        val planSteps = message.planState?.steps.orEmpty()
+                        val hasLongMarkdownBody = message.text.trim().let { it.isNotEmpty() && it != "plan" }
+                        if (planSteps.isNotEmpty() && (message.threadId.startsWith("antigravity:") || !hasLongMarkdownBody)) {
                             AntigravityStepsCard(
-                                steps = agySteps,
+                                steps = planSteps,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {

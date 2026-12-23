@@ -728,6 +728,9 @@ internal class IncomingEventRouter(
                                 attachments = decoded.attachments,
                                 itemId = itemId,
                                 mirrorId = itemObj["clientUserMessageId"]?.stringValue,
+                                clientId = itemObj["clientId"]?.stringValue ?: itemObj["clientUserMessageId"]?.stringValue,
+                                isSteer = itemObj["type"]?.stringValue?.replace("_", "")?.replace("-", "")
+                                    .equals("steeringUserMessage", ignoreCase = true),
                                 createdAt = createdAt,
                             )
                         }

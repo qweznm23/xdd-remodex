@@ -336,7 +336,9 @@ internal object HistoryMessageMerge {
                     )
                 }
             val reorderable = ranked.filter { it.rank != Int.MAX_VALUE }
-            if (reorderable.size < 2) continue
+            if (reorderable.size < 2 ||
+                (1 until reorderable.size).all { reorderable[it - 1].rank <= reorderable[it].rank }
+            ) continue
 
             val orderedMatches =
                 reorderable
@@ -345,8 +347,21 @@ internal object HistoryMessageMerge {
                     )
                     .map { it.message }
                     .iterator()
+            // A misplaced steer may precede rows older than this page. Swapping
+            // only matched slots would move a newer command ahead of that prefix.
+            // Slide the steer past its known predecessors before filling the slots.
+            val slots = if (ranked.size == reorderable.size) ranked else {
+                val adjusted = ranked.toMutableList()
+                for (row in reorderable.asReversed()) {
+                    if (row.message.role != CodexMessageRole.user) continue
+                    val from = adjusted.indexOf(row)
+                    val after = adjusted.indexOfLast { it.rank < row.rank }
+                    if (after > from) adjusted.add(after, adjusted.removeAt(from))
+                }
+                adjusted
+            }
             val orderedTurn =
-                ranked.map { rankedMessage ->
+                slots.map { rankedMessage ->
                     if (rankedMessage.rank == Int.MAX_VALUE) {
                         rankedMessage.message
                     } else {

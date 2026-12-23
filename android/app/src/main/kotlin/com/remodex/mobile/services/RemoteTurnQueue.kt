@@ -78,6 +78,7 @@ internal class RemoteTurnQueue(
     private val request: suspend (String, JSONValue.Obj, String, Long) -> RPCMessage,
     private val diagnose: (String, Exception) -> Unit,
     private val waitingForAnswer: (String) -> Boolean = { false },
+    private val expectSteer: suspend (String, String, String) -> Unit = { _, _, _ -> },
 ) {
     private val mutex = Mutex()
     val wake = Channel<Unit>(Channel.CONFLATED)
@@ -245,6 +246,7 @@ internal class RemoteTurnQueue(
             throw failure
         }
         try {
+            if (!thread.startsWith("antigravity:")) expectSteer(thread, turn, held.draft.id)
             rpc(
                 "turn/steer",
                 mapOf(

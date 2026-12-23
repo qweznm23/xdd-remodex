@@ -111,13 +111,39 @@ internal fun ConversationImageParagraph(model: MarkdownComponentModel) {
         val links = remember(model.node, model.content) {
             images.mapNotNull { it.imageDestination()?.getUnescapedTextInNode(model.content) }
         }
-        val attachments = remember(links) {
-            links.filterNot { ConversationMediaType.isVideo(it) }.distinct().map {
+        val allowedUrls by ExternalImageConsentStore.allowedUrls.collectAsState()
+        val allowedHosts by ExternalImageConsentStore.allowedHosts.collectAsState()
+        val imageLinks = remember(links) { links.filterNot { ConversationMediaType.isVideo(it) }.distinct() }
+        val (deferredExternal, immediateLinks) = remember(imageLinks, allowedUrls, allowedHosts) {
+            val deferred = mutableListOf<Pair<String, String>>()
+            val immediate = mutableListOf<String>()
+            imageLinks.forEach { link ->
+                val host = extractExternalImageHost(link)
+                if (host != null && link !in allowedUrls && host !in allowedHosts) {
+                    deferred += link to host
+                } else {
+                    immediate += link
+                }
+            }
+            deferred to immediate
+        }
+        val attachments = remember(immediateLinks) {
+            immediateLinks.map {
                 CodexImageAttachment(id = it, thumbnailBase64JPEG = "", sourceURL = it)
             }
         }
         Column {
-            ConversationImageAlbum(attachments)
+            if (attachments.isNotEmpty()) {
+                ConversationImageAlbum(attachments)
+            }
+            deferredExternal.forEach { (link, host) ->
+                ExternalImageConsentCard(
+                    host = host,
+                    url = link,
+                    onLoadOnce = { ExternalImageConsentStore.allowUrl(link) },
+                    onAllowHost = { ExternalImageConsentStore.allowHost(host) },
+                )
+            }
             links.filter { ConversationMediaType.isVideo(it) }.forEach { ConversationVideoCard(it) }
         }
     } else {
@@ -132,6 +158,18 @@ internal fun MarkdownImageAlbumCard(model: MarkdownComponentModel) {
     } ?: return
     if (ConversationMediaType.isVideo(link)) {
         ConversationVideoCard(link)
+        return
+    }
+    val allowedUrls by ExternalImageConsentStore.allowedUrls.collectAsState()
+    val allowedHosts by ExternalImageConsentStore.allowedHosts.collectAsState()
+    val externalHost = remember(link) { extractExternalImageHost(link) }
+    if (externalHost != null && link !in allowedUrls && externalHost !in allowedHosts) {
+        ExternalImageConsentCard(
+            host = externalHost,
+            url = link,
+            onLoadOnce = { ExternalImageConsentStore.allowUrl(link) },
+            onAllowHost = { ExternalImageConsentStore.allowHost(externalHost) },
+        )
         return
     }
     val attachment = remember(link) { CodexImageAttachment(id = link, thumbnailBase64JPEG = "", sourceURL = link) }

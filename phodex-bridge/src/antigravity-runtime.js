@@ -14,7 +14,9 @@ const {createAntigravityPredictor} = require('./antigravity-prediction');
 const {
   createNativeCatalogReader, createNativeCanceller, createNativeStepReader, createNativeInteractionResponder,
   createNativeSessionStarter, createNativeMessageSender, createNativeBackgroundTaskController,
-  subscribeOwnerSummaries, readOwnerUserStatus, createAnnotationWriter, nativeReadState,
+  createNativeSessionDeleter, createNativeSessionForker, createNativeSessionReverter,
+  createNativeArtifactsReader, createNativeAutocompleteReader, createNativeFileSearcher,
+  subscribeOwnerSummaries, subscribeOwnerAgentState, readOwnerUserStatus, createAnnotationWriter, nativeReadState,
   readOwnerQuotaSummary, readOwnerModelConfigs, normalizeNativeQuotaSummary, normalizeNativeModels,
   resolveNativeModelIdFromEnum, resolveDesktopPlanModel, resolveLowEffortPredictionModel, callOwnerModelResponse,
   isTruthyDaemonFlag, isStandingDaemonCommand,
@@ -550,6 +552,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   idPrefix = PREFIX, appDataDir, discover = true,
   readNativeCatalog, cancelNativeSession, readNativeSteps, respondNativeInteraction,
   startNativeSession, sendNativeMessage, callNativeModelResponse, backgroundTaskController, lsManager, writeAnnotations,
+  deleteNativeSession, forkNativeSession, revertNativeSession,
+  readNativeArtifacts, readNativeAutocomplete, searchNativeFiles,
   pollIntervalMs = 3000, stepPollIntervalMs = 350,
   onNotification = () => {}, onError = error => console.warn('[remodex] Antigravity', diagnostic(error)),
   createClient = options => new AntigravityAcpClient(options), account = createAntigravityAccount({command, env}),
@@ -590,6 +594,24 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   if (sendNativeMessage === undefined) {
     sendNativeMessage = customNativeCatalog ? null : createNativeMessageSender(sharedOwnerOpts);
   }
+  if (deleteNativeSession === undefined) {
+    deleteNativeSession = customNativeCatalog ? null : createNativeSessionDeleter(sharedOwnerOpts);
+  }
+  if (forkNativeSession === undefined) {
+    forkNativeSession = customNativeCatalog ? null : createNativeSessionForker(sharedOwnerOpts);
+  }
+  if (revertNativeSession === undefined) {
+    revertNativeSession = customNativeCatalog ? null : createNativeSessionReverter(sharedOwnerOpts);
+  }
+  if (readNativeArtifacts === undefined) {
+    readNativeArtifacts = customNativeCatalog ? null : createNativeArtifactsReader(sharedOwnerOpts);
+  }
+  if (readNativeAutocomplete === undefined) {
+    readNativeAutocomplete = customNativeCatalog ? null : createNativeAutocompleteReader(sharedOwnerOpts);
+  }
+  if (searchNativeFiles === undefined) {
+    searchNativeFiles = customNativeCatalog ? null : createNativeFileSearcher(sharedOwnerOpts);
+  }
   const bgTaskController = backgroundTaskController !== undefined
     ? backgroundTaskController
     : (customNativeCatalog ? null : createNativeBackgroundTaskController(sharedOwnerOpts));
@@ -599,7 +621,11 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   const replays = new Map(), pendingDesktopCancels = new Map();
   const connections = new Map(), allClients = new Set(), stoppingClients = new WeakSet();
   const nativeStates = new Map(), settledIdleSignatures = new Map(), runningTaskSignatures = new Map();
-  let pollTimer, stepPollTimer, summaryStream = null, summaryStreamOwnerKey = null, summaryRefreshDebounce = null;
+  let pollTimer, stepPollTimer, stepPollTimerIntervalMs = null, summaryStream = null, summaryStreamOwnerKey = null, summaryRefreshDebounce = null;
+  let summaryReconnectTimer = null, summaryReconnectAttempt = 0;
+  const agentStateStreams = new Map();
+  let agentStatePushDebounce = null;
+  let agentStateStreamUnsupported = false;
   let lastPollFailure, stepPollInFlight = false;
   let catalogRefresh, catalogRefreshedAt = 0;
   let storageRead = false, storageFailure, shuttingDown = false;
@@ -617,6 +643,53 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       fs.writeFileSync(tmp, json, {mode: 0o600});
       fs.renameSync(tmp, file);
     } catch (cause) { throw acpError('STORAGE_FAILED', 'Cannot save Antigravity session', 'persist', cause, {threadId: s.id}); }
+  }
+  function unpersist(s) {
+    const base = path.join(stateDir, createHash('sha256').update(s.id).digest('hex'));
+    for (const suffix of ['.json', '.projectless.json']) {
+      try { fs.unlinkSync(base + suffix); }
+      catch (cause) {
+        if (cause.code !== 'ENOENT') throw acpError('STORAGE_FAILED', 'Cannot remove persisted Antigravity session',
+          'unpersist', cause, {threadId: s.id});
+      }
+    }
+  }
+  function resolveForkStepIndexForTurn(s, lastTurnId) {
+    const turns = Array.isArray(s.turns) ? s.turns : [];
+    const idx = turns.findIndex(t => t && t.id === lastTurnId);
+    if (idx === -1) return null;
+    const targetTurn = turns[idx];
+    const nextTurn = idx + 1 < turns.length ? turns[idx + 1] : null;
+    const nextTurnStep = nextTurn ? parseStepTurnIndex(nextTurn.id) : null;
+    if (Number.isInteger(nextTurnStep) && nextTurnStep >= 0) return nextTurnStep;
+    let maxItemStep = null;
+    for (const item of Array.isArray(targetTurn.items) ? targetTurn.items : []) {
+      const m = typeof item?.id === 'string' ? /:step:(\d+):/.exec(item.id) : null;
+      if (m) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isInteger(parsed) && (maxItemStep == null || parsed > maxItemStep)) {
+          maxItemStep = parsed;
+        }
+      }
+    }
+    if (maxItemStep != null) return maxItemStep + 1;
+    const turnStartStep = parseStepTurnIndex(targetTurn.id);
+    return Number.isInteger(turnStartStep) && turnStartStep >= 0 ? turnStartStep + 1 : null;
+  }
+  function resolveRevertStepIndexForTurn(s, beforeTurnId) {
+    const turns = Array.isArray(s.turns) ? s.turns : [];
+    const targetTurn = turns.find(t => t && t.id === beforeTurnId);
+    if (!targetTurn) return null;
+    const turnStartStep = parseStepTurnIndex(targetTurn.id);
+    if (Number.isInteger(turnStartStep) && turnStartStep >= 0) return turnStartStep;
+    for (const item of Array.isArray(targetTurn.items) ? targetTurn.items : []) {
+      const m = typeof item?.id === 'string' ? /:step:(\d+):user$/.exec(item.id) : null;
+      if (m) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isInteger(parsed) && parsed >= 0) return parsed;
+      }
+    }
+    return null;
   }
   function persistLocation(s, previous) {
     persist(s);
@@ -769,13 +842,29 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           })),
         };
       } else {
-        method = w.interactionKind === 'filePermission' ? 'item/fileChange/requestApproval' : 'item/commandExecution/requestApproval';
+        const isCommandKind = w.interactionKind === 'runCommand' || w.interactionKind === 'sendCommandInput';
+        const isFileKind = w.interactionKind === 'filePermission';
+        method = isFileKind
+          ? 'item/fileChange/requestApproval'
+          : isCommandKind
+            ? 'item/commandExecution/requestApproval'
+            : 'item/tool/requestApproval';
+        const approvalPermissions = {
+          interactionKind: w.interactionKind,
+          ...(w.filePath ? {filePath: w.filePath} : {}),
+          ...(w.browserUrl ? {browserUrl: w.browserUrl} : {}),
+          ...(w.toolTarget ? {toolTarget: w.toolTarget} : {}),
+          ...(w.mcpServer ? {mcpServer: w.mcpServer} : {}),
+          ...(w.mcpTool ? {mcpTool: w.mcpTool} : {}),
+        };
         params = {
           threadId,
           turnId: desktopTurnId,
           itemId: `${desktopTurnId}:step:${w.stepIndex}`,
-          command: w.command || w.filePath || w.reason,
+          ...(isCommandKind && w.command ? {command: w.command} : {}),
+          ...(!isCommandKind && !isFileKind && w.toolTarget ? {command: w.toolTarget} : {}),
           reason: w.reason,
+          permissions: approvalPermissions,
           runtimeProvider: 'antigravity',
           desktopStepIndex: w.stepIndex,
         };
@@ -932,7 +1021,15 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       if (step.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
         const itemId = `${mirror.turnId}:step:${idx}:user`;
         if (!mirror.items.has(itemId)) {
-          const item = {id: itemId, type: 'userMessage', content: extractAgyUserInputContent(step.userInput)};
+          const stepClientId = typeof step.userInput?.clientMessageId === 'string' && step.userInput.clientMessageId.trim()
+            ? step.userInput.clientMessageId.trim()
+            : null;
+          const item = {
+            id: itemId,
+            type: 'userMessage',
+            content: extractAgyUserInputContent(step.userInput),
+            ...(stepClientId ? {clientId: stepClientId} : {}),
+          };
           mirror.items.set(itemId, item);
           emit('item/completed', {threadId, turnId: mirror.turnId, item: {...item}});
         }
@@ -1278,7 +1375,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       if (st?.type === 'active' && !active.has(id)) activeDesktopIds.push([id, st]);
     }
     if (!activeDesktopIds.length) {
-      if (stepPollTimer) { clearInterval(stepPollTimer); stepPollTimer = null; }
+      if (stepPollTimer) { clearInterval(stepPollTimer); stepPollTimer = null; stepPollTimerIntervalMs = null; }
+      closeAllAgentStateStreams();
       return;
     }
     stepPollInFlight = true;
@@ -1365,6 +1463,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
                   waitingSteps: [],
                 });
                 emit('thread/status/changed', {threadId: id, status: {type: 'idle'}});
+                closeAgentStateStream(id);
+                updateStepPollerCadence();
                 finalizeDesktopMirror(id, res.row.interrupted ? 'interrupted' : 'completed');
                 await syncHistory(s, {force: true}).catch(onError);
                 if (!res.row.interrupted && s.queued?.length) scheduleDrainQueue(id);
@@ -1405,18 +1505,128 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       stepPollInFlight = false;
     }
   }
-  function ensureStepPoller() {
-    if (!readNativeSteps || stepPollTimer || stepPollIntervalMs <= 0 || shuttingDown) return;
-    stepPollTimer = setInterval(() => { pollDesktopMirrorsOnce().catch(onError); }, stepPollIntervalMs);
+  function closeAgentStateStream(id) {
+    const entry = agentStateStreams.get(id);
+    if (!entry) return;
+    agentStateStreams.delete(id);
+    entry.stream?.close();
+  }
+  function closeAllAgentStateStreams() {
+    if (agentStatePushDebounce) { clearTimeout(agentStatePushDebounce); agentStatePushDebounce = null; }
+    for (const entry of agentStateStreams.values()) entry.stream?.close();
+    agentStateStreams.clear();
+  }
+  function scheduleAgentStatePushRefresh() {
+    if (shuttingDown || agentStatePushDebounce) return;
+    agentStatePushDebounce = setTimeout(() => {
+      agentStatePushDebounce = null;
+      if (shuttingDown) return;
+      pollDesktopMirrorsOnce().catch(onError);
+    }, 30);
+    agentStatePushDebounce.unref?.();
+  }
+  function desiredStepPollIntervalMs() {
+    if (stepPollIntervalMs <= 0) return 0;
+    let activeDesktopCount = 0;
+    let healthyStreamCount = 0;
+    for (const [id, st] of nativeStates) {
+      if (st?.type === 'active' && !active.has(id)) {
+        activeDesktopCount++;
+        if (agentStateStreams.get(id)?.healthy) healthyStreamCount++;
+      }
+    }
+    if (activeDesktopCount > 0 && activeDesktopCount === healthyStreamCount) {
+      return Math.max(stepPollIntervalMs * 5, 1800);
+    }
+    return stepPollIntervalMs;
+  }
+  function updateStepPollerCadence() {
+    if (!readNativeSteps || stepPollIntervalMs <= 0 || shuttingDown) return;
+    const targetMs = desiredStepPollIntervalMs();
+    if (stepPollTimer && stepPollTimerIntervalMs === targetMs) return;
+    if (stepPollTimer) { clearInterval(stepPollTimer); stepPollTimer = null; stepPollTimerIntervalMs = null; }
+    stepPollTimerIntervalMs = targetMs;
+    stepPollTimer = setInterval(() => { pollDesktopMirrorsOnce().catch(onError); }, targetMs);
     stepPollTimer.unref?.();
   }
-  function closeSummaryStream() {
+  async function syncActiveAgentStateStreams() {
+    if (!managedLs || shuttingDown || customNativeCatalog || agentStateStreamUnsupported) return;
+    const activeDesktopIds = new Set();
+    for (const [id, st] of nativeStates) {
+      if (st?.type === 'active' && !active.has(id)) activeDesktopIds.add(id);
+    }
+    for (const id of [...agentStateStreams.keys()]) {
+      if (!activeDesktopIds.has(id)) closeAgentStateStream(id);
+    }
+    if (!activeDesktopIds.size) return;
+    const owners = await managedLs.getOwners({allowStartPrivate: false, forCatalog: true}).catch(() => null);
+    if (shuttingDown || owners?.length !== 1) return;
+    const owner = owners[0];
+    const ownerKey = owner.pid + ':' + owner.httpPort;
+    for (const id of activeDesktopIds) {
+      const s = sessions.get(id);
+      if (!s?.nativeId) continue;
+      const existing = agentStateStreams.get(id);
+      if (existing && existing.ownerKey === ownerKey) continue;
+      closeAgentStateStream(id);
+      const entry = {ownerKey, healthy: false, stream: null};
+      const stream = subscribeOwnerAgentState(owner, s.nativeId, {
+        onMessage(message) {
+          if (agentStateStreams.get(id) !== entry) return;
+          if (!entry.healthy) {
+            entry.healthy = true;
+            updateStepPollerCadence();
+          }
+          if (message?.update) {
+            scheduleAgentStatePushRefresh();
+          }
+        },
+        onClose() {
+          if (agentStateStreams.get(id) === entry) {
+            agentStateStreams.delete(id);
+            updateStepPollerCadence();
+          }
+        },
+        onError(error) {
+          if (agentStateStreams.get(id) !== entry) return;
+          const status = error?.data?.httpStatus;
+          if (status === 404 || status === 405 || status === 501) {
+            agentStateStreamUnsupported = true;
+            closeAllAgentStateStreams();
+          } else {
+            agentStateStreams.delete(id);
+          }
+          updateStepPollerCadence();
+        },
+      });
+      entry.stream = stream;
+      agentStateStreams.set(id, entry);
+    }
+  }
+  function ensureStepPoller() {
+    if (!readNativeSteps || stepPollIntervalMs <= 0 || shuttingDown) return;
+    updateStepPollerCadence();
+    syncActiveAgentStateStreams().catch(() => {});
+  }
+  function closeSummaryStream({clearReconnect = true} = {}) {
     if (summaryRefreshDebounce) { clearTimeout(summaryRefreshDebounce); summaryRefreshDebounce = null; }
+    if (clearReconnect && summaryReconnectTimer) { clearTimeout(summaryReconnectTimer); summaryReconnectTimer = null; }
     const stream = summaryStream;
     summaryStream = null;
     summaryStreamOwnerKey = null;
     summaryIndex = null;
     stream?.close();
+  }
+  function scheduleSummaryStreamReconnect() {
+    if (shuttingDown || !managedLs || customNativeCatalog || summaryReconnectTimer) return;
+    const delayMs = Math.min(1000 * Math.pow(2, Math.min(summaryReconnectAttempt, 5)), 30_000);
+    summaryReconnectAttempt = Math.min(summaryReconnectAttempt + 1, 6);
+    summaryReconnectTimer = setTimeout(() => {
+      summaryReconnectTimer = null;
+      if (shuttingDown) return;
+      ensureSummaryStream().catch(onError);
+    }, delayMs);
+    summaryReconnectTimer.unref?.();
   }
   function scheduleStreamRefresh() {
     if (shuttingDown || summaryRefreshDebounce) return;
@@ -1444,6 +1654,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     const stream = subscribeOwnerSummaries(owner, {
       onMessage(message) {
         if (stream !== summaryStream) return;
+        summaryReconnectAttempt = 0;
         const {updates = {}, deletes = []} = message;
         if (!updates || typeof updates !== 'object' || Array.isArray(updates) || !Array.isArray(deletes)) {
           onError(acpError('PROTOCOL_ERROR', 'Invalid AGY summary update', 'antigravity/summary-stream'));
@@ -1456,7 +1667,10 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       },
       onClose() {
         ready();
-        if (stream === summaryStream) closeSummaryStream();
+        if (stream === summaryStream) {
+          closeSummaryStream({clearReconnect: false});
+          scheduleSummaryStreamReconnect();
+        }
       },
       onError(error) { if (stream === summaryStream) onError(error); },
     });
@@ -1475,6 +1689,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         }
       }
       closeSummaryStream();
+      closeAllAgentStateStreams();
+      agentStateStreamUnsupported = false;
+      summaryReconnectAttempt = 0;
       cachedNativeModelConfigs = cachedNativeModels = defaultNativeModelId = null;
       cachedNativeModelsAt = 0;
       scheduleStreamRefresh();
@@ -1866,13 +2083,22 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       if (step.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
         if (effectiveStartStep == null) effectiveStartStep = stepIdx;
         const turnId = `${threadId}:step:${stepIdx}`;
+        const stepClientId = typeof step.userInput?.clientMessageId === 'string' && step.userInput.clientMessageId.trim()
+          ? step.userInput.clientMessageId.trim()
+          : null;
         current = {
           id: turnId,
           status: 'completed',
           startedAt: stepCreatedAt,
           startedAtMs: stepCreatedAt,
           completedAt: stepCreatedAt,
-          items: [{id: `${turnId}:step:${stepIdx}:user`, type: 'userMessage', content: extractAgyUserInputContent(step.userInput), ...(stepCreatedAt != null ? {startedAtMs: stepCreatedAt} : {})}],
+          items: [{
+            id: `${turnId}:step:${stepIdx}:user`,
+            type: 'userMessage',
+            content: extractAgyUserInputContent(step.userInput),
+            ...(stepClientId ? {clientId: stepClientId} : {}),
+            ...(stepCreatedAt != null ? {startedAtMs: stepCreatedAt} : {}),
+          }],
         };
         turns.push(current);
         noteStepEnd(current, step);
@@ -2671,7 +2897,16 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         const turnId = `${id}:step:${turnStepOffset}`;
         predictor.invalidate(id, turnId);
         const userItemId = `${turnId}:step:${turnStepOffset}:user`;
-        const userItem = {id: userItemId, type: 'userMessage', content: userContent, startedAtMs: nowMs};
+        const turnClientId = typeof params.clientUserMessageId === 'string' && params.clientUserMessageId.trim()
+          ? params.clientUserMessageId.trim()
+          : null;
+        const userItem = {
+          id: userItemId,
+          type: 'userMessage',
+          content: userContent,
+          startedAtMs: nowMs,
+          ...(turnClientId ? {clientId: turnClientId} : {}),
+        };
         const mirror = {
           baseOffset: turnStepOffset,
           fetchOffset: turnStepOffset + 1,
@@ -3039,7 +3274,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   function page(s, params, items) {
     const omitItems = !items && params?.itemsView === 'notLoaded';
     const includeSummary = !items && (omitItems || params?.itemsView === 'summary');
-    const rows = buildOrderedPageRows(s, items, omitItems, includeSummary);
+    const rawRows = buildOrderedPageRows(s, items, omitItems, includeSummary);
+    const turnFilter = items && typeof params?.turnId === 'string' && params.turnId.trim() ? params.turnId.trim() : null;
+    const rows = turnFilter ? rawRows.filter(row => row.turnId === turnFilter) : rawRows;
     const key = row => items ? `${row.turnId}/${row.item.id}` : row.id;
     const descending = params.sortDirection !== 'asc';
     const ordered = descending ? [...rows].reverse() : rows;
@@ -3053,7 +3290,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     const limit = Math.max(1, Math.min(Number(params.limit) || 30, 200));
     const baseSliceEnd = Math.min(ordered.length, offset + limit);
     let sliceEnd = baseSliceEnd;
-    if (items && descending && sliceEnd > offset + 1) {
+    if (items && descending && !turnFilter && sliceEnd > offset + 1) {
       const targetBytes = 384 * 1024;
       const maxDialogueTurns = 3;
       const maxScanEnd = Math.min(ordered.length, Math.max(baseSliceEnd, offset + 240));
@@ -3083,13 +3320,13 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       sliceEnd = offset + Math.max(1, count);
     }
     const data = ordered.slice(offset, sliceEnd);
-    const hasMoreOlderWindow = descending && Number.isInteger(s.loadedStartStep) && s.loadedStartStep > 0;
+    const hasMoreOlderWindow = descending && !turnFilter && Number.isInteger(s.loadedStartStep) && s.loadedStartStep > 0;
     const hasMore = offset + data.length < ordered.length || (hasMoreOlderWindow && data.length > 0);
     return {data, nextCursor: hasMore ? `${s.id}/${items ? 'items' : 'turns'}/${descending ? 'desc' : 'asc'}/${key(data.at(-1))}` : null};
   }
   function shouldHandleRequest(request) {
-    // Files, Git, terminals and project discovery belong to the shared host service.
-    if (/^(workspace|git|terminal|project)\//.test(request?.method || '')) return false;
+    // Files, Git, terminals, project discovery, and idempotent message edit receipts belong to shared host handlers.
+    if (/^(workspace|git|terminal|project|remodex\/message)\//.test(request?.method || '')) return false;
     return request?.method?.startsWith('remodex/antigravity/') ||
       (request?.method === 'thread/generateTitle' && request.params?.model?.startsWith(MODEL_PREFIX)) ||
       (request?.method === 'thread/start' && (request.params?.runtimeProvider === 'antigravity' || request.params?.model?.startsWith(MODEL_PREFIX))) ||
@@ -3098,6 +3335,31 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   async function handleRequest({method, params = {}, _originalInput = null}) {
     if (method === 'remodex/antigravity/models') return account.models();
     if (method === 'remodex/antigravity/account/read') return account.status();
+    if (method === 'remodex/antigravity/autocomplete/list') {
+      if (!readNativeAutocomplete) {
+        return {commands: [], skills: [], rules: []};
+      }
+      readStorage();
+      const targetId = params.threadId || params.id || params.conversationId || null;
+      const session = targetId ? sessions.get(targetId) : null;
+      const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : (session?.cwd || null);
+      return readNativeAutocomplete({sessionId: session?.nativeId || null, cwd});
+    }
+    if (method === 'remodex/antigravity/files/search') {
+      if (!searchNativeFiles) {
+        throw acpError('UNSUPPORTED_OPERATION', 'Antigravity native file search requires language_server support', method, undefined, {notSubmitted: true});
+      }
+      readStorage();
+      const targetId = params.threadId || params.id || params.conversationId || null;
+      const session = targetId ? sessions.get(targetId) : null;
+      const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : (session?.cwd || null);
+      return searchNativeFiles({
+        query: typeof params.query === 'string' ? params.query : '',
+        cwd,
+        sessionId: session?.nativeId || null,
+        maxResults: params.maxResults,
+      });
+    }
     readStorage();
     if (method === 'thread/start') {
       if (managedLs && params.model) resolveDesktopPlanModel(await ensureNativeModelConfigs(), params.model);
@@ -3145,7 +3407,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           (nativeStates.get(id)?.type === 'active' || sessions.get(id)?.historyVersion == null))
       )
     );
-    if (['thread/read', 'thread/resume', 'thread/items/list', 'thread/turns/list', 'turn/start', 'thread/settings/update', 'thread/archive'].includes(method) && !active.has(id)) {
+    if (['thread/read', 'thread/resume', 'thread/items/list', 'thread/turns/list', 'turn/start', 'thread/settings/update', 'thread/archive', 'thread/delete', 'thread/fork', 'thread/revert'].includes(method) && !active.has(id)) {
       await refreshThreadCatalog({force: needsFreshCatalog});
     }
     if (method === 'composer/prediction/read' && !active.has(id)) {
@@ -3162,6 +3424,17 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     }
     const s = sessions.get(id);
     if (!s) throw acpError('UNKNOWN_SESSION', 'Antigravity session was not found on this host', method);
+    if (method === 'remodex/antigravity/artifacts/read') {
+      if (!readNativeArtifacts) {
+        throw acpError('UNSUPPORTED_OPERATION', 'Reading Antigravity artifacts requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
+      }
+      let stepIndex = Number.isInteger(params.stepIndex) && params.stepIndex >= 0 ? params.stepIndex : null;
+      if (stepIndex == null && typeof params.turnId === 'string' && params.turnId.trim()) {
+        stepIndex = parseStepTurnIndex(params.turnId.trim());
+      }
+      const data = await readNativeArtifacts(s.nativeId, {stepIndex});
+      return {threadId: id, ...data};
+    }
     if (method === 'remodex/antigravity/backgroundTasks/read') {
       if (!active.has(id)) {
         await refreshThreadCatalog({force: true}).catch(() => {});
@@ -3429,8 +3702,14 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           for (const [requestId, p] of approvals) if (p.threadId === id) emit(p.message.method, p.message.params, requestId);
           for (const [requestId, p] of desktopApprovals) if (p.threadId === id && !p.submitting) emit(p.message.method, p.message.params, requestId);
         }
-        return {thread: thread(s, params.excludeTurns !== true && params.includeTurns !== false),
-          ...(s.readState ? {readState: s.readState} : {})};
+        const t = thread(s, params.excludeTurns !== true && params.includeTurns !== false);
+        return {
+          thread: t,
+          model: t.model,
+          ...(s.projectless ? {} : {cwd: s.cwd}),
+          ...executionFields(s),
+          ...(s.readState ? {readState: s.readState} : {}),
+        };
       }
       if (method === 'thread/items/list' || method === 'thread/turns/list') return page(s, params, method === 'thread/items/list');
       if (method === 'thread/generateTitle') {
@@ -3452,6 +3731,141 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         }
         s.archived = method === 'thread/archive'; persist(s);
         emit(s.archived ? 'thread/archived' : 'thread/unarchived', {threadId: id}); return {};
+      }
+      if (method === 'thread/delete') {
+        if (thread(s).status.type === 'active') {
+          throw acpError('SESSION_BUSY', 'Stop the active Antigravity turn before deleting', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (!deleteNativeSession) {
+          throw acpError('UNSUPPORTED_OPERATION', 'Deleting Antigravity chats requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        await deleteNativeSession(s.nativeId);
+        closeAgentStateStream(id);
+        const existingClient = connections.get(id);
+        connections.delete(id);
+        loaded.delete(id);
+        if (existingClient) {
+          closeClient(existingClient).catch(() => {});
+        }
+        sessions.delete(id);
+        nativeStates.delete(id);
+        desktopMirrors.delete(id);
+        finalizedMirrors.delete(id);
+        settledIdleSignatures.delete(id);
+        runningTaskSignatures.delete(id);
+        replays.delete(id);
+        pendingDesktopCancels.delete(id);
+        predictor.invalidate(id);
+        try {
+          unpersist(s);
+        } catch (cleanupError) {
+          onError(cleanupError);
+        }
+        emit('thread/deleted', {threadId: id});
+        return {deleted: true, threadId: id};
+      }
+      if (method === 'thread/fork') {
+        if (thread(s).status.type === 'active') {
+          throw acpError('SESSION_BUSY', 'Stop the active Antigravity turn before forking', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (s.archived) {
+          throw acpError('SESSION_ARCHIVED', 'Restore this Antigravity chat before forking', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (!forkNativeSession) {
+          throw acpError('UNSUPPORTED_OPERATION', 'Forking Antigravity chats requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        const lastTurnId = typeof params.lastTurnId === 'string' && params.lastTurnId.trim() ? params.lastTurnId.trim() : null;
+        let forkAtStepIndex = null;
+        if (lastTurnId) {
+          if (s.loadedStartStep == null || s.loadedStartStep > 0 || !Array.isArray(s.turns) || !s.turns.length) {
+            await syncHistory(s, {force: false, requireFull: true});
+          }
+          forkAtStepIndex = resolveForkStepIndexForTurn(s, lastTurnId);
+          if (!Number.isInteger(forkAtStepIndex) || forkAtStepIndex < 0) {
+            throw acpError('FORK_TURN_NOT_FOUND', 'Could not locate the requested Antigravity turn to fork from', method, undefined, {
+              threadId: id, lastTurnId, notSubmitted: true,
+            });
+          }
+        }
+        const forked = await forkNativeSession(s.nativeId, {
+          cwd: s.cwd || null,
+          forkAtStepIndex,
+        });
+        const newId = idPrefix + forked.sessionId;
+        const now = Date.now();
+        const forkedCwd = forked.cwd ?? s.cwd ?? null;
+        const next = {
+          version: 1,
+          id: newId,
+          nativeId: forked.sessionId,
+          cwd: forkedCwd,
+          ...(forkedCwd === null ? {projectless: true} : {}),
+          title: s.title || 'New chat',
+          createdAt: now,
+          updatedAt: now,
+          visitedAt: now,
+          turns: [],
+          model: s.model || null,
+          accessMode: s.accessMode || 'on-request',
+          imported: true,
+          createdFromPhone: true,
+          forkedFromThreadId: id,
+        };
+        sessions.set(newId, next);
+        nativeStates.set(newId, {type: 'idle', nativeStatus: 'CASCADE_RUN_STATUS_IDLE'});
+        persist(next);
+        emit('thread/started', {thread: thread(next)});
+        return {thread: thread(next)};
+      }
+      if (method === 'thread/revert') {
+        if (thread(s).status.type === 'active') {
+          throw acpError('SESSION_BUSY', 'Stop the active Antigravity turn before reverting', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (s.archived) {
+          throw acpError('SESSION_ARCHIVED', 'Restore this Antigravity chat before reverting', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (!revertNativeSession) {
+          throw acpError('UNSUPPORTED_OPERATION', 'Reverting Antigravity turns requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        const beforeTurnId = typeof params.beforeTurnId === 'string' && params.beforeTurnId.trim() ? params.beforeTurnId.trim() : null;
+        if (!beforeTurnId) {
+          throw acpError('INVALID_INPUT', 'Missing beforeTurnId for Antigravity revert', method, undefined, {threadId: id, notSubmitted: true});
+        }
+        if (s.loadedStartStep == null || !Array.isArray(s.turns) || !s.turns.some(t => t && t.id === beforeTurnId)) {
+          await syncHistory(s, {force: true, requireFull: true});
+        }
+        const stepIndex = resolveRevertStepIndexForTurn(s, beforeTurnId);
+        if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+          throw acpError('REVERT_TURN_NOT_FOUND', 'Could not locate the requested Antigravity turn to revert', method, undefined, {
+            threadId: id, beforeTurnId, notSubmitted: true,
+          });
+        }
+        const result = await revertNativeSession(s.nativeId, {
+          stepIndex,
+          conversationOnly: params.conversationOnly === true,
+        });
+        desktopMirrors.delete(id);
+        finalizedMirrors.delete(id);
+        settledIdleSignatures.delete(id);
+        predictor.invalidate(id);
+        const targetIdx = Array.isArray(s.turns) ? s.turns.findIndex(t => t && t.id === beforeTurnId) : -1;
+        if (targetIdx >= 0) {
+          s.turns = s.turns.slice(0, targetIdx);
+        }
+        s.historyVersion = null;
+        s.updatedAt = Date.now();
+        const prevState = nativeStates.get(id);
+        nativeStates.set(id, {
+          ...(prevState || {}),
+          type: 'idle',
+          nativeStatus: 'CASCADE_RUN_STATUS_IDLE',
+          stepCount: stepIndex,
+          lastUserInputStepIndex: Math.max(-1, stepIndex - 1),
+          waitingSteps: [],
+        });
+        persist(s);
+        await syncHistory(s, {force: true}).catch(() => {});
+        return {reverted: true, threadId: id, beforeTurnId, stepIndex, ...(result?.sentAsPrompt != null ? {sentAsPrompt: result.sentAsPrompt} : {})};
       }
       if (method === 'thread/settings/update') {
         if (active.has(id)) throw acpError('SESSION_BUSY', 'Antigravity already has a running turn', method);
@@ -3511,7 +3925,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     async shutdown() {
       shuttingDown = true;
       if (pollTimer) clearInterval(pollTimer);
-      if (stepPollTimer) clearInterval(stepPollTimer);
+      if (stepPollTimer) { clearInterval(stepPollTimer); stepPollTimer = null; stepPollTimerIntervalMs = null; }
+      closeAllAgentStateStreams();
       closeSummaryStream();
       for (const state of active.values()) state.cancelSource ||= 'system_shutdown';
       await Promise.all([...allClients].map(c => closeClient(c)));
@@ -3548,13 +3963,14 @@ function createAntigravityRuntime(options = {}) {
   const owner = request => {
     const id = request?.params?.threadId || request?.params?.id || request?.params?.conversationId;
     if (desktop?.handlesThreadId(id)) return desktop;
+    if (desktop && !id && ['remodex/antigravity/autocomplete/list', 'remodex/antigravity/files/search'].includes(request?.method)) return desktop;
     if (desktop && !id && request?.method === 'thread/generateTitle' && request.params?.model?.startsWith(MODEL_PREFIX)) return desktop;
     if (desktop && request?.method === 'thread/start' && (!cli || request?.params?.runtimeSource !== 'cli')) return desktop;
     return cli || desktop;
   };
   return {
     handlesThreadId: id => sources.some(s => s.handlesThreadId(id)),
-    shouldHandleRequest: req => primary ? primary.shouldHandleRequest(req) : false,
+    shouldHandleRequest: req => sources.some(s => s.shouldHandleRequest(req)),
     async handleRequest(request) {
       const id = request?.params?.threadId || request?.params?.id || request?.params?.conversationId;
       if (hidden.has(id)) throw acpError('SESSION_EXCLUDED', 'This Antigravity session is excluded from mobile synchronization', request.method, undefined, {threadId: id, notSubmitted: true});

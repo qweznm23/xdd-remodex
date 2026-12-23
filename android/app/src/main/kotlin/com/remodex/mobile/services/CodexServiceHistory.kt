@@ -6,6 +6,7 @@ import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.core.model.ThreadHistoryPaginationState
 import com.remodex.mobile.core.model.isExplicitServerThreadMissing
+import com.remodex.mobile.data.ChatReadBoundary
 import com.remodex.mobile.data.ThreadHistoryDecoder
 import com.remodex.mobile.data.RunningThreadRefreshPolicy
 import com.remodex.mobile.data.ThreadTurnRecovery
@@ -37,7 +38,9 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
     val ticket = loadingHistory.begin(tid, replaceInFlight) ?: return
     val replacement = sourceReplacements[tid]
     val reversion = historyReversions[tid]
-    val existingConfirmedKeys = messagesByThread.value[tid].orEmpty().mapNotNull { m ->
+    val baseline = messagesByThread.value[tid].orEmpty()
+    val chatBoundary = if (tid.startsWith("antigravity:")) null else ChatReadBoundary(baseline)
+    val existingConfirmedKeys = baseline.mapNotNull { m ->
         if (m.deliveryState != com.remodex.mobile.core.model.CodexMessageDeliveryState.confirmed || m.isStreaming) return@mapNotNull null
         val tId = m.turnId?.takeIf { it.isNotBlank() && !it.startsWith("ipc-turn-") } ?: return@mapNotNull null
         val iId = m.itemId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -113,7 +116,7 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
             // Manual refresh or a discontinuous local cache must rebuild cleanly from the
             // latest authoritative server window (preserving pending/streaming live rows)
             // instead of retaining stale/out-of-order confirmed cache rows.
-            messageTimelineStore.replaceDiscontinuousHistory(tid, messages, ::requireCurrentRequest)
+            messageTimelineStore.replaceDiscontinuousHistory(tid, messages, chatBoundary, ::requireCurrentRequest)
         } else if (messages.isNotEmpty()) messageTimelineStore.mergeThreadHistory(
             tid, messages, isItemPage = page.itemPage, requireCurrentRequest = ::requireCurrentRequest,
         )
@@ -451,7 +454,7 @@ internal suspend fun CodexService.catchUpThreadAfterSelectionOrReconnect(threadI
         // History already preserves the original error and leaves its cursor retryable.
         false
     }
-    if (refreshed && !isRunning) {
+    if ((refreshed && !isRunning) || (!refreshed && history && !threadRuntimeSelection.hasTier(tid))) {
         // Read has no serviceTier. Recover idle settings after publishing the first
         // page: opening a large conversation must not wait for this metadata resume.
         // Serial reads also keep a partial history snapshot from racing the full settings.

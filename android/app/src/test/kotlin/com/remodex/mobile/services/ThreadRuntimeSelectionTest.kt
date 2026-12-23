@@ -143,4 +143,40 @@ class ThreadRuntimeSelectionTest {
         assertEquals("high", outgoing.reasoningEffort)
     }
 
+
+    @Test fun partialBridgeRowKeepsNativeSpeedAndExplicitStandardWins() {
+        val state = selection()
+        val model = ThreadModelSelection("gpt-6-astra", "high")
+        val partial = fields("""{"epoch":"owner","revision":1,"updatedAt":1,"model":"gpt-6-astra"}""")
+        val native = fields("""{"serviceTier":"priority","reasoningEffort":"low"}""")
+        assertEquals(true, state.observeResume("a", model, native, partial, 0))
+        state.confirm("a", model, partial)
+        assertEquals(true, state.fastTier("a"))
+        assertEquals(true, state.hasTier("a"))
+        assertEquals(false, state.hasTier("b"))
+        val standard = fields("""{"epoch":"owner","revision":2,"updatedAt":2,"serviceTier":null}""")
+        state.observeResume("a", model, native, standard, state.snapshotVersion("a"))
+        state.confirm("a", model, standard)
+        assertEquals(false, state.fastTier("a"))
+        assertEquals(true, state.hasTier("a"))
+        assertEquals(false, state.observeResume("a", model, native, partial, state.snapshotVersion("a")))
+        assertEquals(false, state.fastTier("a"))
+    }
+
+    @Test fun delayedResumeAndUnknownSpeedsDoNotClearFast() {
+        val state = selection()
+        val model = ThreadModelSelection("gpt-6-astra", "high")
+        val standard = fields("""{"serviceTier":"default"}""")
+        state.observeResume("a", model, fields("""{"serviceTier":"other"}"""), null, 0)
+        assertEquals(false, state.hasTier("a"))
+        val before = state.snapshotVersion("a")
+        state.selectTier("a", true)
+        assertEquals(false, state.observeResume("a", model, standard, emptyMap(), before))
+        state.observeResume("a", model, fields("""{"serviceTier":42}"""), null, state.snapshotVersion("a"))
+        assertEquals(true, state.fastTier("a"))
+        state.observeResume("a", model, standard, null, state.snapshotVersion("a"))
+        assertEquals(false, state.fastTier("a"))
+        state.observeResume("a", model, fields("""{"service_tier":"fast"}"""), null, state.snapshotVersion("a"))
+        assertEquals(true, state.fastTier("a"))
+    }
 }

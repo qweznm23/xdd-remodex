@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import com.remodex.mobile.ui.theme.conversationColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -92,17 +94,41 @@ private fun FillPredictionButton(onClick: () -> Unit, label: String, modifier: M
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComposerPredictionSheet(text: String, onClose: () -> Unit, onFill: () -> Unit, fillEnabled: Boolean = true) {
-    RemodexModalBottomSheet(onDismissRequest = onClose, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.82f)
-            .padding(start = 20.dp, end = 20.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PredictionHeading()
-                IconButton(onClick = LocalSheetClose.current) { Icon(Icons.Default.Close, stringResource(R.string.turn_preview_close)) }
+    val scrollState = rememberScrollState()
+    RemodexModalBottomSheet(
+        onDismissRequest = onClose,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.prediction_heading),
+            headerLeading = {
+                Icon(Icons.Outlined.Lightbulb, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.conversationColors().inputHint)
+            },
+            showHeaderDivider = scrollState.value > 0,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    FillPredictionButton(onFill, stringResource(R.string.prediction_fill), enabled = fillEnabled)
+                }
+            },
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.conversationColors().inputText,
+                    )
+                }
             }
-            Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                SelectionContainer { Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.conversationColors().inputText) }
-            }
-            FillPredictionButton(onFill, stringResource(R.string.prediction_fill), Modifier.align(Alignment.End), enabled = fillEnabled)
         }
     }
 }

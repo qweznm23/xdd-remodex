@@ -788,7 +788,15 @@ function startBridge({
   );
   const messageEditor = require("./message-edit").createMessageEditor(
     path.join(resolveRemodexStateDir(), "message-edits", runtimeKey),
-    (method, params) => sendCodexRequest(method, params, {timeoutMs: 60_000}),
+    (method, params) => {
+      if (antigravityRuntime.handlesThreadId(params?.threadId)) {
+        const req = { method, params };
+        return method === "turn/start"
+          ? inlineUploadedTurnImages(req, undefined, {includeDescription: true}).then(inlined => antigravityRuntime.handleRequest(inlined))
+          : antigravityRuntime.handleRequest(req);
+      }
+      return sendCodexRequest(method, params, {timeoutMs: 60_000});
+    },
     async input => config.codexEndpoint && !config.codexEndpoint.startsWith("ws+unix:")
       ? (await inlineUploadedTurnImages({method: "turn/start", params: {input}})).params.input : input,
   );
@@ -1683,6 +1691,21 @@ function startBridge({
         .then(result => sendApplicationResponse(JSON.stringify({id, result})),
           error => sendApplicationResponse(JSON.stringify({id, error: {code: -32000, message: error.message,
             data: {stage: method, diagnostic: downloadErrorDiagnostic(error)}}})));
+      return;
+    }
+    if (parsedMessage?.method === "remodex/localhost/proxyFetch" && parsedMessage.id != null) {
+      const {id, method, params} = parsedMessage;
+      require("./localhost-preview").proxyLocalhostFetch(params)
+        .then(result => sendApplicationResponse(JSON.stringify({id, result})),
+          error => sendApplicationResponse(JSON.stringify({id, error: {
+            code: Number.isInteger(error.code) ? error.code : -32000,
+            message: error.message,
+            data: {
+              ...(error?.data && typeof error.data === "object" ? error.data : {}),
+              stage: error?.data?.stage || method,
+              diagnostic: downloadErrorDiagnostic(error),
+            },
+          }})));
       return;
     }
     if (handleBridgeManagedAccountRequest(rawMessage, sendApplicationResponse, parsedMessage)) {
@@ -3283,6 +3306,18 @@ function disableUnsupportedReasoningSummaryForTurnStart(rawMessage) {
   });
 }
 
+// The old Android question responder issues a minimal turn/start with a
+// name-based (v3) message ID. It has no speed selector. Both async replies
+// and historical free-text replies must inherit the thread's current settings.
+function isLegacyQuestionReply(params) {
+  return typeof params.clientUserMessageId === "string"
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(params.clientUserMessageId)
+    && typeof params.threadId === "string"
+    && Object.keys(params).every(key => ["threadId", "clientUserMessageId", "input"].includes(key))
+    && Array.isArray(params.input) && params.input.length === 1
+    && params.input[0]?.type === "text" && typeof params.input[0].text === "string";
+}
+
 // Upgrade the old phone wire convention once at ingress. Internally an omitted
 // speed always inherits; modern clients distinguish that from explicit Standard.
 function normalizePhoneRuntimeRequest(rawMessage) {
@@ -3291,7 +3326,7 @@ function normalizePhoneRuntimeRequest(rawMessage) {
     || !parsed.params || typeof parsed.params !== "object") return rawMessage;
   const params = { ...parsed.params };
   if (parsed.method === "turn/start" && params.remodexRuntimeSettingsVersion !== 2
-    && !hasOwn(params, "serviceTier") && !hasOwn(params, "service_tier")) {
+    && !hasOwn(params, "serviceTier") && !hasOwn(params, "service_tier") && !isLegacyQuestionReply(params)) {
     params.serviceTier = "default";
   }
   delete params.remodexRuntimeSettingsVersion;

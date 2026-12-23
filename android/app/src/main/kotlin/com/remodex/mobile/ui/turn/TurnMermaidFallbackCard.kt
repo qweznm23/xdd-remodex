@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.ui.theme.RemodexPreviewDialog
+import com.remodex.mobile.ui.theme.isAgentLightChrome
 import androidx.compose.ui.window.DialogProperties
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.TurnTimelineCacheKey
@@ -114,7 +115,7 @@ internal fun TurnMermaidFallbackCard(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val previewState = remember(code) { TurnMermaidWebViewState() }
-    val darkMode = isSystemInDarkTheme()
+    val darkMode = !isAgentLightChrome()
     var showPreview by remember(code) { mutableStateOf(false) }
 
     DisposableEffect(previewState) {

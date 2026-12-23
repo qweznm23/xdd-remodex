@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
 import com.remodex.mobile.services.*
 import com.remodex.mobile.ui.theme.CodeFontFamily
+import com.remodex.mobile.ui.theme.isAgentLightChrome
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -147,9 +148,19 @@ private fun ArchiveMemberDialog(
                     failure = error
                 }
                 content != null && markdown -> MarkdownFilePreview(content, file.path, "archive_markdown_${entry.index}", showSource)
-                content != null -> SelectionContainer(Modifier.fillMaxSize()) {
-                    Text(content, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = CodeFontFamily))
+                content != null -> {
+                    val isDark = !isAgentLightChrome()
+                    val lang = remember(entry.name) { CodeSyntaxHighlighter.detectLanguageFromPath(entry.name) }
+                    val highlighted = remember(content, lang, isDark) {
+                        CodeSyntaxHighlighter.highlight(content, lang, isDark)
+                    }
+                    SelectionContainer(Modifier.fillMaxSize()) {
+                        Text(
+                            text = highlighted,
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = CodeFontFamily),
+                        )
+                    }
                 }
                 else -> CircularProgressIndicator()
             }

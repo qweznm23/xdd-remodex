@@ -102,7 +102,7 @@ internal fun List<CodexMessage>.toTimelineListItems(
             var j = i
             while (j + 1 < visibleMessages.size) {
                 val next = visibleMessages[j + 1]
-                if (next.role == CodexMessageRole.system && next.kind == kind) {
+                if (next.role == CodexMessageRole.system && next.kind == kind && next.turnId == msg.turnId) {
                     j++
                 } else {
                     break
@@ -356,37 +356,18 @@ private fun List<TimelineListItem>.collapseAssistantWorkGroups(
             val isAntigravityTurn = itemsForTurn.any { entry ->
                 entry.messages.any { it.threadId.startsWith("antigravity:") }
             }
-            if (isAntigravityTurn) {
-                val isActiveTurn =
-                    itemsForTurn.firstOrNull()?.turnKey == excludedTurnKey ||
-                        itemsForTurn.lastAssistantChatMessageOrNull()?.isStreaming == true
-                collapseAntigravitySystemWorkSegments(
-                    itemsForTurn = itemsForTurn,
-                    activeOnlyTools = isActiveTurn,
-                    hiddenIndexes = hiddenIndexes,
-                    workGroupsByInsertIndex = workGroupsByInsertIndex,
-                )
-                return@forEach
-            }
-            if (itemsForTurn.firstOrNull()?.turnKey == excludedTurnKey) {
-                return@forEach
-            }
-            val finalAssistantMessage = itemsForTurn.lastAssistantChatMessageOrNull() ?: return@forEach
-            if (finalAssistantMessage.isStreaming) {
-                return@forEach
-            }
-            val hiddenItems =
-                itemsForTurn.filter { item ->
-                    finalAssistantMessage.id !in item.messages.map { it.id } &&
-                        item.item.isAssistantWorkItem() && item.messages.none { it.structuredUserInputRequest != null || it.attachments.isNotEmpty() || it.text.contains("![") }
-                }
-            if (hiddenItems.isEmpty()) return@forEach
-            hiddenIndexes += hiddenItems.map { it.index }
-            workGroupsByInsertIndex[hiddenItems.first().index] =
-                TimelineListItem.AssistantWorkGroup(
-                    groupKey = "assistant-work-${itemsForTurn.first().groupKey}",
-                    detailItems = hiddenItems.map { it.item },
-                )
+            val lastReply = itemsForTurn.lastAssistantChatMessageOrNull()
+            val active = itemsForTurn.first().turnKey == excludedTurnKey || lastReply?.isStreaming == true
+            // A Codex turn can span multiple user inputs. A later reply never supersedes
+            // earlier prose. Keep active tools live and fold only adjacent tool records.
+            if (!isAntigravityTurn && (active || lastReply == null)) return@forEach
+            collapseSystemWorkSegments(
+                itemsForTurn = itemsForTurn,
+                antigravity = isAntigravityTurn,
+                active = active,
+                hiddenIndexes = hiddenIndexes,
+                workGroupsByInsertIndex = workGroupsByInsertIndex,
+            )
         }
     if (hiddenIndexes.isEmpty()) return this
     val out = ArrayList<TimelineListItem>(size)
@@ -468,55 +449,33 @@ private fun TimelineListItem.timelineMessages(): List<CodexMessage> =
         is TimelineListItem.FileChangeGroup -> messages
     }
 
-private fun CodexMessage.isCollapsibleAssistantWork(): Boolean =
-    when (kind) {
-        CodexMessageKind.plan -> false
-        CodexMessageKind.thinking -> reasoningSummary.isNotEmpty()
-        else ->
-            role == CodexMessageRole.assistant ||
-                role == CodexMessageRole.system
-    }
-
-private fun TimelineListItem.isAssistantWorkItem(): Boolean =
-    timelineMessages().any { it.isCollapsibleAssistantWork() }
-
-private fun TimelineListItem.isActiveToolWorkItem(): Boolean =
-    when (this) {
-        is TimelineListItem.CommandExecutionGroup,
-        is TimelineListItem.FileChangeGroup,
-        -> true
-        is TimelineListItem.Single ->
-            message.role == CodexMessageRole.system &&
-                (message.kind == CodexMessageKind.commandExecution || message.kind == CodexMessageKind.fileChange)
-        else -> false
-    }
-
-/**
- * Antigravity emits multiple user-facing assistant chat replies within one step turn (e.g. progress
- * updates, main report, and follow-up confirmation). Never fold assistant chat replies into work
- * details; collapse only contiguous system tool/thinking runs in-place so prose stays visible and
- * chronological order is preserved.
- */
-private fun collapseAntigravitySystemWorkSegments(
+private fun collapseSystemWorkSegments(
     itemsForTurn: List<IndexedTurnItem>,
-    activeOnlyTools: Boolean,
+    antigravity: Boolean,
+    active: Boolean,
     hiddenIndexes: MutableSet<Int>,
     workGroupsByInsertIndex: MutableMap<Int, TimelineListItem.AssistantWorkGroup>,
 ) {
-    fun IndexedTurnItem.isFoldableSystemWork(): Boolean {
-        if (messages.any { it.structuredUserInputRequest != null || it.attachments.isNotEmpty() || it.text.contains("![") }) {
-            return false
-        }
-        return if (activeOnlyTools) {
-            item.isActiveToolWorkItem()
-        } else {
-            item.timelineMessages().all { it.role == CodexMessageRole.system } && item.isAssistantWorkItem()
-        }
+    fun IndexedTurnItem.isFoldableSystemWork(): Boolean = messages.all { message ->
+        message.role == CodexMessageRole.system && message.structuredUserInputRequest == null &&
+            message.attachments.isEmpty() && !message.text.contains("![") &&
+            when (message.kind) {
+                CodexMessageKind.commandExecution, CodexMessageKind.fileChange -> true
+                CodexMessageKind.subagentAction -> !active
+                CodexMessageKind.thinking -> antigravity && !active && message.reasoningSummary.isNotEmpty()
+                CodexMessageKind.chat -> antigravity && !active
+                else -> false
+            }
     }
 
     val segments = mutableListOf<List<IndexedTurnItem>>()
     var current = mutableListOf<IndexedTurnItem>()
     for (entry in itemsForTurn) {
+        // Other turns can be interleaved in the original list.
+        if (current.isNotEmpty() && current.last().index + 1 != entry.index) {
+            segments += current
+            current = mutableListOf()
+        }
         if (entry.isFoldableSystemWork()) {
             current += entry
         } else if (current.isNotEmpty()) {
@@ -530,7 +489,13 @@ private fun collapseAntigravitySystemWorkSegments(
     val baseGroupKey = itemsForTurn.first().groupKey
     segments.forEachIndexed { segIndex, segment ->
         hiddenIndexes += segment.map { it.index }
-        val key = if (segIndex == 0) "assistant-work-$baseGroupKey" else "assistant-work-$baseGroupKey-$segIndex"
+        // Prepending older segments must not reassign an existing group to another tool.
+        // Active AGY groups grow from the right, so keep their original keys while streaming.
+        val key = when {
+            !antigravity -> "assistant-work-$baseGroupKey-${segment.last().messages.last().id}"
+            segIndex == 0 -> "assistant-work-$baseGroupKey"
+            else -> "assistant-work-$baseGroupKey-$segIndex"
+        }
         workGroupsByInsertIndex[segment.first().index] =
             TimelineListItem.AssistantWorkGroup(
                 groupKey = key,

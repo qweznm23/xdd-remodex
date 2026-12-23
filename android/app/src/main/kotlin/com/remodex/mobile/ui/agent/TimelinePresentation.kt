@@ -91,7 +91,6 @@ internal class TimelinePresentationBuilder {
                     .firstOrNull { message ->
                         message.role == CodexMessageRole.system &&
                             message.kind == CodexMessageKind.plan &&
-                            message.threadId.startsWith("antigravity:") &&
                             !message.planState?.steps.isNullOrEmpty()
                     }
                     ?.planState

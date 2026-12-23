@@ -8,6 +8,8 @@ internal data class TurnComposerRuntimeOption(
     val label: String,
     val detail: String? = null,
     val enabled: Boolean = true,
+    val badge: String? = null,
+    val isDefault: Boolean = false,
 )
 
 internal data class TurnComposerRuntimeSelectorState(
@@ -18,11 +20,13 @@ internal data class TurnComposerRuntimeSelectorState(
 
 internal data class TurnComposerRuntimeControlsState(
     val isAntigravity: Boolean = false,
+    val isLoadingModels: Boolean = false,
     val modelCatalogError: String? = null,
     val model: TurnComposerRuntimeSelectorState = defaultModel,
     val reasoningEffort: TurnComposerRuntimeSelectorState = defaultReasoningEffort,
     val accessMode: TurnComposerRuntimeSelectorState = defaultAccessMode,
     val serviceTier: TurnComposerRuntimeSelectorState = defaultServiceTier,
+    val serviceTierKnown: Boolean = true,
 ) {
     companion object {
         /** Placeholder when no bridge state is wired (previews); conversation UI supplies real options. */

@@ -229,7 +229,7 @@ class TimelineMessageGroupingTest {
     }
 
     @Test
-    fun assistantWorkGroup_waitsForFinalAssistantAndCollapsesEarlierTurnItems() {
+    fun assistantWorkGroup_preservesProseBeforeCommands() {
         fun user(id: String, seconds: Long): CodexMessage =
             CodexMessage(
                 id = id,
@@ -264,16 +264,8 @@ class TimelineMessageGroupingTest {
                 assistant("summary", 70),
             ).toTimelineListItems(collapseLatestTurn = true)
 
-        assertEquals(3, items.size)
-        assertIs<TimelineListItem.Single>(items[0]).also {
-            assertEquals("prompt", it.message.id)
-        }
-        assertIs<TimelineListItem.AssistantWorkGroup>(items[1]).also {
-            assertEquals(listOf("step-1", "cmd-1"), it.messages.map { message -> message.id })
-        }
-        assertIs<TimelineListItem.Single>(items[2]).also {
-            assertEquals("summary", it.message.id)
-        }
+        assertEquals(listOf("prompt", "step-1", "summary"), items.filterIsInstance<TimelineListItem.Single>().map { it.message.id })
+        assertEquals(listOf("cmd-1"), assertIs<TimelineListItem.AssistantWorkGroup>(items[2]).messages.map { it.id })
     }
 
     @Test
@@ -392,15 +384,10 @@ class TimelineMessageGroupingTest {
                 createdAt = t0.plusSeconds(2),
             )
 
-        val items = listOf(user, step, final).toTimelineListItems()
+        val items = listOf(user, step, cmd("tool"), final).toTimelineListItems()
 
-        assertEquals(3, items.size)
-        assertIs<TimelineListItem.Single>(items[0]).also { assertEquals("prompt", it.message.id) }
-        assertIs<TimelineListItem.AssistantWorkGroup>(items[1]).also {
-            assertEquals("assistant-work-user-prompt", it.stableKey)
-            assertEquals(listOf("step"), it.messages.map { message -> message.id })
-        }
-        assertIs<TimelineListItem.Single>(items[2]).also { assertEquals("final", it.message.id) }
+        assertEquals(listOf("prompt", "step", "final"), items.filterIsInstance<TimelineListItem.Single>().map { it.message.id })
+        assertEquals("assistant-work-user-prompt-tool", assertIs<TimelineListItem.AssistantWorkGroup>(items[2]).stableKey)
     }
 
     @Test
@@ -439,16 +426,16 @@ class TimelineMessageGroupingTest {
         assertTrue(items.all { it is TimelineListItem.Single })
     }
 
-    @Test fun activityDetailsReuseEachLongCommentaryChunkExactlyOnce() {
+    @Test fun timelineKeepsEachLongCommentaryChunkExactlyOnce() {
         val note = cmd("step").copy(
             role = CodexMessageRole.assistant, kind = CodexMessageKind.chat, turnId = "turn",
             text = (1..100).joinToString("\n\n") { "Step $it " + "word ".repeat(40) },
         )
         val final = note.copy(id = "final", text = "Done")
-        val group = (listOf(note, final).toTimelineListItems().first() as TimelineListItem.AssistantWorkGroup)
+        val items = listOf(note, final).toTimelineListItems()
         val expected = messageTimelineItems(note).map { it.stableKey }
         assertTrue(expected.size > 1)
-        val actual = group.detailItems.map { it.stableKey }
+        val actual = items.dropLast(1).map { it.stableKey }
         assertEquals(expected.size, actual.size)
         assertEquals(expected, actual)
     }
@@ -489,38 +476,26 @@ class TimelineMessageGroupingTest {
                 turnCommand("late-tool", 30),
             ).toTimelineListItems(collapseLatestTurn = true)
 
-        assertEquals(2, items.size)
-        assertIs<TimelineListItem.AssistantWorkGroup>(items[0]).also {
-            assertEquals(listOf("step-1", "late-tool"), it.messages.map { message -> message.id })
-        }
-        assertIs<TimelineListItem.Single>(items[1]).also {
-            assertEquals("summary", it.message.id)
-        }
+        assertEquals(listOf("step-1", "summary"), items.take(2).map { it.stableKey })
+        assertEquals(listOf("late-tool"), assertIs<TimelineListItem.AssistantWorkGroup>(items[2]).messages.map { it.id })
     }
 
     @Test
-    fun assistantWorkGroup_collapsesLatestTurnByDefaultWithStableTurnKey() {
-        fun assistant(id: String, seconds: Long): CodexMessage =
-            CodexMessage(
-                id = id,
-                threadId = "t1",
-                role = CodexMessageRole.assistant,
-                kind = CodexMessageKind.chat,
-                text = id,
-                createdAt = t0.plusSeconds(seconds),
-                turnId = "turn-1",
-            )
-
-        val items = listOf(assistant("step-1", 0), assistant("summary", 20)).toTimelineListItems()
-
-        assertEquals(2, items.size)
-        assertIs<TimelineListItem.AssistantWorkGroup>(items[0]).also {
-            assertEquals("assistant-work-turn-1", it.stableKey)
-            assertEquals(listOf("step-1"), it.messages.map { message -> message.id })
-        }
-        assertIs<TimelineListItem.Single>(items[1]).also {
-            assertEquals("summary", it.message.id)
-        }
+    fun interleavedRepliesSurviveCompletionAndOlderPagesWithoutReassigningGroups() {
+        fun tool(id: String) = cmd(id).copy(turnId = "turn")
+        fun chat(id: String, role: CodexMessageRole = CodexMessageRole.assistant) =
+            tool(id).copy(kind = CodexMessageKind.chat, role = role, text = id)
+        val rows = listOf(tool("before"), chat("first"), chat("q1", CodexMessageRole.user),
+            chat("q2", CodexMessageRole.user), chat("progress"), tool("c1"), tool("c2"),
+            chat("later"), tool("after"), chat("final"))
+        val full = rows.toTimelineListItems()
+        assertEquals(listOf("first", "q1", "q2", "progress", "later", "final"),
+            full.filterIsInstance<TimelineListItem.Single>().map { it.message.id })
+        val groups = full.filterIsInstance<TimelineListItem.AssistantWorkGroup>()
+        assertEquals(listOf(listOf("before"), listOf("c1", "c2"), listOf("after")), groups.map { it.messages.map { m -> m.id } })
+        assertEquals(listOf(false, false, true), groups.map { it.showDuration })
+        assertEquals(full.drop(4).map { it.stableKey }, rows.drop(4).toTimelineListItems().map { it.stableKey })
+        assertEquals(full.size, full.map { it.stableKey }.distinct().size)
     }
 
     @Test
@@ -577,10 +552,7 @@ class TimelineMessageGroupingTest {
             assertEquals("plan-mid", it.message.id)
             assertEquals(CodexMessageKind.plan, it.message.kind)
         }
-        assertIs<TimelineListItem.AssistantWorkGroup>(items[2]).also {
-            assertEquals(listOf("step-1"), it.messages.map { message -> message.id })
-            assertTrue(it.messages.none { message -> message.kind == CodexMessageKind.plan })
-        }
+        assertEquals("step-1", assertIs<TimelineListItem.Single>(items[2]).message.id)
         assertIs<TimelineListItem.Single>(items[3]).also { assertEquals("summary", it.message.id) }
     }
 

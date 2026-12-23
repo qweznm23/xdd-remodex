@@ -1,8 +1,13 @@
 package com.remodex.mobile.ui.turn
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -19,19 +24,31 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
+import com.remodex.mobile.ui.theme.conversationColors
 
 internal fun showJumpToLatest(ready: Boolean, following: Boolean, canScrollForward: Boolean): Boolean =
     ready && !following && canScrollForward
 
 @Composable
 internal fun JumpToLatestButton(visible: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    AnimatedVisibility(visible, modifier, enter = fadeIn(), exit = fadeOut()) {
-        IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+    val colors = MaterialTheme.colorScheme
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(180)) +
+            scaleIn(tween(200), initialScale = 0.85f) +
+            slideInVertically(tween(200)) { it / 3 },
+        exit = fadeOut(tween(150)) +
+            scaleOut(tween(160), targetScale = 0.85f) +
+            slideOutVertically(tween(160)) { it / 3 },
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
             Surface(
                 modifier = Modifier.size(36.dp),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = colors.conversationColors().dialog,
+                contentColor = colors.onSurfaceVariant,
+                border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
                 shadowElevation = 2.dp,
             ) {
                 Box(contentAlignment = Alignment.Center) {

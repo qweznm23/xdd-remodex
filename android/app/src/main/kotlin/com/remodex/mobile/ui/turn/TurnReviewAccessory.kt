@@ -1,7 +1,10 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
@@ -32,10 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.CodexReviewTarget
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.conversationColors
 
 internal fun reviewSelectableDefaultBranch(
     defaultBranch: String?,
@@ -97,7 +104,7 @@ internal fun reviewBaseBranchSelectionDisabled(
     return normalizedCurrentBranch != null && branch == normalizedCurrentBranch
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun TurnReviewAccessoryCard(
     target: CodexReviewTarget,
@@ -148,10 +155,9 @@ internal fun TurnReviewAccessoryCard(
     }
 
     if (showBaseBranchPicker && canOpenBaseBranchPicker) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         RemodexModalBottomSheet(
             onDismissRequest = { showBaseBranchPicker = false },
-            sheetState = sheetState,
+            detent = RemodexSheetDetent.Expandable,
         ) {
             ReviewBaseBranchPickerSheet(
                 branches = baseBranchChoices,
@@ -166,10 +172,13 @@ internal fun TurnReviewAccessoryCard(
         }
     }
 
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.conversationColors().dialog,
+        contentColor = colors.onSurface,
+        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -183,25 +192,29 @@ internal fun TurnReviewAccessoryCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurface,
                     )
                     Text(
                         text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
                     )
                 }
                 TextButton(onClick = onDismiss) {
                     Text(text = stringResource(R.string.turn_review_clear))
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(
                     onClick = onSelectCurrentChanges,
                     enabled = target != CodexReviewTarget.uncommittedChanges,
                 ) {
-                    Text(text = stringResource(R.string.turn_review_current_button))
+                    Text(text = stringResource(R.string.turn_review_current_button), maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { showBaseBranchPicker = true },
@@ -212,6 +225,7 @@ internal fun TurnReviewAccessoryCard(
                             resolvedBaseBranch?.let { branch ->
                                 stringResource(R.string.turn_review_base_button, branch)
                             } ?: stringResource(R.string.turn_review_base_button_unset),
+                        maxLines = 1,
                     )
                 }
             }

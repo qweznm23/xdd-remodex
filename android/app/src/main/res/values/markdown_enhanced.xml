@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="markdown_alert_note">NOTE</string>
+    <string name="markdown_alert_tip">TIP</string>
+    <string name="markdown_alert_important">IMPORTANT</string>
+    <string name="markdown_alert_warning">WARNING</string>
+    <string name="markdown_alert_caution">CAUTION</string>
+    <string name="markdown_details_default_summary">Details</string>
+    <string name="markdown_code_copied">Copied</string>
+    <string name="markdown_code_show_all_lines">Show all %1$d lines</string>
+    <string name="markdown_code_streaming">Streaming…</string>
+    <string name="markdown_code_wrap_on">Wrap lines</string>
+    <string name="markdown_code_wrap_off">Horizontal scroll</string>
+    <string name="markdown_table_mode_grid">Grid</string>
+    <string name="markdown_table_mode_cards">Cards</string>
+    <string name="markdown_table_expand">Expand table</string>
+    <string name="markdown_table_fullscreen_title">Table</string>
+    <string name="markdown_table_row_count">%1$d rows</string>
+    <string name="markdown_table_show_all_rows">Show all %1$d rows</string>
+    <string name="markdown_table_show_fewer_rows">Show fewer rows</string>
+    <string name="markdown_diff_dedented">(dedented -%1$d sp)</string>
+    <string name="turn_message_quote">Quote reply</string>
+</resources>

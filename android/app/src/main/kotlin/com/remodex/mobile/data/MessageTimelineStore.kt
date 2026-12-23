@@ -21,6 +21,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Request-local IDs only. A chat may finish streaming while its history page is in flight. */
+internal class ChatReadBoundary(rows: List<CodexMessage>) {
+    private val headId = rows.firstOrNull()?.id
+    private val settledIds = rows.mapNotNullTo(hashSetOf()) { row ->
+        row.id.takeIf { row.kind == CodexMessageKind.chat && !row.isStreaming &&
+            row.deliveryState == CodexMessageDeliveryState.confirmed }
+    }
+
+    fun liveRows(current: List<CodexMessage>): List<CodexMessage> {
+        // An older page prepended concurrently is history, not fresh chat.
+        val start = if (headId == null) 0 else current.indexOfFirst { it.id == headId }.coerceAtLeast(0)
+        return current.filterIndexed { index, row ->
+            HistoryMemoryPolicy.protected(row) ||
+                (index >= start && row.kind == CodexMessageKind.chat &&
+                    row.role != CodexMessageRole.system && row.id !in settledIds)
+        }
+    }
+}
+
 /**
  * In-memory timeline + encrypted persistence (iOS [messagesByThread] + persistMessages).
  */
@@ -42,6 +61,27 @@ internal class MessageTimelineStore(
     }
 
     private val mutex = Mutex()
+    // An item page / restored cache can start halfway through a turn. Remember
+    // only its boundary, never retain the discarded rows or their contents.
+    private val partialTurnHeads = mutableMapOf<String, String>()
+
+    // A queue steer can echo as a plain userMessage, even before the RPC returns.
+    // Track only correlation IDs. Lost acknowledgements never create visible rows.
+    private val queuedSteers = linkedMapOf<String, Pair<String, String>>()
+    suspend fun expectSteer(threadId: String, turnId: String, clientId: String) = mutex.withLock {
+        queuedSteers[clientId] = threadId to turnId
+        if (queuedSteers.size > 64) queuedSteers.remove(queuedSteers.keys.first())
+    }
+
+    private fun rememberHead(threadId: String, rows: List<CodexMessage>) {
+        val first = rows.firstOrNull { !it.turnId.isNullOrBlank() && !HistoryMemoryPolicy.protected(it) }
+        if (first?.turnId != null && first.role != CodexMessageRole.user && !threadId.startsWith("antigravity:")) {
+            partialTurnHeads[threadId] = first.turnId
+        } else {
+            partialTurnHeads.remove(threadId)
+        }
+    }
+
     private var memoryActiveThread: String? = null
     private var memoryReadingThread: String? = null
     private var memoryReaderOwner: String? = null
@@ -80,6 +120,7 @@ internal class MessageTimelineStore(
                 else -> rows.filter(HistoryMemoryPolicy::protected)
             }
             if (kept.size != rows.size) {
+                rememberHead(id, kept)
                 trimmed.add(id)
                 trimmedHistoryThreads.add(id)
                 historyCacheEpochs.compute(id) { _, epoch -> (epoch ?: 0L) + 1 }
@@ -126,6 +167,7 @@ internal class MessageTimelineStore(
             }
         _conversationQuestionsByThread.value = normalizedInitialMessages.mapValues { (_, rows) -> rows.mapNotNull { it.structuredUserInputRequest } }.filterValues { it.isNotEmpty() }
         _questionThreadIds.value = normalizedInitialMessages.filterValues(::hasOpenAsyncQuestion).keys
+        normalizedInitialMessages.forEach(::rememberHead)
         CodexMessageOrderCounter.seedFrom(normalizedInitialMessages)
         rebuildSubagentIdentityDirectory(normalizedInitialMessages.values.flatten())
         _messagesByThread.value = normalizedInitialMessages.mapValues { (_, messages) ->
@@ -166,6 +208,9 @@ internal class MessageTimelineStore(
                 messagesByThread.mapValues { (_, messages) ->
                     positionFailedSends(HistoryMessageMerge.normalize(messages))
                 }
+            partialTurnHeads.clear()
+            queuedSteers.clear()
+            normalized.forEach(::rememberHead)
             _conversationQuestionsByThread.value = normalized.mapValues { (_, rows) -> rows.mapNotNull { it.structuredUserInputRequest } }.filterValues { it.isNotEmpty() }
             _questionThreadIds.value = normalized.filterValues(::hasOpenAsyncQuestion).keys
             rebuildSubagentIdentityDirectory(normalized.values.flatten())
@@ -217,6 +262,7 @@ internal class MessageTimelineStore(
                 } else {
                     HistoryMessageMerge.mergeRecentPage(existing, incoming)
                 }).let(::positionFailedSends).map(::resolveSubagentMessageIdentities).let(ConversationQuestionCodec::reconcile)
+            if (isItemPage) rememberHead(threadId, map[threadId].orEmpty())
             publishQuestionMessages(map, threadId, retainPage = true)
         }
     }
@@ -230,6 +276,7 @@ internal class MessageTimelineStore(
             val live = map[threadId].orEmpty().filter { it.id !in baselineIds }
             val rows = HistoryMessageMerge.mergeRevertedPage(reconcileDesktopTurnAliases(live, incoming), incoming)
             rebuildSubagentIdentityDirectory(rows)
+            rememberHead(threadId, rows)
             map[threadId] = rows.map(::resolveSubagentMessageIdentities).let(ConversationQuestionCodec::reconcile)
             publishQuestionMessages(map, threadId)
         }
@@ -242,15 +289,18 @@ internal class MessageTimelineStore(
     suspend fun replaceDiscontinuousHistory(
         threadId: String,
         incoming: List<CodexMessage>,
+        chatBoundary: ChatReadBoundary? = null,
         requireCurrentRequest: () -> Unit = {},
     ) {
         if (incoming.isEmpty()) return
         mutex.withLock {
             requireCurrentRequest()
             val map = _messagesByThread.value.toMutableMap()
-            val protectedLive = map[threadId].orEmpty().filter(HistoryMemoryPolicy::protected)
+            val current = map[threadId].orEmpty()
+            val protectedLive = chatBoundary?.liveRows(current) ?: current.filter(HistoryMemoryPolicy::protected)
             val reconciled = reconcileDesktopTurnAliases(protectedLive, incoming)
             rebuildSubagentIdentityDirectory(incoming + reconciled)
+            rememberHead(threadId, incoming)
             map[threadId] = HistoryMessageMerge.mergeItemPage(incoming, reconciled, older = false)
                 .let(::positionFailedSends)
                 .map(::resolveSubagentMessageIdentities)
@@ -264,6 +314,8 @@ internal class MessageTimelineStore(
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
             map[threadId] = map[threadId].orEmpty().filter { it.turnId != turnId }
+            rememberHead(threadId, map[threadId].orEmpty())
+            queuedSteers.values.removeAll { it.first == threadId && it.second == turnId }
             publishQuestionMessages(map, threadId)
         }
     }
@@ -274,6 +326,8 @@ internal class MessageTimelineStore(
         if (tid.isEmpty()) return
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
+            partialTurnHeads.remove(tid)
+            queuedSteers.values.removeAll { it.first == tid }
             if (map.remove(tid) == null) return@withLock
             _questionThreadIds.value = _questionThreadIds.value - tid
             _conversationQuestionsByThread.value = _conversationQuestionsByThread.value - tid
@@ -1336,6 +1390,8 @@ internal class MessageTimelineStore(
         createdAt: Instant? = null,
         itemId: String? = null,
         mirrorId: String? = null,
+        isSteer: Boolean = false,
+        clientId: String? = null,
         requireCurrentRequest: () -> Unit = {},
     ) {
         val t = text.trim()
@@ -1349,6 +1405,8 @@ internal class MessageTimelineStore(
             requireCurrentRequest()
             val map = _messagesByThread.value.toMutableMap()
             val list = map[threadId].orEmpty().toMutableList()
+            val queuedSteer = clientId != null && queuedSteers[clientId] == (threadId to turnId)
+            if (queuedSteer) queuedSteers.remove(clientId)
             val exact = list.indexOfFirst { m ->
                 m.role == CodexMessageRole.user && m.turnId == turnId &&
                     ((itemId != null && m.itemId == itemId) || (mirrorId != null && m.userMirrorId == mirrorId))
@@ -1405,6 +1463,7 @@ internal class MessageTimelineStore(
                 val insertionIndex =
                     userMirrorInsertionIndex(
                         list = list,
+                        isSteer = isSteer || queuedSteer || (turnId != null && partialTurnHeads[threadId] == turnId),
                         turnId = turnId,
                         createdAt = createdAt,
                     )
@@ -1454,6 +1513,7 @@ internal class MessageTimelineStore(
 
     private fun userMirrorInsertionIndex(
         list: List<CodexMessage>,
+        isSteer: Boolean,
         turnId: String?,
         createdAt: Instant?,
     ): Int? {
@@ -1464,7 +1524,9 @@ internal class MessageTimelineStore(
                 val first = list.indexOfFirst { it.turnId == resolvedTurnId }
                 if (first >= 0) {
                     val last = list.indexOfLast { it.turnId == resolvedTurnId }
-                    if ((first..last).none {
+                    // A late opening prompt precedes live activity. A steer
+                    // belongs after the work even if the opening prompt was evicted.
+                    if (!isSteer && (first..last).none {
                             list[it].turnId == resolvedTurnId && list[it].role == CodexMessageRole.user
                         }) return first
                     // Live assistant rows use the device clock. A server timestamp cannot

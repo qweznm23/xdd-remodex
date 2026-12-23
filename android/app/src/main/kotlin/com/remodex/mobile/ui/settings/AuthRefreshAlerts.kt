@@ -22,6 +22,10 @@ import com.remodex.mobile.core.transport.ConnectionState
 import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import com.remodex.mobile.ui.theme.isAgentLightChrome
+import com.remodex.mobile.ui.turn.CodeSyntaxHighlighter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -167,46 +171,63 @@ internal fun AuthRefreshHistorySheet(repository: CodexRepository, records: List<
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
     var loading by remember { mutableStateOf<String?>(null) }
-    RemodexModalBottomSheet(onDismissRequest = onDismiss, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().heightIn(max = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.85f).padding(horizontal = 20.dp)) {
-            Text(stringResource(R.string.auth_refresh_history_title), style = MaterialTheme.typography.titleLarge)
-            Text(stringResource(R.string.auth_refresh_history_note), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                if (records.isEmpty()) item { Text(stringResource(R.string.auth_refresh_empty), modifier = Modifier.padding(vertical = 16.dp)) }
-                items(records, key = { it.id }) { row ->
-                    val name = refreshNoticeName(row)
-                    ListItem(headlineContent = { Text(name) }, supportingContent = {
-                        Column {
-                            Text(stringResource(if (row.failed && row.credentialOutcome == "verified_and_saved") R.string.auth_refresh_saved_with_error else when (row.status) {
-                                "refreshed" -> R.string.auth_refresh_saved
-                                "running" -> R.string.auth_refresh_running
-                                "interrupted" -> R.string.auth_refresh_interrupted
-                                else -> R.string.auth_refresh_failed
-                            }), color = if (row.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault()).format(row.at))
-                            Text(listOfNotNull(row.code, row.stage, row.http.takeIf { it.isNotEmpty() }?.joinToString(prefix = "HTTP ")).joinToString(" · "))
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val isDark = !isAgentLightChrome()
+    RemodexModalBottomSheet(
+        onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.auth_refresh_history_title),
+            subtitle = stringResource(R.string.auth_refresh_history_note),
+            showHeaderDivider = listState.canScrollBackward,
+            footer = onRead?.let { markRead ->
+                {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        TextButton(onClick = markRead, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.auth_refresh_mark_read))
                         }
-                    }, modifier = Modifier.clickable(enabled = loading == null) {
-                        scope.launch {
-                            loading = row.id
-                            try { detail = row.id to JSONValue.toJsonElement(JSONValue.Obj(readRefreshHistory(repository, row.id))).toString() }
-                            catch (cancel: CancellationException) { throw cancel }
-                            catch (failure: Exception) { detail = row.id to authProfileDiagnostic(failure) }
-                            finally { loading = null }
-                        }
-                    })
-                    if (loading == row.id) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (detail?.first == row.id) SelectionContainer {
-                        Text(detail!!.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                     }
                 }
+            },
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    if (records.isEmpty()) item { Text(stringResource(R.string.auth_refresh_empty), modifier = Modifier.padding(vertical = 16.dp)) }
+                    items(records, key = { it.id }) { row ->
+                        val name = refreshNoticeName(row)
+                        ListItem(headlineContent = { Text(name) }, supportingContent = {
+                            Column {
+                                Text(stringResource(if (row.failed && row.credentialOutcome == "verified_and_saved") R.string.auth_refresh_saved_with_error else when (row.status) {
+                                    "refreshed" -> R.string.auth_refresh_saved
+                                    "running" -> R.string.auth_refresh_running
+                                    "interrupted" -> R.string.auth_refresh_interrupted
+                                    else -> R.string.auth_refresh_failed
+                                }), color = if (row.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.systemDefault()).format(row.at))
+                                Text(listOfNotNull(row.code, row.stage, row.http.takeIf { it.isNotEmpty() }?.joinToString(prefix = "HTTP ")).joinToString(" · "))
+                            }
+                        }, modifier = Modifier.clickable(enabled = loading == null) {
+                            scope.launch {
+                                loading = row.id
+                                try { detail = row.id to JSONValue.toJsonElement(JSONValue.Obj(readRefreshHistory(repository, row.id))).toString() }
+                                catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) { detail = row.id to authProfileDiagnostic(failure) }
+                                finally { loading = null }
+                            }
+                        })
+                        if (loading == row.id) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (detail?.first == row.id) SelectionContainer {
+                            val highlighted = remember(detail!!.second, isDark) {
+                                CodeSyntaxHighlighter.highlight(detail!!.second, "json", isDark)
+                            }
+                            Text(highlighted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp)) }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (onRead != null) TextButton(onClick = onRead, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.auth_refresh_mark_read))
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }

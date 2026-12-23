@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="approval_sheet_minimize">先看对话</string>
+    <string name="approval_sheet_minimized_title">等待审批</string>
+    <string name="approval_sheet_minimized_action">去处理</string>
+    <string name="approval_sheet_allow_once">允许一次</string>
+    <string name="approval_sheet_allow_session">本会话内允许</string>
+    <string name="approval_sheet_deny">拒绝</string>
+    <string name="approval_sheet_deny_with_instructions">拒绝并说明…</string>
+    <string name="approval_sheet_deny_and_send">拒绝并发送</string>
+    <string name="approval_sheet_deny_placeholder">告诉助手应该改做什么…</string>
+    <string name="approval_sheet_cancel_instructions">返回</string>
+    <string name="approval_sheet_copy_command">复制命令</string>
+    <string name="approval_sheet_command_copied">已复制</string>
+    <string name="approval_sheet_permissions_label">请求的权限范围</string>
+    <string name="approval_sheet_followup_failed">已拒绝，但后续指令入队失败：%1$s</string>
+    <string name="questions_answered_progress">已回答 %1$d / %2$d 题</string>
+</resources>

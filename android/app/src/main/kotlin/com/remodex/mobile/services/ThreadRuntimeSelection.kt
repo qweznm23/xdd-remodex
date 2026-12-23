@@ -24,6 +24,31 @@ internal class ThreadRuntimeSelection(var defaults: ThreadModelSelection) {
     @Synchronized fun hasTier(id: String?): Boolean = id in reportedTiers
     @Synchronized fun snapshotVersion(id: String): Long = changes[id] ?: 0L
 
+    // A versioned bridge row may only contain the model/effort. Fill missing fields
+    // from the same resume, never from a snapshot predating a newer selection.
+    @Synchronized fun observeResume(
+        id: String, current: ThreadModelSelection, fields: Map<String, JSONValue>,
+        settings: Map<String, JSONValue>?, before: Long,
+    ): Boolean {
+        if (settings == null) return observeSnapshot(id, current, fields, before)
+        val previous = revisions[id]
+        if (previous != null) {
+            if (settings["epoch"]?.stringValue == previous.epoch) {
+                if ((settings["revision"]?.longValue ?: return false) < previous.revision) return false
+            } else if ((settings["updatedAt"]?.longValue ?: return false) <= previous.timestamp) return false
+        }
+        val missing = buildMap {
+            if ("serviceTier" !in settings && "service_tier" !in settings) {
+                (fields["serviceTier"] ?: fields["service_tier"])?.let { put("serviceTier", it) }
+            }
+            if ("reasoningEffort" !in settings && "effort" !in settings) {
+                (fields["reasoningEffort"] ?: fields["effort"])?.let { put("reasoningEffort", it) }
+            }
+            if ("model" !in settings) fields["model"]?.let { put("model", it) }
+        }
+        return observeSnapshot(id, current, missing, before)
+    }
+
     /** Native resume returns the complete settings outside `thread`, even without a bridge cache. */
     @Synchronized fun observeSnapshot(id: String, current: ThreadModelSelection, fields: Map<String, JSONValue>, before: Long): Boolean {
         if (snapshotVersion(id) != before) return false
@@ -31,7 +56,7 @@ internal class ThreadRuntimeSelection(var defaults: ThreadModelSelection) {
             fields["model"]?.let { put("model", it) }
             if ("reasoningEffort" in fields) put("reasoningEffort", fields.getValue("reasoningEffort"))
             else if ("effort" in fields) put("reasoningEffort", fields.getValue("effort"))
-            fields["serviceTier"]?.let { put("serviceTier", it) }
+            (fields["serviceTier"] ?: fields["service_tier"])?.let { put("serviceTier", it) }
         }
         if (patch.isEmpty()) return false
         apply(id, current, patch)
@@ -54,10 +79,13 @@ internal class ThreadRuntimeSelection(var defaults: ThreadModelSelection) {
         overrides[id] = ThreadModelSelection(if ("model" in row) row["model"]?.stringValue else previousSelection.modelId,
             if ("reasoningEffort" in row) row["reasoningEffort"]?.stringValue else previousSelection.reasoningEffort)
         if ("reasoningEffort" in row) reportedEfforts.add(id)
-        if ("serviceTier" in row) {
-            reportedTiers.add(id)
-            if (row["serviceTier"]?.stringValue in setOf("priority", "fast")) fastThreads.add(id) else fastThreads.remove(id)
+        val tier = row["serviceTier"] ?: row["service_tier"] ?: return
+        when {
+            tier == JSONValue.Null || tier.stringValue == "default" -> fastThreads.remove(id)
+            tier.stringValue == "priority" || tier.stringValue == "fast" -> fastThreads.add(id)
+            else -> return // Unknown wire values do not confirm Standard.
         }
+        reportedTiers.add(id)
     }
 
     @Synchronized

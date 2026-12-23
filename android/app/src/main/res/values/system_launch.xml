@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="process_text_label">Ask Remodex</string>
+    <string name="tile_new_chat_label">New chat</string>
+    <string name="tile_new_chat_subtitle">Remodex</string>
+    <string name="shortcut_new_chat_short">New chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat</string>
+    <string name="notification_action_allow">Allow</string>
+    <string name="notification_action_deny">Deny</string>
+    <string name="notification_action_reply">Reply</string>
+    <string name="notification_reply_hint">Enter your answer…</string>
+    <string name="notification_action_approved">Approved</string>
+    <string name="notification_action_denied">Denied</string>
+    <string name="notification_reply_sent">Answer sent</string>
+    <string name="notification_action_expired">Request is no longer waiting.</string>
+    <string name="notification_action_failed">Action failed. Open the app to respond.</string>
+</resources>

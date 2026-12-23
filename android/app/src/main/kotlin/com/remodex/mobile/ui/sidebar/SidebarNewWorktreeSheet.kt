@@ -45,6 +45,7 @@ import com.remodex.mobile.data.WorktreeNewChatDefaults
 import com.remodex.mobile.data.loadGitBranchesWithStatus
 import com.remodex.mobile.ui.theme.RemodexDropdownMenu
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,7 +66,6 @@ fun SidebarNewWorktreeSheet(
     val basePath = baseProjectPath?.trim().orEmpty()
     if (!FeatureFlags.gitIntegrationEnabled || !visible || basePath.isBlank()) return
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var loading by remember(basePath) { mutableStateOf(true) }
     var loadError by remember(basePath) { mutableStateOf<String?>(null) }
@@ -98,7 +98,8 @@ fun SidebarNewWorktreeSheet(
         onDismissRequest = {
             if (!busy) onDismiss()
         },
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = !busy,
         modifier = modifier,
     ) {
         Column(

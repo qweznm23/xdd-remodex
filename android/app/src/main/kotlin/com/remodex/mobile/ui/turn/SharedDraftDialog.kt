@@ -1,6 +1,8 @@
 package com.remodex.mobile.ui.turn
 
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import com.remodex.mobile.ui.theme.LocalSheetClose
 import com.remodex.mobile.data.TurnFileAttachmentCodec
 import android.text.format.Formatter
@@ -74,16 +76,30 @@ internal fun SharedDraftDialog(item: SharedContent, threadTitle: String, slots: 
     val hasFiles = item.uris.isNotEmpty()
     val hasText = item.text.isNotBlank()
 
-    RemodexModalBottomSheet(onDismissRequest = onCancel, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.share_review), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = LocalSheetClose.current) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.auth_profiles_cancel))
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    RemodexModalBottomSheet(
+        onDismissRequest = onCancel,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.share_review),
+            showHeaderDivider = listState.canScrollBackward,
+            footer = {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    Button(
+                        onClick = { onAdd(item.uris.filter { it in selected }) },
+                        enabled = enabled && selected.size <= slots && (selected.isNotEmpty() || (!hasFiles && hasText)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.share_add_draft)) }
                 }
-            }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
-                contentPadding = PaddingValues(vertical = 8.dp)) {
+            },
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
                 item {
                     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -129,9 +145,6 @@ internal fun SharedDraftDialog(item: SharedContent, threadTitle: String, slots: 
                     }
                 }
             }
-            Button(onClick = { onAdd(item.uris.filter { it in selected }) },
-                enabled = enabled && selected.size <= slots && (selected.isNotEmpty() || (!hasFiles && hasText)),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text(stringResource(R.string.share_add_draft)) }
         }
     }
 }

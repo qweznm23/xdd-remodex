@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="process_text_label">问 Remodex</string>
+    <string name="tile_new_chat_label">新建对话</string>
+    <string name="tile_new_chat_subtitle">Remodex</string>
+    <string name="shortcut_new_chat_short">新建对话</string>
+    <string name="shortcut_new_chat_long">开始新的 Remodex 对话</string>
+    <string name="notification_action_allow">允许</string>
+    <string name="notification_action_deny">拒绝</string>
+    <string name="notification_action_reply">回复</string>
+    <string name="notification_reply_hint">输入你的回答…</string>
+    <string name="notification_action_approved">已允许</string>
+    <string name="notification_action_denied">已拒绝</string>
+    <string name="notification_reply_sent">回答已发送</string>
+    <string name="notification_action_expired">该请求已不再等待响应。</string>
+    <string name="notification_action_failed">操作失败，请打开应用处理。</string>
+</resources>

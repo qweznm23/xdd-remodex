@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
@@ -24,6 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.remodex.mobile.R
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class ProjectAnchor(val id: String, val name: String, val path: String?, val row: Int)
@@ -44,6 +48,38 @@ internal fun projectIndexLabels(entries: List<ProjectAnchor>): List<String> {
             suffix, initials, entry.name.takeLast(3), entry.path?.substringBeforeLast('/')?.substringAfterLast('/')?.take(3))
         candidates.filterNotNull().firstOrNull { it.isNotBlank() && used.add(it.uppercase()) }
             ?: generateSequence(i + 1) { it + 1 }.map(Int::toString).first { used.add(it) }
+    }
+}
+
+// The index sits on the drawer's trailing edge. Wait for a tap or a vertical
+// drag before selecting a project, leaving horizontal moves to the drawer.
+internal suspend fun AwaitPointerEventScope.trackProjectIndexGesture(
+    onTap: (Float) -> Unit,
+    onDrag: (Float) -> Unit,
+) {
+    val down = awaitFirstDown()
+    var dragging = false
+    while (true) {
+        val change = awaitPointerEvent().changes.singleOrNull() ?: return
+        if (change.id != down.id || change.isConsumed) return
+        if (!dragging) {
+            val delta = change.position - down.position
+            val dx = abs(delta.x)
+            val dy = abs(delta.y)
+            if (maxOf(dx, dy) > viewConfiguration.touchSlop) {
+                if (dx >= dy) return
+                dragging = true
+            }
+        }
+        if (!change.pressed) {
+            change.consume()
+            if (!dragging) onTap(down.position.y)
+            return
+        }
+        if (dragging) {
+            change.consume()
+            onDrag(change.position.y)
+        }
     }
 }
 
@@ -81,27 +117,28 @@ internal fun ProjectIndex(entries: List<ProjectAnchor>, list: LazyListState, col
                 }
                 Box(Modifier.fillMaxSize().pointerInput(entries, indices) {
                     awaitEachGesture {
-                        val down = awaitFirstDown()
                         val half = 22.dp.toPx()
                         val travel = (size.height - 2 * half).coerceAtLeast(1f)
                         fun indexAt(y: Float) = (((y-half) / travel).coerceIn(0f, 1f) * entries.lastIndex).roundToInt()
-                        val tapped = indices.firstOrNull { kotlin.math.abs(down.position.y - (half + travel * it / entries.lastIndex)) <= half }
                         fun select(i: Int) {
                             if (pressed != entries[i]) {
                                 pressed = entries[i]
                                 list.requestScrollToItem(entries[i].row)
                             }
                         }
-                        fingerY = down.position.y
-                        down.consume()
                         try {
-                            select(tapped ?: indexAt(down.position.y))
-                            do {
-                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                fingerY = change.position.y
-                                if (kotlin.math.abs(change.position.y - down.position.y) > viewConfiguration.touchSlop || tapped == null) select(indexAt(change.position.y))
-                                change.consume()
-                            } while (change.pressed)
+                            trackProjectIndexGesture(
+                                onTap = { y ->
+                                    val tapped = indices.firstOrNull {
+                                        abs(y - (half + travel * it / entries.lastIndex.coerceAtLeast(1))) <= half
+                                    }
+                                    select(tapped ?: indexAt(y))
+                                },
+                                onDrag = { y ->
+                                    fingerY = y
+                                    select(indexAt(y))
+                                },
+                            )
                         } finally { pressed = null }
                     }
                 })
@@ -121,20 +158,31 @@ internal fun ProjectIndex(entries: List<ProjectAnchor>, list: LazyListState, col
 @Composable
 internal fun ProjectIndexPicker(entries: List<ProjectAnchor>, onDismiss: () -> Unit, onPick: (ProjectAnchor) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    RemodexModalBottomSheet(onDismissRequest = onDismiss, sheetGesturesEnabled = true) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.session_all_projects), style = MaterialTheme.typography.titleLarge)
-            SidebarSearchField(query, { query = it }, placeholderText = stringResource(R.string.session_all_projects))
-            val matches = remember(entries, query) { entries.filter { it.name.contains(query, true) || it.path?.contains(query, true) == true } }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-                if (matches.isEmpty()) item { Text(stringResource(R.string.session_no_matching_project), Modifier.padding(16.dp)) }
-                items(matches, key = { it.id }) { entry ->
-                    ListItem(
-                        modifier = Modifier.clickable { onPick(entry) },
-                        headlineContent = { Text(entry.name) },
-                        supportingContent = entry.path?.let { { Text(it) } },
-                    )
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    RemodexModalBottomSheet(
+        onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.session_all_projects),
+            showHeaderDivider = listState.canScrollBackward,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SidebarSearchField(query, { query = it }, placeholderText = stringResource(R.string.session_all_projects))
+                val matches = remember(entries, query) { entries.filter { it.name.contains(query, true) || it.path?.contains(query, true) == true } }
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+                    if (matches.isEmpty()) item { Text(stringResource(R.string.session_no_matching_project), Modifier.padding(16.dp)) }
+                    items(matches, key = { it.id }) { entry ->
+                        ListItem(
+                            modifier = Modifier.clickable { onPick(entry) },
+                            headlineContent = { Text(entry.name) },
+                            supportingContent = entry.path?.let { { Text(it) } },
+                        )
+                    }
                 }
             }
         }

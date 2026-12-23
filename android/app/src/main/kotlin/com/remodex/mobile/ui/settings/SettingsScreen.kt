@@ -4,6 +4,8 @@ import com.remodex.mobile.ui.theme.RemodexPageStack
 import com.remodex.mobile.ui.theme.LocalSheetClose
 import com.remodex.mobile.ui.theme.conversationColors
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import com.composables.icons.lucide.R as LucideR
 import androidx.compose.ui.res.painterResource
 import android.Manifest
@@ -334,6 +336,75 @@ private fun SettingsContent(
                             SettingsDestinationGroup(stringResource(R.string.settings_installed_version)) {
                                 SettingsUpdateEntry(versionName) { updateOpen = true }
                             }
+                            SettingsDestinationGroup(stringResource(R.string.settings_security_group)) {
+                                var biometricEnabled by remember {
+                                    mutableStateOf(com.remodex.mobile.core.security.BiometricLockPreferences.isEnabled(context))
+                                }
+                                var biometricNotice by remember { mutableStateOf<String?>(null) }
+                                val unavailableMsg = stringResource(R.string.biometric_lock_unavailable)
+                                val promptTitle = stringResource(R.string.biometric_lock_prompt_title)
+                                val promptSubtitle = stringResource(R.string.biometric_lock_prompt_subtitle)
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = stringResource(R.string.biometric_lock_title),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.biometric_lock_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = biometricEnabled,
+                                            onCheckedChange = { wantEnabled ->
+                                                biometricNotice = null
+                                                if (!wantEnabled) {
+                                                    com.remodex.mobile.core.security.BiometricLockPreferences.setEnabled(context, false)
+                                                    biometricEnabled = false
+                                                } else if (!com.remodex.mobile.core.security.canAuthenticateWithDevice(context)) {
+                                                    biometricNotice = unavailableMsg
+                                                } else {
+                                                    val hostActivity = generateSequence(context) {
+                                                        (it as? android.content.ContextWrapper)?.baseContext
+                                                    }.filterIsInstance<androidx.fragment.app.FragmentActivity>().firstOrNull()
+                                                    if (hostActivity == null) {
+                                                        biometricNotice = unavailableMsg
+                                                    } else {
+                                                        com.remodex.mobile.core.security.promptBiometricAuthentication(
+                                                            activity = hostActivity,
+                                                            title = promptTitle,
+                                                            subtitle = promptSubtitle,
+                                                            onSuccess = {
+                                                                com.remodex.mobile.core.security.BiometricLockPreferences.setEnabled(context, true)
+                                                                biometricEnabled = true
+                                                                biometricNotice = null
+                                                            },
+                                                            onError = { msg -> biometricNotice = msg },
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    biometricNotice?.let { msg ->
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
                             SettingsDestinationGroup(stringResource(R.string.settings_help_tools)) {
                                 SettingsDestination(LucideR.drawable.lucide_ic_blocks, stringResource(R.string.settings_components), stringResource(R.string.settings_components_summary), { page = SettingsPage.COMPONENTS })
                             }
@@ -648,22 +719,31 @@ private fun <T> SettingsPickerRow(title: String, choices: List<T>, selected: T,
     label: @Composable (T) -> String, description: @Composable (T) -> String = { "" }, onSelect: (T) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     SettingsNavigationRow(title, label(selected), { open = true })
-    if (open) RemodexModalBottomSheet(onDismissRequest = { open = false }, sheetGesturesEnabled = true) {
+    if (open) RemodexModalBottomSheet(
+        onDismissRequest = { open = false },
+        detent = RemodexSheetDetent.Compact,
+        sheetGesturesEnabled = true,
+    ) {
         val closeSheet = LocalSheetClose.current
-        Text(title, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            choices.forEach { choice ->
-                val hint = description(choice)
-                ListItem(
-                    modifier = Modifier.selectable(choice == selected, role = Role.RadioButton, onClick = {
-                        onSelect(choice)
-                        closeSheet()
-                    }),
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(label(choice)) },
-                    supportingContent = if (hint.isBlank()) null else ({ Text(hint) }),
-                    trailingContent = { RadioButton(choice == selected, onClick = null) },
-                )
+        val scrollState = rememberScrollState()
+        RemodexSheetScaffold(
+            title = title,
+            showHeaderDivider = scrollState.value > 0,
+        ) {
+            Column(Modifier.verticalScroll(scrollState).padding(bottom = 12.dp)) {
+                choices.forEach { choice ->
+                    val hint = description(choice)
+                    ListItem(
+                        modifier = Modifier.selectable(choice == selected, role = Role.RadioButton, onClick = {
+                            onSelect(choice)
+                            closeSheet()
+                        }),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text(label(choice)) },
+                        supportingContent = if (hint.isBlank()) null else ({ Text(hint) }),
+                        trailingContent = { RadioButton(choice == selected, onClick = null) },
+                    )
+                }
             }
         }
     }

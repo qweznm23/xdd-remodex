@@ -56,6 +56,7 @@ import com.remodex.mobile.core.model.projectDisplayLabelFor
 import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.services.ProjectFolderService
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -80,7 +81,6 @@ fun SidebarProjectPickerSheet(
 ) {
     if (!visible) return
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val service = remember(repository) { ProjectFolderService(repository) }
     val colors = rememberSidebarColorPalette()
@@ -173,7 +173,7 @@ fun SidebarProjectPickerSheet(
     RemodexModalBottomSheet(
         modifier = modifier,
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
     ) {
         val visibleEntries =
             if (searchQuery.trim().isNotEmpty()) {

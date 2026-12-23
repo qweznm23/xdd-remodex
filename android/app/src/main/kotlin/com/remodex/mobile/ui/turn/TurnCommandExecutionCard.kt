@@ -2,8 +2,10 @@ package com.remodex.mobile.ui.turn
 
 import com.remodex.mobile.ui.theme.CodeFontFamily
 import android.content.ClipData
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,7 @@ import com.remodex.mobile.core.model.CommandExecutionDetails
 import com.remodex.mobile.data.TurnCommandExecutionPresentation
 import com.remodex.mobile.data.TurnCommandExecutionPreviewMerge
 import com.remodex.mobile.data.TurnTimelineRichContentCache
+import com.remodex.mobile.ui.theme.isAgentLightChrome
 import kotlinx.coroutines.launch
 
 @Composable
@@ -89,25 +92,35 @@ internal fun TurnCommandExecutionCard(
 }
 
 @Composable
-private fun CommandOutputBlock(output: String) {
+private fun CommandOutputBlock(output: String, language: String? = null) {
     val colors = MaterialTheme.colorScheme
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.extraSmall)
-                .background(colors.surfaceVariant.copy(alpha = 0.34f))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        SelectionContainer {
-            Text(
-                text = output,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurface,
-                fontFamily = CodeFontFamily,
-                softWrap = false,
-            )
+    val isDark = !isAgentLightChrome()
+    val highlighted = remember(output, language, isDark) {
+        if (language != null) {
+            CodeSyntaxHighlighter.highlight(output, language, isDark)
+        } else {
+            androidx.compose.ui.text.AnnotatedString(output)
+        }
+    }
+    CompositionLocalProvider(LocalOverscrollFactory provides null) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.extraSmall)
+                    .background(colors.surfaceVariant.copy(alpha = 0.34f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            SelectionContainer {
+                Text(
+                    text = highlighted,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface,
+                    fontFamily = CodeFontFamily,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -151,7 +164,7 @@ private fun CommandExecutionDetailSheet(
                     actionLabel = stringResource(R.string.turn_command_sheet_copy),
                     onAction = { copy("command-preview", previewTrimmed) },
                 ) {
-                    CommandOutputBlock(output = previewTrimmed)
+                    CommandOutputBlock(output = previewTrimmed, language = "bash")
                 }
             }
             DetailSection(
@@ -159,7 +172,7 @@ private fun CommandExecutionDetailSheet(
                 actionLabel = stringResource(R.string.turn_command_sheet_copy),
                 onAction = { copy("command", fullCommand) },
             ) {
-                CommandOutputBlock(output = fullCommand)
+                CommandOutputBlock(output = fullCommand, language = "bash")
             }
             DetailSection(title = stringResource(R.string.turn_command_sheet_section_metadata)) {
                 MetadataRow(

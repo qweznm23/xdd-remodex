@@ -65,6 +65,93 @@ class IncomingEventRouterDesktopMirrorTest {
     }
 
     @Test
+    fun explicitAndQueuedSteersFollowLiveWorkWithoutAnOpeningBubble() = runTest {
+        for (type in listOf("steeringUserMessage", "userMessage")) {
+            val store = MessageTimelineStore()
+            val router = newRouter(messageTimeline = store)
+            store.appendThinkingDelta("t", "turn", "progress", "working")
+            if (type == "userMessage") store.expectSteer("t", "turn", "client")
+            val input = JSONValue.Arr(listOf(JSONValue.Obj(mapOf("type" to JSONValue.Str("text"), "text" to JSONValue.Str("continue")))))
+            val item = JSONValue.Obj(mapOf("id" to JSONValue.Str("second"), "type" to JSONValue.Str(type),
+                "clientId" to JSONValue.Str("client"), (if (type == "userMessage") "content" else "input") to input))
+            val params = JSONValue.Obj(mapOf("threadId" to JSONValue.Str("t"), "turnId" to JSONValue.Str("turn"), "item" to item))
+            repeat(2) { router.dispatchNotification("item/completed", params) }
+            assertEquals(listOf("progress", "second"), store.messagesByThread.value.getValue("t").map { it.itemId }, type)
+        }
+    }
+
+    @Test
+    fun staleRefreshPreservesConsecutiveInputsAndCompletedLiveRepliesExactlyOnce() = runTest {
+        val store = MessageTimelineStore()
+        val router = newRouter(messageTimeline = store)
+        val owner = mapOf("threadId" to JSONValue.Str("t"), "turnId" to JSONValue.Str("turn"))
+        fun rows() = store.messagesByThread.value.getValue("t")
+        fun emit(id: String, text: String, assistant: Boolean = false) {
+            val item = if (assistant) mapOf("type" to JSONValue.Str("agentMessage"),
+                "phase" to JSONValue.Str("commentary"), "text" to JSONValue.Str(text))
+            else mapOf("type" to JSONValue.Str("steeringUserMessage"), "input" to JSONValue.Arr(listOf(
+                JSONValue.Obj(mapOf("type" to JSONValue.Str("text"), "text" to JSONValue.Str(text))))))
+            router.dispatchNotification("item/completed", JSONValue.Obj(owner +
+                ("item" to JSONValue.Obj(item + ("id" to JSONValue.Str(id))))))
+        }
+        emit("old", "older")
+        emit("anchor", "before refresh", true)
+        val page = rows().takeLast(1)
+        val boundary = ChatReadBoundary(rows())
+        emit("answer", "answer")
+        emit("steer", "new instructions")
+        emit("progress", "reply", true)
+        emit("later", "next update", true)
+        val canonical = rows().drop(1)
+        val expected = listOf("anchor", "answer", "steer", "progress", "later")
+        assertEquals(expected, canonical.map { it.itemId })
+        store.replaceDiscontinuousHistory("t", page, boundary)
+        assertEquals(expected, rows().map { it.itemId })
+        store.mergeThreadHistory("t", canonical, isItemPage = true)
+        assertEquals(expected, rows().map { it.itemId })
+        for (running in listOf(true, false)) {
+            val view = com.remodex.mobile.ui.agent.TimelinePresentationBuilder()
+                .build(rows(), running, if (running) "turn" else null)
+            assertEquals(expected, view.items.filterIsInstance<com.remodex.mobile.ui.agent.TimelineListItem.Single>()
+                .map { it.message.itemId })
+        }
+    }
+
+    @Test
+    fun streamingAtReadStartCanFinishBeforeStalePageAndOlderPrependDoesNotLeak() = runTest {
+        val store = MessageTimelineStore()
+        fun rows() = store.messagesByThread.value.getValue("t")
+        store.completeAssistantMessage("t", "turn", "anchor", "anchor")
+        val page = rows()
+        store.appendAssistantDelta("t", "turn", "live", "part", "commentary")
+        val boundary = ChatReadBoundary(rows())
+        store.mergeThreadHistory("t", listOf(page.single().copy(id = "past", itemId = "past", text = "past")),
+            isOlderPage = true, isItemPage = true, olderPageBeforeMessageId = page.single().id)
+        store.completeAssistantMessage("t", "turn", "live", "part two")
+        store.replaceDiscontinuousHistory("t", page, boundary)
+        assertEquals(listOf("anchor", "part two"), rows().map { it.text })
+        assertFalse(rows().last().isStreaming)
+    }
+
+    @Test
+    fun cancelledReplacementCannotPublishOrDuplicateLiveReplies() = runTest {
+        val store = MessageTimelineStore()
+        store.completeAssistantMessage("t", "turn", "old", "old")
+        fun rows() = store.messagesByThread.value.getValue("t")
+        val boundary = ChatReadBoundary(rows())
+        store.completeAssistantMessage("t", "turn", "new", "new reply")
+        val page = listOf(rows().last().copy(id = "canonical"))
+        val cancelled = kotlinx.coroutines.CancellationException("History was reverted")
+        val thrown = kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> {
+            store.replaceDiscontinuousHistory("t", page, boundary) { throw cancelled }
+        }
+        kotlin.test.assertSame(cancelled, thrown)
+        assertEquals(listOf("old", "new"), rows().map { it.itemId })
+        store.replaceDiscontinuousHistory("t", page, boundary)
+        assertEquals(listOf("new"), rows().map { it.itemId })
+    }
+
+    @Test
     fun desktopSteerAndCanonicalEchoSurviveRealtimeDelivery() = runTest {
         val store = MessageTimelineStore()
         val router = newRouter(messageTimeline = store)

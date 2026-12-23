@@ -1,11 +1,17 @@
 package com.remodex.mobile.ui.turn
 
+import android.content.ClipData
 import android.text.format.Formatter
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.toClipEntry
+import com.remodex.mobile.ui.theme.isAgentLightChrome
+import kotlinx.coroutines.launch
 import com.mikepenz.markdown.model.ImageData
 import com.mikepenz.markdown.model.ImageTransformer
 import com.remodex.mobile.core.model.CodexImageAttachment
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -104,28 +110,45 @@ internal fun MarkdownFilePreview(
     stage: String,
     source: Boolean,
     references: MarkdownFileReferences? = null,
+    preparsedState: State? = null,
     onOpenFile: (WorkspaceTextFilePreviewRequest) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val state by produceState<State>(State.Loading(), content) {
+    val asyncState by produceState<State>(preparsedState ?: State.Loading(), content, preparsedState) {
+        if (preparsedState != null) {
+            value = preparsedState
+            return@produceState
+        }
         val parsed = withContext(Dispatchers.Default) { parseMarkdownPage(content) }
         if (parsed is State.Error) {
             withContext(Dispatchers.IO) { recordFileTransferError(context, stage, path, 0, parsed.result) }
         }
         value = parsed
     }
+    val state = preparsedState ?: asyncState
     val defaultHandler = LocalUriHandler.current
+    val openLocalhost = LocalOpenLocalhostPreview.current
+    val confirmExternalLink = LocalConfirmExternalLink.current
     val images = remember(references) { DocumentImages(references) }
     val openFile by rememberUpdatedState(onOpenFile)
-    val links = remember(defaultHandler, context, path, references) {
+    val links = remember(defaultHandler, openLocalhost, confirmExternalLink, context, path, references) {
         object : UriHandler {
             override fun openUri(uri: String) {
-                if (!MarkdownUrlPolicy.isAllowedLink(uri)) {
-                    references?.file(uri)?.let(openFile)
+                val trimmed = uri.trim()
+                if (isLocalhostPreviewUrl(trimmed) && openLocalhost != null) {
+                    openLocalhost(trimmed)
+                    return
+                }
+                if (!MarkdownUrlPolicy.isAllowedLink(trimmed)) {
+                    references?.file(trimmed)?.let(openFile)
+                    return
+                }
+                if (confirmExternalLink != null) {
+                    confirmExternalLink(trimmed)
                     return
                 }
                 try {
-                    defaultHandler.openUri(uri.trim())
+                    defaultHandler.openUri(trimmed)
                 } catch (error: IllegalArgumentException) {
                     recordFileTransferError(context, "markdown_open_link", path, 0, error)
                 }
@@ -136,21 +159,41 @@ internal fun MarkdownFilePreview(
     val code = styles.bodySmall.copy(fontFamily = CodeFontFamily)
     val sourceScroll = rememberScrollState()
     val savedViews = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val isDark = !isAgentLightChrome()
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val highlightedSource = remember(content, isDark, source) {
+        if (source || state is State.Error) {
+            CodeSyntaxHighlighter.highlight(content, "markdown", isDark)
+        } else null
+    }
     when {
-        source || state is State.Error -> Column(Modifier.fillMaxSize().padding(12.dp)) {
+        source || state is State.Error -> Column(Modifier.fillMaxWidth().padding(12.dp)) {
             if (!source) Text(stringResource(R.string.file_markdown_fallback), color = MaterialTheme.colorScheme.error)
-            SelectionContainer { Text(content, Modifier.fillMaxWidth().verticalScroll(sourceScroll), style = code) }
+            SelectionContainer {
+                Text(
+                    text = highlightedSource ?: androidx.compose.ui.text.AnnotatedString(content),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(sourceScroll),
+                    style = code,
+                )
+            }
         }
-        state is State.Loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        state is State.Loading -> Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), Alignment.Center) { CircularProgressIndicator() }
         else -> savedViews.SaveableStateProvider("rendered") {
-            CompositionLocalProvider(LocalUriHandler provides links, LocalThreadGitProjectRoot provides references?.cwd) {
-                val defaults = markdownComponents()
+            CompositionLocalProvider(
+                LocalUriHandler provides links,
+                LocalThreadGitProjectRoot provides references?.cwd,
+                LocalOverscrollFactory provides null,
+            ) {
                 SelectionContainer {
                     Markdown(
                         state = state,
                         imageTransformer = images,
-                        modifier = Modifier.fillMaxSize(),
-                        colors = markdownColor(text = MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = markdownColor(
+                            text = MaterialTheme.colorScheme.onSurface,
+                            inlineCodeBackground = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                        ),
                         typography = markdownTypography(
                             h1 = styles.headlineSmall, h2 = styles.titleLarge, h3 = styles.titleMedium,
                             h4 = styles.titleSmall, h5 = styles.titleSmall, h6 = styles.titleSmall,
@@ -163,14 +206,53 @@ internal fun MarkdownFilePreview(
                         components = markdownComponents(
                             table = { ConversationMarkdownTable(it) },
                             codeFence = { model ->
-                                val slides = remember(model.node, model.content, references) {
-                                    val block = model.content.substring(model.node.startOffset, model.node.endOffset)
-                                    markdownCarousel(block)?.map { link ->
+                                val rawSlice = remember(model.node, model.content) {
+                                    model.content.substring(
+                                        model.node.startOffset.coerceIn(0, model.content.length),
+                                        model.node.endOffset.coerceIn(0, model.content.length),
+                                    )
+                                }
+                                val slides = remember(rawSlice, references) {
+                                    markdownCarousel(rawSlice)?.map { link ->
                                         val src = references?.image(link) ?: return@remember null
                                         CodexImageAttachment(id = src, thumbnailBase64JPEG = "", sourceURL = src)
                                     }?.distinctBy { it.id }
                                 }
-                                if (slides == null) defaults.codeFence(model) else ConversationImageAlbum(slides)
+                                if (slides != null) {
+                                    ConversationImageAlbum(slides)
+                                } else {
+                                    val parsed = remember(rawSlice) { extractFencedCodeFromSlice(rawSlice) }
+                                    CodeBlockCard(
+                                        raw = parsed.second,
+                                        language = parsed.first,
+                                        expansionKey = "$path-$stage-fence-${model.node.startOffset}",
+                                        onCopy = { copied ->
+                                            scope.launch {
+                                                clipboard.setClipEntry(ClipData.newPlainText("code", copied).toClipEntry())
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                            codeBlock = { model ->
+                                val rawBlock = remember(model.node, model.content) {
+                                    model.content.substring(
+                                        model.node.startOffset.coerceIn(0, model.content.length),
+                                        model.node.endOffset.coerceIn(0, model.content.length),
+                                    ).lineSequence().joinToString("\n") { line ->
+                                        if (line.startsWith("\t")) line.drop(1) else line.removePrefix("    ")
+                                    }.trimEnd('\n', '\r')
+                                }
+                                CodeBlockCard(
+                                    raw = rawBlock,
+                                    language = null,
+                                    expansionKey = "$path-$stage-block-${model.node.startOffset}",
+                                    onCopy = { copied ->
+                                        scope.launch {
+                                            clipboard.setClipEntry(ClipData.newPlainText("code", copied).toClipEntry())
+                                        }
+                                    },
+                                )
                             },
                         ),
                         success = { document, components, modifier ->

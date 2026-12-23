@@ -49,10 +49,23 @@ import com.remodex.mobile.core.model.CodexMessageKind
 import com.remodex.mobile.core.model.CodexMessageRole
 import com.remodex.mobile.ui.shared.PressContextMenu
 import com.remodex.mobile.ui.shared.PressContextMenuState
-import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import androidx.compose.material.icons.outlined.FormatQuote
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.staticCompositionLocalOf
 import com.remodex.mobile.ui.turn.displayUserMessageBody
 import com.remodex.mobile.ui.turn.visibleAssistantText
 import kotlinx.coroutines.launch
+
+internal val LocalQuoteMessageReply = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+internal fun formatQuotedReply(raw: String, maxChars: Int = 280): String {
+    val cleaned = raw.trim().replace("\r\n", "\n")
+    if (cleaned.isEmpty()) return ""
+    val clipped = if (cleaned.length > maxChars) cleaned.take(maxChars).trimEnd() + "…" else cleaned
+    return clipped.lines().joinToString("\n") { line -> "> $line" } + "\n\n"
+}
 
 internal data class MessageForkPoint(val turnId: String, val preview: String)
 
@@ -148,12 +161,25 @@ internal fun MessageActionMenu(
         content()
         PressContextMenu(menu) {
             val text = remember(message) { message.actionText() }
+            val onQuote = LocalQuoteMessageReply.current
             DropdownMenuItem(
                 text = { Text(stringResource(android.R.string.copy)) },
                 leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                 enabled = text.isNotBlank(),
                 onClick = { menu.close(); onCopy(text) },
             )
+            if (onQuote != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.turn_message_quote)) },
+                    leadingIcon = { Icon(Icons.Outlined.FormatQuote, null) },
+                    enabled = text.isNotBlank(),
+                    onClick = {
+                        menu.close()
+                        val quoted = formatQuotedReply(text)
+                        if (quoted.isNotEmpty()) onQuote(quoted)
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.turn_message_select)) },
                 leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
@@ -171,20 +197,52 @@ internal fun MessageActionMenu(
             }
         }
     }
-    if (selecting) MessageSelectionSheet(message.actionText()) { selecting = false }
+    val quoteHandler = LocalQuoteMessageReply.current
+    if (selecting) MessageSelectionSheet(
+        text = message.actionText(),
+        onQuote = quoteHandler?.let { handler ->
+            {
+                val quoted = formatQuotedReply(message.actionText())
+                if (quoted.isNotEmpty()) handler(quoted)
+                selecting = false
+            }
+        },
+        onDismiss = { selecting = false },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageSelectionSheet(text: String, onDismiss: () -> Unit) {
-    RemodexModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 48.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+private fun MessageSelectionSheet(
+    text: String,
+    onQuote: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    com.remodex.mobile.ui.theme.RemodexModalBottomSheet(
+        onDismissRequest = onDismiss,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = true,
+    ) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.turn_message_select),
+            subtitle = stringResource(R.string.turn_message_select_hint),
+            showHeaderDivider = scrollState.canScrollBackward,
+            maxHeightFraction = RemodexSheetDetent.Expandable.maxHeightFraction,
+            headerActions = onQuote?.let { quote ->
+                {
+                    TextButton(onClick = quote) {
+                        Text(stringResource(R.string.turn_message_quote))
+                    }
+                }
+            },
         ) {
-            Text(stringResource(R.string.turn_message_select), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.turn_message_select_hint), style = MaterialTheme.typography.bodySmall)
-            SelectionContainer(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            SelectionContainer(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
                 Text(text, style = MaterialTheme.typography.bodyLarge)
             }
         }

@@ -11,7 +11,12 @@ internal object PendingRequestPresentation {
         method.trim().lowercase().replace("_", "").replace("-", "")
 
     @StringRes
-    fun approvalKindTitleRes(method: String): Int {
+    fun approvalKindTitleRes(method: String, interactionKind: String? = null): Int {
+        val kind = interactionKind?.trim()?.lowercase().orEmpty()
+        if (kind == "mcp") return R.string.approval_kind_mcp
+        if (kind.contains("browser") || kind == "readurlcontent" || kind == "openbrowserurl") {
+            return R.string.approval_kind_browser
+        }
         val n = normalizeMethod(method)
         return when {
             n.contains("apply") && n.contains("patch") -> R.string.approval_kind_apply_patch
@@ -24,10 +29,17 @@ internal object PendingRequestPresentation {
     }
 
     /**
-     * `acceptForSession` applies only to shell command approvals (parity iOS `isCommandApproval`).
+     * `acceptForSession` applies to shell command approvals on Codex, and also to file/tool
+     * approvals on Antigravity where the native session supports conversation-scoped approval.
      */
     fun supportsAcceptForSession(method: String): Boolean =
-        normalizeMethod(method) == "item/commandexecution/requestapproval"
+        supportsAcceptForSession(method = method, isAntigravity = false)
+
+    fun supportsAcceptForSession(method: String, isAntigravity: Boolean): Boolean {
+        val normalized = normalizeMethod(method)
+        if (normalized == "item/commandexecution/requestapproval") return true
+        return isAntigravity && normalized.endsWith("requestapproval")
+    }
 
     /**
      * [reason] and [formattedCommandLine] (e.g. from [R.string.approval_command_line]), separated

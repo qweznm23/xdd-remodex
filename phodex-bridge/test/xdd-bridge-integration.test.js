@@ -660,7 +660,10 @@ test("AGY phone routing keeps approvals, history, catalogs and diagnostics out o
   assert.equal(error.data.diagnostic.stage,'usage');
   assert.equal(error.data.diagnostic.cause.code,403);
   assert.equal(error.data.diagnostic.data.providerCode,'ACCOUNT_DENIED');
-  assert.equal((await rpc('agy-edit','remodex/message/editResend',{threadId:id})).error.code,-32601);
+  const editInvalid = (await rpc('agy-edit','remodex/message/editResend',{threadId:id})).error;
+  assert.equal(editInvalid.code,-32000);
+  assert.equal(editInvalid.data.errorCode,'EDIT_INVALID');
+  assert.equal((await rpc('agy-unsupported','thread/compact',{threadId:id})).error.code,-32601);
   assert.equal(fake.sent.some(m=>m.params?.threadId===id || m.params?.runtimeProvider==='antigravity'),false);
 });
 

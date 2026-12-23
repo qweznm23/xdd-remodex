@@ -11,9 +11,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.remodex.mobile.R
+import com.remodex.mobile.core.model.AntigravityAccountSnapshot
+import com.remodex.mobile.core.model.CodexRateLimitBucket
 import com.remodex.mobile.ui.theme.composerToolColor
 import com.composables.icons.lucide.R as LucideR
 import kotlinx.coroutines.launch
@@ -38,6 +44,7 @@ internal fun compactModelStickerForUnifiedChip(option: TurnComposerRuntimeOption
 internal fun reasoningOrSpeedCompactCaption(runtimeControls: TurnComposerRuntimeControlsState): String =
     when {
         runtimeControls.reasoningEffort.enabled || runtimeControls.reasoningEffort.selected.id != TURN_COMPOSER_RUNTIME_AUTO_ID -> runtimeControls.reasoningEffort.selected.label
+        !runtimeControls.serviceTierKnown -> ""
         else -> runtimeControls.serviceTier.selected.label
     }.trim()
 
@@ -61,26 +68,58 @@ internal fun UnifiedComposerModelRuntimeChip(
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val showFastModeIcon = runtimeControls.serviceTier.selected.id != TURN_COMPOSER_RUNTIME_AUTO_ID
+    val hasCatalogRetryState = runtimeControls.modelCatalogError != null &&
+        runtimeControls.model.selected.id == TURN_COMPOSER_RUNTIME_AUTO_ID &&
+        !runtimeControls.isLoadingModels
+    val labelText = if (hasCatalogRetryState) {
+        stringResource(R.string.composer_model_pill_retry)
+    } else {
+        unifiedModelRuntimeChipLabel(runtimeControls)
+    }
+    val effortCaption = reasoningOrSpeedCompactCaption(runtimeControls)
+    val accessibilityLabel = if (effortCaption.isNotBlank() && !runtimeControls.model.selected.id.startsWith("antigravity/")) {
+        stringResource(R.string.composer_model_pill_with_effort_cd, runtimeControls.model.selected.label, effortCaption)
+    } else {
+        stringResource(R.string.composer_model_pill_cd, labelText)
+    }
     AssistChip(
         enabled = enabled,
         onClick = {
             keyboard?.hide()
             onOpenModelPicker()
         },
-        modifier = modifier.widthIn(max = 228.dp),
+        modifier = modifier
+            .widthIn(max = 228.dp)
+            .semantics { contentDescription = accessibilityLabel },
         shape = MaterialTheme.shapes.extraLarge,
         border = null,
         colors = AssistChipDefaults.assistChipColors(
-            containerColor = MaterialTheme.colorScheme.composerToolColor(),
-            labelColor = MaterialTheme.colorScheme.onSurface,
+            containerColor = if (hasCatalogRetryState) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.composerToolColor()
+            },
+            labelColor = if (hasCatalogRetryState) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
             leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            trailingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            trailingIconContentColor = if (hasCatalogRetryState) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
         ),
         label = {
-            Text(unifiedModelRuntimeChipLabel(runtimeControls), style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                labelText,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
-        leadingIcon = if (showFastModeIcon) {
+        leadingIcon = if (showFastModeIcon && !hasCatalogRetryState) {
             { Icon(painterResource(LucideR.drawable.lucide_ic_zap), null, Modifier.size(ComposerFootnoteIconDp)) }
         } else null,
         trailingIcon = {
@@ -94,18 +133,24 @@ internal fun ComposerModelSheetHost(
     expanded: Boolean,
     onDismiss: () -> Unit,
     runtimeControls: TurnComposerRuntimeControlsState,
+    antigravityAccount: AntigravityAccountSnapshot? = null,
+    codexRateLimitBuckets: List<CodexRateLimitBucket> = emptyList(),
+    onRefreshModels: (suspend () -> Unit)? = null,
     onSelectModel: suspend (TurnComposerRuntimeOption) -> Unit,
     onSelectReasoningEffort: suspend (TurnComposerRuntimeOption) -> Unit,
     onSelectServiceTier: suspend (TurnComposerRuntimeOption) -> Unit,
 ) {
     var saving by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var pendingEffort by remember { mutableStateOf<String?>(null) }
+    var pendingOptionId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun select(option: TurnComposerRuntimeOption, effort: Boolean = false, change: suspend (TurnComposerRuntimeOption) -> Unit) {
         if (saving || !option.enabled) return
         saving = true
         pendingEffort = option.id.takeIf { effort }
+        pendingOptionId = option.id.takeIf { !effort }
         error = null
         scope.launch {
             try {
@@ -113,6 +158,20 @@ internal fun ComposerModelSheetHost(
             } finally {
                 saving = false
                 pendingEffort = null
+                pendingOptionId = null
+            }
+        }
+    }
+    fun triggerRefresh() {
+        val action = onRefreshModels ?: return
+        if (refreshing || saving) return
+        refreshing = true
+        error = null
+        scope.launch {
+            try {
+                reportSettingFailure({ error = it }, stage = "model/list") { action() }
+            } finally {
+                refreshing = false
             }
         }
     }
@@ -122,8 +181,13 @@ internal fun ComposerModelSheetHost(
             runtime = runtimeControls,
             enabled = !saving,
             pendingEffort = pendingEffort,
+            pendingOptionId = pendingOptionId,
             saving = saving,
+            refreshing = refreshing,
             error = error,
+            antigravityAccount = antigravityAccount,
+            codexRateLimitBuckets = codexRateLimitBuckets,
+            onRefreshModels = if (onRefreshModels != null) ({ triggerRefresh() }) else null,
             onSelectModel = { select(it, change = onSelectModel) },
             onSelectEffort = { select(it, effort = true, change = onSelectReasoningEffort) },
             onSelectTier = { select(it, change = onSelectServiceTier) },

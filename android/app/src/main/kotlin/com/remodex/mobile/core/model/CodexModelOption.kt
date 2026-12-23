@@ -14,6 +14,8 @@ data class CodexModelOption(
     val isDefault: Boolean,
     val supportedReasoningEfforts: List<CodexReasoningEffortOption>,
     val defaultReasoningEffort: String?,
+    val badge: String? = null,
+    val isRecommended: Boolean = false,
 ) {
     companion object {
         fun fromJsonObject(obj: JsonObject): CodexModelOption {
@@ -28,6 +30,15 @@ data class CodexModelOption(
             val rawDisplayName = (displayNameValue ?: displayNameSnake ?: normalizedModel).trim()
             val normalizedDisplayName = rawDisplayName.trim()
             val rawDescription = obj["description"]?.jsonPrimitive?.content ?: ""
+            val rawBadge =
+                obj["badge"]?.jsonPrimitive?.content
+                    ?: obj["tagTitle"]?.jsonPrimitive?.content
+                    ?: obj["tag_title"]?.jsonPrimitive?.content
+            val normalizedBadge = rawBadge?.trim()?.takeIf { it.isNotEmpty() }
+            val isRecommended =
+                obj["isRecommended"]?.jsonPrimitive?.booleanOrNull
+                    ?: obj["is_recommended"]?.jsonPrimitive?.booleanOrNull
+                    ?: false
 
             val effortsObj = obj["supportedReasoningEfforts"] ?: obj["supported_reasoning_efforts"]
             val efforts =
@@ -60,6 +71,8 @@ data class CodexModelOption(
                 isDefault = camelDefaultFlag ?: snakeDefaultFlag ?: false,
                 supportedReasoningEfforts = efforts,
                 defaultReasoningEffort = defaultEffort?.takeIf { it.isNotEmpty() },
+                badge = normalizedBadge,
+                isRecommended = isRecommended,
             )
         }
     }

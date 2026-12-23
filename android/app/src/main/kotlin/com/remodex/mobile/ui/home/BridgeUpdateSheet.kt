@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
 import kotlinx.coroutines.launch
 
 /**
@@ -40,54 +42,62 @@ fun BridgeUpdateSheet(
     modifier: Modifier = Modifier,
 ) {
     if (!visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     RemodexModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Compact,
         modifier = modifier,
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = title, style = MaterialTheme.typography.titleLarge)
-            Text(text = message, style = MaterialTheme.typography.bodyMedium)
-            installCommand?.takeIf { it.isNotBlank() }?.let { cmd ->
-                Text(
-                    text = stringResource(R.string.bridge_update_run_on_computer_hint),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    tonalElevation = 0.dp,
+        RemodexSheetScaffold(
+            title = title,
+            footer = {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
                 ) {
-                    Text(
-                        text = cmd,
-                        modifier = Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    TextButton(onClick = onScanNewQr) { Text(stringResource(R.string.nav_reconnect_scan_new_qr)) }
+                    androidx.compose.material3.Button(onClick = onRetry) { Text(stringResource(R.string.workspace_text_preview_retry)) }
                 }
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            clipboard.setClipEntry(ClipData.newPlainText("bridge-install-command", cmd).toClipEntry())
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.bridge_update_copy_install_command))
+            },
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(text = message, style = MaterialTheme.typography.bodyMedium)
+                installCommand?.takeIf { it.isNotBlank() }?.let { cmd ->
+                    Text(
+                        text = stringResource(R.string.bridge_update_run_on_computer_hint),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        tonalElevation = 0.dp,
+                    ) {
+                        Text(
+                            text = cmd,
+                            modifier = Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                clipboard.setClipEntry(ClipData.newPlainText("bridge-install-command", cmd).toClipEntry())
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.bridge_update_copy_install_command))
+                    }
                 }
             }
-            TextButton(onClick = onRetry) { Text(stringResource(R.string.workspace_text_preview_retry)) }
-            TextButton(onClick = onScanNewQr) { Text(stringResource(R.string.nav_reconnect_scan_new_qr)) }
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_dismiss)) }
         }
     }
 }

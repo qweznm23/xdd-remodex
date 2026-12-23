@@ -341,13 +341,17 @@ test('normalizeNativeQuotaSummary and normalizeNativeModels decode language_serv
     clientModelSorts: [{name: 'Recommended', groups: [{modelLabels: ['Gemini 4 Neon (High)', 'Claude Opus 5.5 (Low)']}]}],
     clientModelConfigs: [
       {label: 'Claude Opus 5.5 (Low)', modelId: 'claude-opus-5-5-low', modelOrAlias: {model: 'MODEL_M400'}},
-      {label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', modelOrAlias: {model: 'MODEL_M532'}, tagDescription: 'Deep reasoning'},
+      {label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', modelOrAlias: {model: 'MODEL_M532'}, tagTitle: 'Preview', tagDescription: 'Deep reasoning', isRecommended: true},
     ],
   });
   assert.equal(models.enabled, true);
   assert.deepEqual(models.data.map(m => m.id), ['antigravity/gemini-4-neon-high', 'antigravity/claude-opus-5-5-low']);
   assert.equal(models.data[0].isDefault, true);
+  assert.equal(models.data[0].badge, 'Preview');
+  assert.equal(models.data[0].isRecommended, true);
   assert.equal(models.data[1].isDefault, false);
+  assert.equal(models.data[1].badge, null);
+  assert.equal(models.data[1].isRecommended, false);
 });
 
 test('sendOwnerMessage encodes image blocks in SendUserCascadeMessage media field (inlineData + mimeType + description)', async t => {
@@ -959,4 +963,420 @@ test('wrong project, wrong directory or verification failure retains the created
     e.data.sessionId === 'new-id' && e.stage.endsWith('/verify'));
   assert.equal(state.calls.filter(c => c.method === 'StartCascade').length,4);
   assert.equal(state.mutations.length,4);
+});
+
+test('buildCascadeUserInteraction includes userDenyInstruction and normalizeWaitingSteps extracts permission targets', () => {
+  const waiting = normalizeWaitingSteps([{
+    stepIndex: 12,
+    step: {
+      type: 'CORTEX_STEP_TYPE_TOOL',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      requestedInteraction: {
+        permission: {action: 'mcp_call', target: 'github.create_pr'},
+      },
+    },
+  }]);
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0].interactionKind, 'permission');
+  assert.match(waiting[0].reason, /github\.create_pr/);
+
+  const denied = buildCascadeUserInteraction({
+    trajectoryId: 'traj-1',
+    stepIndex: 12,
+    allow: false,
+    waitingStep: waiting[0],
+    denyInstruction: 'Use draft PR instead',
+  });
+  assert.deepEqual(denied, {
+    trajectoryId: 'traj-1',
+    stepIndex: 12,
+    permission: {
+      allow: false,
+      scope: 'PERMISSION_SCOPE_ONCE',
+      userDenyInstruction: 'Use draft PR instead',
+    },
+  });
+});
+
+test('subscribeOwnerAgentState streams Connect frames from StreamAgentStateUpdates', async t => {
+  let receivedBody = null;
+  const server = http.createServer((req, res) => {
+    assert.equal(req.url, '/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates');
+    assert.equal(req.headers['x-codeium-csrf-token'], 'tok-stream');
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const buf = Buffer.concat(chunks);
+      const len = buf.readUInt32BE(1);
+      receivedBody = JSON.parse(buf.subarray(5, 5 + len).toString('utf8'));
+      const payload = Buffer.from(JSON.stringify({
+        update: {conversationId: 'conv-1', status: 'CASCADE_RUN_STATUS_RUNNING'},
+      }), 'utf8');
+      const frame = Buffer.alloc(5 + payload.length);
+      frame[0] = 0;
+      frame.writeUInt32BE(payload.length, 1);
+      payload.copy(frame, 5);
+      res.writeHead(200, {'Content-Type': 'application/connect+json'});
+      res.end(frame);
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const messages = [];
+  await new Promise((resolve, reject) => {
+    const {subscribeOwnerAgentState} = require('../src/antigravity-native-catalog');
+    subscribeOwnerAgentState(
+      {httpPort: server.address().port, csrfToken: 'tok-stream'},
+      'conv-1',
+      {
+        subscriberId: 'sub-test',
+        onMessage: msg => messages.push(msg),
+        onError: reject,
+        onClose: resolve,
+      },
+    );
+  });
+  assert.deepEqual(receivedBody, {
+    conversationId: 'conv-1',
+    subscriberId: 'sub-test',
+    trajectoryVerbosity: 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+  });
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].update.conversationId, 'conv-1');
+});
+
+test('deleteOwnerCascade and forkOwnerConversation send native Connect payloads and validate responses', async t => {
+  const {
+    createNativeSessionDeleter,
+    createNativeSessionForker,
+  } = require('../src/antigravity-native-catalog');
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const method = req.url.split('/').pop();
+    const params = JSON.parse(body);
+    calls.push({method, params, csrf: req.headers['x-codeium-csrf-token']});
+    if (method === 'DeleteCascadeTrajectory') {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({}));
+      return;
+    }
+    if (method === 'ForkConversation') {
+      if (params.sourceCascadeId === 'missing-new-id') {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({
+        newCascadeId: 'forked-99',
+        newWorkspaceUri: 'file:///workspace/fork-target',
+        newProjectId: 'proj-fork',
+        forkedAtStepIndex: 6,
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const owner = {httpPort: server.address().port, csrfToken: 'tok-df'};
+  const mutations = [];
+  const deleter = createNativeSessionDeleter({
+    getOwners: async () => [owner],
+    onMutation: id => mutations.push(`del:${id}`),
+  });
+  const forker = createNativeSessionForker({
+    getOwners: async () => [owner],
+    onMutation: id => mutations.push(`fork:${id}`),
+  });
+
+  assert.deepEqual(await deleter('cascade-1'), {deleted: true});
+  const forked = await forker('cascade-1', {cwd: '/workspace/orig', forkAtStepIndex: 6});
+  assert.deepEqual(forked, {
+    sessionId: 'forked-99',
+    cwd: '/workspace/fork-target',
+    projectId: 'proj-fork',
+    forkedAtStepIndex: 6,
+  });
+  assert.deepEqual(mutations, ['del:cascade-1', 'fork:forked-99']);
+  assert.equal(calls[0].method, 'DeleteCascadeTrajectory');
+  assert.deepEqual(calls[0].params, {cascadeId: 'cascade-1'});
+  assert.equal(calls[1].method, 'ForkConversation');
+  assert.deepEqual(calls[1].params, {
+    sourceCascadeId: 'cascade-1',
+    targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE',
+    sourceWorkspaceUris: ['file:///workspace/orig'],
+    forkAtStepIndex: 6,
+  });
+  await assert.rejects(
+    forker('missing-new-id', {cwd: '/workspace/orig'}),
+    err => err.code === 'PROTOCOL_ERROR' && err.stage === 'antigravity/native-fork',
+  );
+});
+
+test('antigravity runtime handles thread/delete and thread/fork with strict turn boundary checks', async t => {
+  const {createAntigravitySource} = require('../src/antigravity-runtime');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-del-fork-'));
+  t.after(() => fs.rmSync(tmpDir, {recursive: true, force: true}));
+
+  const events = [];
+  const deleteCalls = [];
+  const forkCalls = [];
+  const source = createAntigravitySource({
+    stateDir: tmpDir,
+    idPrefix: 'antigravity:desktop:',
+    appDataDir: 'antigravity',
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    lsManager: null,
+    readNativeCatalog: async () => ({
+      sessions: [{
+        sessionId: 'native-1',
+        cwd: '/tmp/proj',
+        title: 'Demo chat',
+        updatedAt: '2026-12-22T00:00:00.000Z',
+        createdAt: '2026-12-22T00:00:00.000Z',
+        status: 'idle',
+        nativeStatus: 'CASCADE_RUN_STATUS_IDLE',
+      }],
+    }),
+    readNativeSteps: async () => ({
+      stepOffset: 0,
+      steps: [
+        {type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: {userResponse: 'first'}, metadata: {createdAt: '2026-12-22T00:00:01.000Z'}},
+        {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: {response: 'ans 1'}, metadata: {createdAt: '2026-12-22T00:00:02.000Z'}},
+        {type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: {userResponse: 'second'}, metadata: {createdAt: '2026-12-22T00:00:03.000Z'}},
+        {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: {response: 'ans 2'}, metadata: {createdAt: '2026-12-22T00:00:04.000Z'}},
+      ],
+    }),
+    deleteNativeSession: async nativeId => {
+      deleteCalls.push(nativeId);
+      return {deleted: true};
+    },
+    forkNativeSession: async (nativeId, opts) => {
+      forkCalls.push({nativeId, opts});
+      return {sessionId: 'native-fork-1', cwd: opts.cwd};
+    },
+    onNotification: msg => events.push(msg),
+  });
+  t.after(() => source.shutdown());
+
+  await source.refreshThreadCatalog({force: true});
+  const threadId = 'antigravity:desktop:native-1';
+
+  // Reject point-in-time fork if lastTurnId does not exist (never degrade to whole-thread fork)
+  await assert.rejects(
+    source.handleRequest({method: 'thread/fork', params: {threadId, lastTurnId: 'antigravity:desktop:native-1:step:999'}}),
+    err => err.code === 'FORK_TURN_NOT_FOUND' && err.data?.notSubmitted === true,
+  );
+  assert.equal(forkCalls.length, 0);
+
+  // Fork at turn 0 -> forkAtStepIndex resolves to next turn's start step (2)
+  const forkRes = await source.handleRequest({
+    method: 'thread/fork',
+    params: {threadId, lastTurnId: `${threadId}:step:0`},
+  });
+  assert.equal(forkRes.thread.id, 'antigravity:desktop:native-fork-1');
+  assert.deepEqual(forkCalls, [{nativeId: 'native-1', opts: {cwd: '/tmp/proj', forkAtStepIndex: 2}}]);
+  assert.ok(events.some(e => e.method === 'thread/started' && e.params?.thread?.id === 'antigravity:desktop:native-fork-1'));
+
+  // Delete original thread -> deletes native cascade, removes from catalog, emits thread/deleted
+  const delRes = await source.handleRequest({method: 'thread/delete', params: {threadId}});
+  assert.deepEqual(delRes, {deleted: true, threadId});
+  assert.deepEqual(deleteCalls, ['native-1']);
+  assert.ok(events.some(e => e.method === 'thread/deleted' && e.params?.threadId === threadId));
+  assert.ok(!source.listThreadCatalog().active.some(x => x.id === threadId));
+});
+
+test('E1–E4: AGY native revert, expanded approvals, artifacts/diffs, and autocomplete/file search', async t => {
+  const {
+    normalizeWaitingSteps, buildCascadeUserInteraction,
+    normalizeArtifactSnapshots, normalizeTrajectoryFileDiffs, buildCompactUnifiedDiff,
+    revertOwnerCascadeStep, readOwnerArtifactsAndDiffs, readOwnerAutocompleteCatalog, searchOwnerFiles,
+  } = require('../src/antigravity-native-catalog');
+  const {createAntigravitySource} = require('../src/antigravity-runtime');
+  const http = require('node:http');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+
+  // 1) Expanded approval normalization & payload building (E2)
+  const waiting = normalizeWaitingSteps([
+    {
+      stepIndex: 4,
+      step: {
+        type: 'CORTEX_STEP_TYPE_MCP_TOOL',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        requestedInteraction: {mcp: {serverName: 'github', toolName: 'create_issue'}},
+      },
+    },
+    {
+      stepIndex: 5,
+      step: {
+        type: 'CORTEX_STEP_TYPE_BROWSER_ACTION',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        requestedInteraction: {browserAction: {url: 'https://example.com/app'}},
+      },
+    },
+    {
+      stepIndex: 6,
+      step: {
+        type: 'CORTEX_STEP_TYPE_DEPLOY',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        requestedInteraction: {deploy: {}},
+      },
+    },
+  ]);
+  assert.equal(waiting.length, 3);
+  assert.equal(waiting[0].interactionKind, 'mcp');
+  assert.equal(waiting[0].toolTarget, 'github/create_issue');
+  assert.equal(waiting[1].browserUrl, 'https://example.com/app');
+  assert.deepEqual(
+    buildCascadeUserInteraction({trajectoryId: 'traj-1', stepIndex: 6, allow: true, waitingStep: waiting[2]}),
+    {trajectoryId: 'traj-1', stepIndex: 6, deploy: {confirm: true}},
+  );
+
+  // 2) Compact unified diff & artifact normalization (E3)
+  const diffRes = buildCompactUnifiedDiff('src/a.js', 'a\nb\nc', 'a\nb2\nb3\nc');
+  assert.equal(diffRes.additions, 2);
+  assert.equal(diffRes.deletions, 1);
+  assert.ok(diffRes.unifiedDiff.includes('-b\n+b2\n+b3'));
+  const normalizedArtifacts = normalizeArtifactSnapshots([
+    {artifactAbsoluteUri: 'file:///tmp/plan.md', artifactName: 'plan.md', content: '# Plan', reviewState: 'REVIEW_PENDING'},
+  ]);
+  assert.equal(normalizedArtifacts[0].path, '/tmp/plan.md');
+  assert.equal(normalizedArtifacts[0].sizeBytes, 6);
+  const normalizedDiffs = normalizeTrajectoryFileDiffs([
+    {uri: 'file:///tmp/noop.js', isNoop: true, originalContent: 'x', modifiedContent: 'x'},
+    {uri: 'file:///tmp/new.js', originalContent: '', modifiedContent: 'hello\nworld'},
+  ]);
+  assert.equal(normalizedDiffs.length, 1);
+  assert.equal(normalizedDiffs[0].status, 'added');
+  assert.equal(normalizedDiffs[0].additions, 2);
+
+  // 3) Mock local language_server RPC server for Revert, Artifacts/Diffs, Autocomplete, SearchFiles
+  const seenRpcs = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      seenRpcs.push({path: req.url, body});
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      if (req.url.endsWith('/RevertToCascadeStep')) {
+        res.end(JSON.stringify({sentAsPrompt: 'edited prompt'}));
+      } else if (req.url.endsWith('/GetArtifactSnapshots')) {
+        res.end(JSON.stringify({artifactSnapshots: [{artifactAbsoluteUri: 'file:///tmp/walkthrough.md', artifactName: 'walkthrough.md', content: 'done'}]}));
+      } else if (req.url.endsWith('/GetTrajectoryFileDiffs')) {
+        res.end(JSON.stringify({diffs: [{uri: 'file:///tmp/app.kt', originalContent: 'old', modifiedContent: 'new'}]}));
+      } else if (req.url.endsWith('/GetSlashCommands')) {
+        res.end(JSON.stringify({commands: [{name: 'plan', description: 'Create a plan'}]}));
+      } else if (req.url.endsWith('/GetAllWorkflows')) {
+        res.end(JSON.stringify({workflows: [{name: 'deploy', description: 'Deploy release', path: '/tmp/.agents/workflows/deploy.md'}]}));
+      } else if (req.url.endsWith('/GetAllSkills')) {
+        res.end(JSON.stringify({skills: [{name: 'remodex-m3e', description: 'M3E UI guide', path: '/tmp/SKILL.md'}]}));
+      } else if (req.url.endsWith('/GetAllRules')) {
+        res.end(JSON.stringify({memories: [{name: 'coding-style', description: 'Style rules', path: '/tmp/rule.md'}]}));
+      } else if (req.url.endsWith('/SearchFiles')) {
+        res.end(JSON.stringify({matches: [{relativePath: 'android/App.kt', path: '/tmp/proj/android/App.kt', isDirectory: false}]}));
+      } else {
+        res.end(JSON.stringify({}));
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const owner = {httpPort: server.address().port, csrfToken: 'test-csrf'};
+
+  const rev = await revertOwnerCascadeStep(owner, 'c-1', 2, {conversationOnly: false});
+  assert.equal(rev.sentAsPrompt, 'edited prompt');
+  const art = await readOwnerArtifactsAndDiffs(owner, 'c-1');
+  assert.equal(art.artifacts.length, 1);
+  assert.equal(art.diffs.length, 1);
+  assert.equal(art.totalAdditions, 1);
+  assert.equal(art.totalDeletions, 1);
+  const auto = await readOwnerAutocompleteCatalog(owner, {cascadeId: 'c-1', cwd: '/tmp/proj'});
+  assert.deepEqual(auto.commands.map(c => c.name), ['plan', 'deploy']);
+  assert.deepEqual(auto.skills.map(s => s.name), ['remodex-m3e']);
+  assert.deepEqual(auto.rules.map(r => r.name), ['coding-style']);
+  const search = await searchOwnerFiles(owner, {query: 'App', cwd: '/tmp/proj'});
+  assert.equal(search.files[0].path, 'android/App.kt');
+
+  // 4) Runtime wiring for thread/revert, artifacts/read, autocomplete/list, files/search & shouldHandleRequest exclusion for remodex/message/*
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-e1-e4-'));
+  t.after(() => fs.rmSync(stateDir, {recursive: true, force: true}));
+  const revertCalls = [];
+  let stepsSnapshot = [
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: {userResponse: 'turn 0', clientMessageId: 'cid-0'}, metadata: {createdAt: '2026-12-22T00:00:01.000Z'}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: {response: 'ans 0'}, metadata: {createdAt: '2026-12-22T00:00:02.000Z'}},
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: {userResponse: 'turn 1', clientMessageId: 'cid-1'}, metadata: {createdAt: '2026-12-22T00:00:03.000Z'}},
+    {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: {response: 'ans 1'}, metadata: {createdAt: '2026-12-22T00:00:04.000Z'}},
+  ];
+  const source = createAntigravitySource({
+    stateDir,
+    idPrefix: 'antigravity:desktop:',
+    appDataDir: 'antigravity',
+    pollIntervalMs: 0,
+    stepPollIntervalMs: 0,
+    lsManager: null,
+    readNativeCatalog: async () => ({
+      sessions: [{
+        sessionId: 'native-e1',
+        cwd: '/tmp/proj',
+        title: 'E1 chat',
+        updatedAt: '2026-12-22T00:00:05.000Z',
+        createdAt: '2026-12-22T00:00:00.000Z',
+        status: 'idle',
+        nativeStatus: 'CASCADE_RUN_STATUS_IDLE',
+      }],
+    }),
+    readNativeSteps: async () => ({stepOffset: 0, steps: stepsSnapshot}),
+    revertNativeSession: async (nativeId, opts) => {
+      revertCalls.push({nativeId, opts});
+      stepsSnapshot = stepsSnapshot.slice(0, opts.stepIndex);
+      return {reverted: true, stepIndex: opts.stepIndex, sentAsPrompt: 'turn 1'};
+    },
+    readNativeArtifacts: async (nativeId, opts) => readOwnerArtifactsAndDiffs(owner, nativeId, opts),
+    readNativeAutocomplete: async opts => readOwnerAutocompleteCatalog(owner, opts),
+    searchNativeFiles: async opts => searchOwnerFiles(owner, opts),
+  });
+  t.after(() => source.shutdown());
+
+  const threadId = 'antigravity:desktop:native-e1';
+  assert.equal(source.shouldHandleRequest({method: 'remodex/message/prepareEdit', params: {threadId}}), false);
+  assert.equal(source.shouldHandleRequest({method: 'remodex/message/editResend', params: {threadId}}), false);
+  assert.equal(source.shouldHandleRequest({method: 'thread/revert', params: {threadId}}), true);
+
+  await source.refreshThreadCatalog({force: true});
+  const itemsPage = await source.handleRequest({method: 'thread/items/list', params: {threadId, turnId: `${threadId}:step:2`, sortDirection: 'asc'}});
+  const userItem = itemsPage.data.map(r => r.item || r).find(i => i.type === 'userMessage');
+  assert.equal(userItem.clientId, 'cid-1');
+
+  await assert.rejects(
+    source.handleRequest({method: 'thread/revert', params: {threadId, beforeTurnId: `${threadId}:step:999`}}),
+    err => err.code === 'REVERT_TURN_NOT_FOUND' && err.data?.notSubmitted === true,
+  );
+  assert.equal(revertCalls.length, 0);
+
+  const revertRes = await source.handleRequest({method: 'thread/revert', params: {threadId, beforeTurnId: `${threadId}:step:2`}});
+  assert.equal(revertRes.reverted, true);
+  assert.equal(revertRes.stepIndex, 2);
+  assert.deepEqual(revertCalls, [{nativeId: 'native-e1', opts: {stepIndex: 2, conversationOnly: false}}]);
+
+  const turnsAfter = await source.handleRequest({method: 'thread/turns/list', params: {threadId, limit: 2, sortDirection: 'desc'}});
+  assert.equal(turnsAfter.data.length, 1);
+  assert.equal(turnsAfter.data[0].id, `${threadId}:step:0`);
+
+  const artRpc = await source.handleRequest({method: 'remodex/antigravity/artifacts/read', params: {threadId}});
+  assert.equal(artRpc.artifacts.length, 1);
+  assert.equal(artRpc.diffs.length, 1);
+  const autoRpc = await source.handleRequest({method: 'remodex/antigravity/autocomplete/list', params: {threadId}});
+  assert.equal(autoRpc.commands.length, 2);
+  const searchRpc = await source.handleRequest({method: 'remodex/antigravity/files/search', params: {threadId, query: 'App'}});
+  assert.equal(searchRpc.files[0].path, 'android/App.kt');
 });

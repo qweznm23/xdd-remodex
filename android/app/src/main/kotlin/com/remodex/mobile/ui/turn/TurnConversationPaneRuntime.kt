@@ -53,6 +53,7 @@ internal fun buildRuntimeControlsState(
     reasoningEffortTitles: ReasoningEffortTitleStrings,
     threadId: String? = null,
     modelCatalogError: String? = null,
+    serviceTierKnown: Boolean = true,
 ): TurnComposerRuntimeControlsState {
     val selectedId = selectedModelId?.trim()?.takeIf { it.isNotEmpty() }
     val isAntigravity = threadId?.startsWith("antigravity:") ?: (selectedId?.startsWith("antigravity/") == true)
@@ -69,6 +70,8 @@ internal fun buildRuntimeControlsState(
                 id = it.id,
                 label = it.displayName.ifBlank { it.model.ifBlank { it.id } },
                 detail = it.description.takeIf { desc -> desc.isNotBlank() },
+                badge = it.badge,
+                isDefault = it.isDefault,
             )
         }
     val modelState =
@@ -79,6 +82,8 @@ internal fun buildRuntimeControlsState(
                         id = it.id,
                         label = it.displayName.ifBlank { it.model.ifBlank { it.id } },
                         detail = it.description.takeIf { desc -> desc.isNotBlank() },
+                        badge = it.badge,
+                        isDefault = it.isDefault,
                     )
                 } ?: providerSelectedId?.let { TurnComposerRuntimeOption(id = it, label = it) }
                 ?: TurnComposerRuntimeOption(
@@ -137,6 +142,7 @@ internal fun buildRuntimeControlsState(
     )
     return TurnComposerRuntimeControlsState(
         isAntigravity = isAntigravity,
+        isLoadingModels = isLoadingModels,
         modelCatalogError = modelCatalogError,
         model = modelState,
         reasoningEffort = if (isAntigravity) agyFixed else reasoningState,
@@ -145,6 +151,7 @@ internal fun buildRuntimeControlsState(
                 selected = accessOptions.first { it.id == (selectedAccessMode?.name ?: TURN_COMPOSER_RUNTIME_AUTO_ID) },
                 options = accessOptions,
             ),
+        serviceTierKnown = serviceTierKnown,
         serviceTier =
             if (isAntigravity) agyFixed else TurnComposerRuntimeSelectorState(
                 selected =

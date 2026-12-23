@@ -46,6 +46,7 @@ import com.remodex.mobile.core.model.GitRepoSyncResult
 import com.remodex.mobile.ui.agent.GitNodeConnectorIcon
 import com.remodex.mobile.ui.theme.RemodexGitAddition
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
 import com.remodex.mobile.ui.theme.RemodexPopupChrome
 import com.remodex.mobile.ui.theme.RemodexPopupSurface
 
@@ -86,7 +87,6 @@ fun GitActionBottomSheet(
     onSubmit: (GitActionSheetSubmission) -> Unit,
 ) {
     if (!visible || mode == null) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var commitMessage by remember(mode) { mutableStateOf("") }
     var pullRequestTitle by remember(mode) { mutableStateOf("") }
     var pullRequestBody by remember(mode) { mutableStateOf("") }
@@ -115,7 +115,8 @@ fun GitActionBottomSheet(
         onDismissRequest = {
             if (!isBusy) onDismiss()
         },
-        sheetState = sheetState,
+        detent = RemodexSheetDetent.Expandable,
+        sheetGesturesEnabled = !isBusy,
     ) {
         Column(
             modifier =

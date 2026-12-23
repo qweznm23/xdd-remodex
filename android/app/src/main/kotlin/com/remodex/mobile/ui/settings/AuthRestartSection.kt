@@ -15,6 +15,7 @@ import com.remodex.mobile.ui.turn.weeklyQuotaLabel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,6 +29,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
+import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import com.remodex.mobile.ui.theme.isAgentLightChrome
+import com.remodex.mobile.ui.turn.CodeSyntaxHighlighter
 import com.remodex.mobile.ui.turn.formatUsageCalendarTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -195,20 +200,37 @@ internal fun AuthRestartSection(state: AuthProfilesState, connected: Boolean, sc
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text(stringResource(R.string.auth_profiles_cancel)) } })
     }
     if (historyOpen) {
-        RemodexModalBottomSheet(onDismissRequest = { historyOpen = false }, sheetGesturesEnabled = true) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.auth_restart_history), style = MaterialTheme.typography.titleLarge)
-                if (state.restartHistory.isEmpty()) Text(stringResource(R.string.auth_restart_empty))
-                state.restartHistory.forEachIndexed { index, record ->
-                    if (index > 0) HorizontalDivider()
-                    RestartSummary(record)
-                    TextButton(onClick = { expandedId = record.operationId.takeUnless { it == expandedId } }) {
-                        Text(stringResource(if (expandedId == record.operationId) R.string.auth_profiles_collapse else R.string.auth_restart_details))
-                    }
-                    if (expandedId == record.operationId) SelectionContainer {
-                        Text(restartDetailsJson.encodeToString(JsonElement.serializer(), JSONValue.toJsonElement(record.detail)),
-                            style = MaterialTheme.typography.bodySmall)
+        val scrollState = rememberScrollState()
+        val isDark = !isAgentLightChrome()
+        RemodexModalBottomSheet(
+            onDismissRequest = { historyOpen = false },
+            detent = RemodexSheetDetent.Expandable,
+            sheetGesturesEnabled = true,
+        ) {
+            RemodexSheetScaffold(
+                title = stringResource(R.string.auth_restart_history),
+                showHeaderDivider = scrollState.value > 0,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.restartHistory.isEmpty()) Text(stringResource(R.string.auth_restart_empty))
+                    state.restartHistory.forEachIndexed { index, record ->
+                        if (index > 0) HorizontalDivider()
+                        RestartSummary(record)
+                        TextButton(onClick = { expandedId = record.operationId.takeUnless { it == expandedId } }) {
+                            Text(stringResource(if (expandedId == record.operationId) R.string.auth_profiles_collapse else R.string.auth_restart_details))
+                        }
+                        if (expandedId == record.operationId) SelectionContainer {
+                            val rawJson = remember(record.detail) {
+                                restartDetailsJson.encodeToString(JsonElement.serializer(), JSONValue.toJsonElement(record.detail))
+                            }
+                            val highlighted = remember(rawJson, isDark) {
+                                CodeSyntaxHighlighter.highlight(rawJson, "json", isDark)
+                            }
+                            Text(highlighted, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

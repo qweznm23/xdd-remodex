@@ -23,6 +23,18 @@ internal suspend fun CodexService.skipConversationQuestionsInternal(threadId: St
     }
 }
 
+internal fun questionTurnParams(threadId: String, text: String, clientId: String, settingsV2: Boolean) =
+    JSONValue.Obj(buildMap {
+        put("threadId", JSONValue.Str(threadId))
+        put("clientUserMessageId", JSONValue.Str(clientId))
+        put("input", JSONValue.Arr(listOf(JSONValue.Obj(mapOf(
+            "type" to JSONValue.Str("text"), "text" to JSONValue.Str(text),
+            "text_elements" to JSONValue.Arr(emptyList()),
+        )))))
+        // With v2 an omitted speed means inherit. A legacy turn/start used to reset it.
+        if (settingsV2) put("remodexRuntimeSettingsVersion", JSONValue.NumLong(2))
+    })
+
 /** Async question replies use the same explicit desktop reply envelope, without changing model/settings. */
 internal suspend fun CodexService.answerConversationQuestionsInternal(
     threadId: String,
@@ -48,14 +60,12 @@ internal suspend fun CodexService.answerConversationQuestionsInternal(
         val pendingId = if (current.source == "async") messageTimelineStore.appendPendingUserMessage(threadId, text) else null
         var stage = "question_reply_send"
         try {
-            val response = questionReplyDeadline { sendRequestImpl("turn/start", JSONValue.Obj(mapOf(
-                "threadId" to JSONValue.Str(threadId),
-                "clientUserMessageId" to JSONValue.Str(clientId),
-                "input" to JSONValue.Arr(listOf(JSONValue.Obj(mapOf(
-                    "type" to JSONValue.Str("text"), "text" to JSONValue.Str(text),
-                    "text_elements" to JSONValue.Arr(emptyList()),
-                )))),
-            ))) }
+            val response = questionReplyDeadline {
+                if (supportsSettingsSync) runtimeWriteMutex.withLock { Unit }
+                sendGuardedRequest("turn/start", questionTurnParams(threadId, text, clientId, supportsSettingsSync)) {
+                    if (connectionGeneration != generation) throw CancellationException("Question reply belongs to a replaced connection")
+                }
+            }
             if (connectionGeneration != generation) throw CancellationException("Question reply belongs to a replaced connection")
             stage = "question_reply_decode"
             val turnId = response.result?.objectValue?.get("turn")?.objectValue?.get("id")?.stringValue?.takeIf { it.isNotBlank() }
