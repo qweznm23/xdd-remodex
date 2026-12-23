@@ -1505,19 +1505,6 @@ fun TurnConversationPane(
     val footerInView by remember(listState) {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == PREDICTION_FOOTER_KEY }
     }
-    val liveFooterInView by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()
-            if (info.totalItemsCount == 0 || lastVisible == null) {
-                true
-            } else {
-                lastVisible.key == "transient-activity-status" ||
-                    lastVisible.key == PREDICTION_FOOTER_KEY ||
-                    !listState.canScrollForward
-            }
-        }
-    }
     val chatColors = MaterialTheme.colorScheme.conversationColors()
     Column(modifier.fillMaxSize().background(chatColors.reading)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -1667,67 +1654,12 @@ fun TurnConversationPane(
                     modifier = Modifier.align(if (presentation.items.isEmpty()) Alignment.Center else Alignment.TopCenter)
                         .padding(top = if (presentation.items.isEmpty()) 0.dp else 8.dp, start = 16.dp, end = 16.dp),
                 )
-                JumpToLatestButton(
-                    visible = !footerInView && showJumpToLatest(
-                        ready = lastAutoScrollThreadId == threadId,
-                        following = shouldAutoFollowBottom,
-                        canScrollForward = listState.canScrollForward,
-                    ),
-                    onClick = {
-                        awaitingUserScrollEnd = false
-                        readingEarlier = false
-                        pulledHistoryAtTop = false
-                        scope.launch {
-                            listState.stopScroll()
-                            compactComposer = false
-                            visibleTailCount = initialRenderTail
-                            firstRenderedMessageId = null
-                            shouldAutoFollowBottom = true
-                            androidx.compose.runtime.withFrameNanos { }
-                            val total = listState.layoutInfo.totalItemsCount
-                            if (total > 0) {
-                                listState.scrollToItem(total - 1)
-                                androidx.compose.runtime.withFrameNanos { }
-                                val info = listState.layoutInfo
-                                val last = info.visibleItemsInfo.lastOrNull()
-                                val overflow = timelineBottomOverflow(
-                                    info.totalItemsCount, last?.index, last?.offset ?: 0, last?.size ?: 0,
-                                    info.viewportEndOffset, info.afterContentPadding,
-                                )
-                                if (overflow != null && overflow > 0) {
-                                    listState.scrollBy(overflow.toFloat())
-                                }
-                            }
-                        }
-                    },
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 8.dp),
+                val canJumpToLatest = !footerInView && showJumpToLatest(
+                    ready = lastAutoScrollThreadId == threadId,
+                    following = shouldAutoFollowBottom,
+                    canScrollForward = listState.canScrollForward,
                 )
-            }
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = TurnConversationComposerBottomLift),
-            ) {
-        if (conversationVisible) {
-            val activeStatusLabel = presentation.statusText?.let { status ->
-                status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
-            }
-            val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
-                contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
-            } else null
-            ActiveTaskProgressBar(
-                isThreadRunning = isThreadRunning,
-                footerInView = liveFooterInView,
-                waitingForAnswer = waitingForAnswer,
-                statusLabel = activeStatusLabel,
-                activeSteps = presentation.activeAntigravitySteps,
-                startedAtMs = activityTimings[activeTurnId]?.start,
-                tokens = activeTurnTokens,
-                onJumpToLatest = {
+                val jumpToLatestAction: () -> Unit = {
                     awaitingUserScrollEnd = false
                     readingEarlier = false
                     pulledHistoryAtTop = false
@@ -1741,13 +1673,36 @@ fun TurnConversationPane(
                         val total = listState.layoutInfo.totalItemsCount
                         if (total > 0) {
                             listState.scrollToItem(total - 1)
+                            androidx.compose.runtime.withFrameNanos { }
+                            val info = listState.layoutInfo
+                            val last = info.visibleItemsInfo.lastOrNull()
+                            val overflow = timelineBottomOverflow(
+                                info.totalItemsCount, last?.index, last?.offset ?: 0, last?.size ?: 0,
+                                info.viewportEndOffset, info.afterContentPadding,
+                            )
+                            if (overflow != null && overflow > 0) {
+                                listState.scrollBy(overflow.toFloat())
+                            }
                         }
                     }
-                },
-                onStopTurn = { stopActiveTurn() },
-                threadId = threadId,
-            )
-        }
+                }
+                // When a turn is running, ActiveTaskProgressBar embeds the animated jump-to-latest button
+                // inside the tray itself; show the floating circle button above only when no active tray owns it.
+                JumpToLatestButton(
+                    visible = canJumpToLatest && !(conversationVisible && isThreadRunning),
+                    onClick = jumpToLatestAction,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 8.dp),
+                )
+            }
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = TurnConversationComposerBottomLift),
+            ) {
         if (threadId.startsWith("antigravity:") && conversationVisible) {
             AntigravityBackgroundTasksAccessory(
                 repository = repository,
@@ -1858,79 +1813,6 @@ fun TurnConversationPane(
                         reconnectUiState.recoveryAction == RootReconnectRecoveryAction.ScanNewQr -> onOpenPairingScanner()
                         reconnectUiState.wakeDisplayAvailable -> onWakeSavedComputer()
                         else -> onReconnectSavedPairing()
-                    }
-                },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-        }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = queuedDraftCount > 0 || queueErrors[threadId] != null,
-            enter = expandVertically(androidx.compose.animation.core.tween(200)) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
-            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(180)) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
-        ) {
-            fun queueAction(action: suspend () -> Unit) {
-                if (sending) return
-                sending = true
-                scope.launch {
-                    try { action() }
-                    catch (cancel: CancellationException) { throw cancel }
-                    catch (failure: Exception) {
-                        Log.e("RemodexQueue", "queue action thread=$threadId", failure)
-                        if (failure.isUnsubmittedQuestionWait() && failure.suppressed.isEmpty()) {
-                            android.widget.Toast.makeText(context, R.string.agy_steer_waiting, android.widget.Toast.LENGTH_LONG).show()
-                        } else if (threadId.startsWith("antigravity:") && failure.isUnsubmittedAgySteerChange() &&
-                            failure.suppressed.isEmpty()
-                        ) {
-                            android.widget.Toast.makeText(context, R.string.agy_steer_changed, android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            lastError = formatTurnSendError(failure, context)
-                        }
-                    } finally { sending = false }
-                }
-            }
-            com.remodex.mobile.ui.turn.QueuedDraftsCard(
-                previews = queuedDraftPreviews,
-                totalCount = queuedDraftCount,
-                canRestore = canRestoreQueuedDrafts && !editingSentMessage,
-                error = queueErrors[threadId], onRetry = repository::refreshTurnQueue,
-                canSteer = ready && activeTurnId != null && !sending && !waitingForAnswer, enabled = !sending,
-                onSteer = { id -> activeTurnId?.let { turn ->
-                    queueAction {
-                        repository.steerQueuedTurn(threadId, id, turn, currentTrustedMacDeviceId)
-                    }
-                } },
-                onRestore = { draftId ->
-                    queueAction {
-                        if (!canRestoreQueuedDrafts || editingSentMessage) {
-                            lastError = queuedDraftRestoreBlockedMessage
-                            return@queueAction
-                        }
-                        val restored = repository.removeQueuedTurnDraft(threadId, draftId, currentTrustedMacDeviceId, forEdit = true)
-                        if (restored == null) return@queueAction
-                        mentionChips =
-                            com.remodex.mobile.ui.turn.restoreMentionChips(
-                                skillMentions = restored.skillMentions,
-                                fileMentions = restored.fileMentions,
-                            )
-                        draft = restored.composerText ?: stripMergedMentionPrefix(
-                            text = restored.text,
-                            skillMentions = restored.skillMentions,
-                            fileMentions = restored.fileMentions,
-                        )
-                        val restoredAttachments =
-                            restored.attachments.map { TurnComposerAttachment(state = TurnComposerAttachmentState.ReadyImage(it)) } +
-                                restored.files.map { TurnComposerAttachment(state = TurnComposerAttachmentState.ReadyFile(it)) }
-                        composerAttachments = restoredAttachments.take(MAX_COMPOSER_ATTACHMENTS)
-                        compactComposer = false
-                        editFocusId = draftId
-                        if (restoredAttachments.size > MAX_COMPOSER_ATTACHMENTS) {
-                            lastError = attachmentOverflowMessage
-                        }
-                    }
-                },
-                onRemove = { draftId ->
-                    queueAction {
-                        repository.removeQueuedTurnDraft(threadId, draftId, currentTrustedMacDeviceId)
                     }
                 },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -2129,8 +2011,151 @@ fun TurnConversationPane(
                         },
                     )
                 }
+                val showActiveDockedTray = conversationVisible && isThreadRunning
+                val showQueuedDockedTray = queuedDraftCount > 0 || queueErrors[threadId] != null
+                val hasDockedTopTray = showActiveDockedTray || showQueuedDockedTray
                 TurnComposerBar(
                     compact = compactComposer && !editingSentMessage,
+                    hasDockedTopTray = hasDockedTopTray,
+                    dockedTopTray = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (conversationVisible) {
+                                val activeStatusLabel = presentation.statusText?.let { status ->
+                                    status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
+                                }
+                                val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
+                                    contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
+                                } else null
+                                val trayInBottomView = !showJumpToLatest(
+                                    ready = lastAutoScrollThreadId == threadId,
+                                    following = shouldAutoFollowBottom,
+                                    canScrollForward = listState.canScrollForward,
+                                )
+                                ActiveTaskProgressBar(
+                                    isThreadRunning = isThreadRunning,
+                                    footerInView = trayInBottomView,
+                                    waitingForAnswer = waitingForAnswer,
+                                    statusLabel = activeStatusLabel,
+                                    activeSteps = presentation.activeAntigravitySteps,
+                                    startedAtMs = activityTimings[activeTurnId]?.start,
+                                    tokens = activeTurnTokens,
+                                    onJumpToLatest = {
+                                        awaitingUserScrollEnd = false
+                                        readingEarlier = false
+                                        pulledHistoryAtTop = false
+                                        scope.launch {
+                                            listState.stopScroll()
+                                            compactComposer = false
+                                            visibleTailCount = initialRenderTail
+                                            firstRenderedMessageId = null
+                                            shouldAutoFollowBottom = true
+                                            androidx.compose.runtime.withFrameNanos { }
+                                            val total = listState.layoutInfo.totalItemsCount
+                                            if (total > 0) {
+                                                listState.scrollToItem(total - 1)
+                                                androidx.compose.runtime.withFrameNanos { }
+                                                val info = listState.layoutInfo
+                                                val last = info.visibleItemsInfo.lastOrNull()
+                                                val overflow = timelineBottomOverflow(
+                                                    info.totalItemsCount, last?.index, last?.offset ?: 0, last?.size ?: 0,
+                                                    info.viewportEndOffset, info.afterContentPadding,
+                                                )
+                                                if (overflow != null && overflow > 0) {
+                                                    listState.scrollBy(overflow.toFloat())
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onStopTurn = { stopActiveTurn() },
+                                    threadId = threadId,
+                                    embedded = true,
+                                )
+                            }
+                            if (showActiveDockedTray && showQueuedDockedTray) {
+                                androidx.compose.material3.HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showQueuedDockedTray,
+                                enter = expandVertically(androidx.compose.animation.core.tween(200)) +
+                                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)),
+                                exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(180)) +
+                                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+                            ) {
+                                fun queueAction(action: suspend () -> Unit) {
+                                    if (sending) return
+                                    sending = true
+                                    scope.launch {
+                                        try { action() }
+                                        catch (cancel: CancellationException) { throw cancel }
+                                        catch (failure: Exception) {
+                                            Log.e("RemodexQueue", "queue action thread=$threadId", failure)
+                                            if (failure.isUnsubmittedQuestionWait() && failure.suppressed.isEmpty()) {
+                                                android.widget.Toast.makeText(context, R.string.agy_steer_waiting, android.widget.Toast.LENGTH_LONG).show()
+                                            } else if (threadId.startsWith("antigravity:") && failure.isUnsubmittedAgySteerChange() &&
+                                                failure.suppressed.isEmpty()
+                                            ) {
+                                                android.widget.Toast.makeText(context, R.string.agy_steer_changed, android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                lastError = formatTurnSendError(failure, context)
+                                            }
+                                        } finally { sending = false }
+                                    }
+                                }
+                                com.remodex.mobile.ui.turn.QueuedDraftsCard(
+                                    previews = queuedDraftPreviews,
+                                    totalCount = queuedDraftCount,
+                                    canRestore = canRestoreQueuedDrafts && !editingSentMessage,
+                                    error = queueErrors[threadId],
+                                    onRetry = repository::refreshTurnQueue,
+                                    canSteer = ready && activeTurnId != null && !sending && !waitingForAnswer,
+                                    enabled = !sending,
+                                    onSteer = { id -> activeTurnId?.let { turn ->
+                                        queueAction {
+                                            repository.steerQueuedTurn(threadId, id, turn, currentTrustedMacDeviceId)
+                                        }
+                                    } },
+                                    onRestore = { draftId ->
+                                        queueAction {
+                                            if (!canRestoreQueuedDrafts || editingSentMessage) {
+                                                lastError = queuedDraftRestoreBlockedMessage
+                                                return@queueAction
+                                            }
+                                            val restored = repository.removeQueuedTurnDraft(threadId, draftId, currentTrustedMacDeviceId, forEdit = true)
+                                            if (restored == null) return@queueAction
+                                            mentionChips =
+                                                com.remodex.mobile.ui.turn.restoreMentionChips(
+                                                    skillMentions = restored.skillMentions,
+                                                    fileMentions = restored.fileMentions,
+                                                )
+                                            draft = restored.composerText ?: stripMergedMentionPrefix(
+                                                text = restored.text,
+                                                skillMentions = restored.skillMentions,
+                                                fileMentions = restored.fileMentions,
+                                            )
+                                            val restoredAttachments =
+                                                restored.attachments.map { TurnComposerAttachment(state = TurnComposerAttachmentState.ReadyImage(it)) } +
+                                                    restored.files.map { TurnComposerAttachment(state = TurnComposerAttachmentState.ReadyFile(it)) }
+                                            composerAttachments = restoredAttachments.take(MAX_COMPOSER_ATTACHMENTS)
+                                            compactComposer = false
+                                            editFocusId = draftId
+                                            if (restoredAttachments.size > MAX_COMPOSER_ATTACHMENTS) {
+                                                lastError = attachmentOverflowMessage
+                                            }
+                                        }
+                                    },
+                                    onRemove = { draftId ->
+                                        queueAction {
+                                            repository.removeQueuedTurnDraft(threadId, draftId, currentTrustedMacDeviceId)
+                                        }
+                                    },
+                                    embedded = true,
+                                )
+                            }
+                        }
+                    },
                     inputReadOnly = editingSentMessage && (sentEdit?.submitted == true || sentEditor.busy),
                     primaryActionBusy = editingSentMessage && sentEditor.busy,
                     primaryActionDescription = if (editingSentMessage) stringResource(when {

@@ -331,25 +331,24 @@ internal fun AntigravityStepStatusIcon(
     val colors = MaterialTheme.colorScheme
     when (status) {
         CodexPlanStepStatus.completed -> {
-            val tint = colors.onSurfaceVariant.copy(alpha = 0.72f)
+            val circleFill = colors.primary.copy(alpha = 0.14f)
+            val checkTint = colors.primary
             Canvas(modifier = modifier) {
-                val strokePx = 1.25.dp.toPx()
-                val radius = (size.minDimension - strokePx) / 2f
+                val radius = size.minDimension / 2f
                 drawCircle(
-                    color = tint,
+                    color = circleFill,
                     radius = radius,
-                    style = Stroke(width = strokePx),
                 )
                 val check = Path().apply {
-                    moveTo(size.width * 0.30f, size.height * 0.52f)
+                    moveTo(size.width * 0.29f, size.height * 0.52f)
                     lineTo(size.width * 0.44f, size.height * 0.66f)
-                    lineTo(size.width * 0.71f, size.height * 0.37f)
+                    lineTo(size.width * 0.72f, size.height * 0.36f)
                 }
                 drawPath(
                     path = check,
-                    color = tint,
+                    color = checkTint,
                     style = Stroke(
-                        width = strokePx,
+                        width = 1.4.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),

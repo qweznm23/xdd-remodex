@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.ui.theme.RemodexComposerCapsuleChrome
+import com.remodex.mobile.ui.theme.RemodexDockedComposerShell
 import com.remodex.mobile.ui.theme.RemodexDropdownMenu
 import com.remodex.mobile.ui.theme.RemodexPopupChrome
 import com.remodex.mobile.ui.theme.isAgentLightChrome
@@ -107,6 +108,8 @@ internal fun TurnComposerBar(
     primaryActionDescription: String? = null,
     auxiliaryActionsEnabled: Boolean = true,
     composerHeader: (@Composable () -> Unit)? = null,
+    hasDockedTopTray: Boolean = false,
+    dockedTopTray: (@Composable () -> Unit)? = null,
     compact: Boolean = false,
     editFocusId: String? = null,
     onEditFocused: () -> Unit = {},
@@ -294,7 +297,20 @@ internal fun TurnComposerBar(
         val hasAction = primaryActionBusy || actions.stopButtonVisible || actions.sendShowsProgress || showSend || onOpenPrediction != null
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { composerEnvironment() }
         composerHeader?.let { header -> Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) { header() } }
-        RemodexComposerCapsuleChrome(
+        val showDockedShell = dockedTopTray != null && hasDockedTopTray
+        RemodexDockedComposerShell(
+            hasDockedTray = showDockedShell,
+            dockedTray = {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showDockedShell,
+                    enter = androidx.compose.animation.expandVertically(tween(220)) +
+                        androidx.compose.animation.fadeIn(tween(180)),
+                    exit = androidx.compose.animation.shrinkVertically(tween(180)) +
+                        androidx.compose.animation.fadeOut(tween(140)),
+                ) {
+                    dockedTopTray?.invoke()
+                }
+            },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             val transition = updateTransition(targetState = !reading, label = "Composer layout")

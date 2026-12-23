@@ -3,22 +3,29 @@ package com.remodex.mobile.ui.turn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -41,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -49,10 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.CodexPlanStep
 import com.remodex.mobile.core.model.CodexPlanStepStatus
 import com.remodex.mobile.core.model.formatTokenCount
+import com.remodex.mobile.ui.theme.composerToolColor
 import com.remodex.mobile.ui.theme.conversationColors
 import kotlinx.coroutines.delay
 
@@ -108,6 +118,8 @@ internal fun ActiveTaskProgressBar(
     onStopTurn: () -> Unit,
     modifier: Modifier = Modifier,
     threadId: String = "",
+    embedded: Boolean = false,
+    initialExpanded: Boolean = false,
 ) {
     @Suppress("UNUSED_PARAMETER")
     val unusedStop = onStopTurn // Composer bar already provides the primary stop action.
@@ -117,7 +129,7 @@ internal fun ActiveTaskProgressBar(
         hasActiveSteps = activeSteps.isNotEmpty(),
         waitingForAnswer = waitingForAnswer,
     )
-    var trayExpanded by rememberSaveable(threadId, isThreadRunning) { mutableStateOf(false) }
+    var trayExpanded by rememberSaveable(threadId, isThreadRunning) { mutableStateOf(initialExpanded) }
 
     // Keep the running turn's start timestamp sticky across transient timing refreshes or exit animation
     // so elapsed time never blinks out and pops back in abruptly.
@@ -176,6 +188,8 @@ internal fun ActiveTaskProgressBar(
         val livePrimaryText = when {
             summary != null && summary.isAllCompleted ->
                 stringResource(R.string.step_tray_completed_summary, summary.totalCount)
+            summary != null && trayExpanded ->
+                stringResource(R.string.step_tray_progress_summary, summary.completedCount, summary.totalCount)
             !summary?.activeStepTitle.isNullOrBlank() -> summary!!.activeStepTitle!!
             waitingForAnswer -> stringResource(R.string.active_task_bar_waiting)
             !statusLabel.isNullOrBlank() -> statusLabel
@@ -183,7 +197,7 @@ internal fun ActiveTaskProgressBar(
         }
         val tokenLabel = tokens?.takeIf { it > 0L }?.let { formatTokenCount(it) }
         val liveMetaText = buildList {
-            summary?.let { add(it.progressLabel) }
+            if (summary != null && !trayExpanded) add(summary.progressLabel)
             tokenLabel?.let { add(it) }
             elapsedMs?.let { add(formatActiveTaskElapsed(it)) }
         }.joinToString(" · ")
@@ -200,27 +214,16 @@ internal fun ActiveTaskProgressBar(
             animationSpec = tween(durationMillis = 200),
             label = "stepPlanChevron",
         )
-        val animatedProgress by animateFloatAsState(
-            targetValue = summary?.progressFraction ?: 0f,
-            animationSpec = tween(durationMillis = 240),
-            label = "stepPlanProgress",
-        )
-        val rowClickable = hasSteps || !footerInView
+        val showInlineJump = !footerInView
+        val rowClickable = hasSteps || showInlineJump
+        val horizontalInset = if (embedded) 16.dp else 12.dp
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = colors.conversationColors().dialog,
-            contentColor = colors.onSurface,
-            border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-        ) {
+        val trayContent: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = if (embedded) 44.dp else 40.dp)
                         .then(
                             if (rowClickable) {
                                 Modifier.clickable(role = Role.Button) {
@@ -230,9 +233,8 @@ internal fun ActiveTaskProgressBar(
                                 Modifier
                             },
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = horizontalInset, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AntigravityStepStatusIcon(
                         status = when {
@@ -242,6 +244,7 @@ internal fun ActiveTaskProgressBar(
                         },
                         modifier = Modifier.size(16.dp),
                     )
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         text = renderedPrimaryText,
                         style = MaterialTheme.typography.bodySmall,
@@ -251,10 +254,12 @@ internal fun ActiveTaskProgressBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    // Keep spacing inside each AnimatedVisibility block (no Arrangement.spacedBy on Row)
+                    // so metaText glides horizontally frame-by-frame with zero pop or vanish.
                     AnimatedVisibility(
                         visible = renderedMetaText.isNotEmpty(),
-                        enter = fadeIn(tween(180)),
-                        exit = fadeOut(tween(140)),
+                        enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
+                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180), shrinkTowards = Alignment.End),
                     ) {
                         Text(
                             text = renderedMetaText,
@@ -264,9 +269,42 @@ internal fun ActiveTaskProgressBar(
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
+                            modifier = Modifier.padding(start = 8.dp),
                         )
                     }
-                    if (hasSteps) {
+                    AnimatedVisibility(
+                        visible = showInlineJump,
+                        enter = fadeIn(tween(180)) +
+                            scaleIn(tween(200), initialScale = 0.8f) +
+                            expandHorizontally(tween(200), expandFrom = Alignment.End),
+                        exit = fadeOut(tween(140)) +
+                            scaleOut(tween(160), targetScale = 0.8f) +
+                            shrinkHorizontally(tween(180), shrinkTowards = Alignment.End),
+                    ) {
+                        Box(modifier = Modifier.padding(start = 8.dp)) {
+                            Surface(
+                                onClick = onJumpToLatest,
+                                shape = CircleShape,
+                                color = if (embedded) colors.conversationColors().dialog else colors.composerToolColor(),
+                                contentColor = colors.onSurfaceVariant,
+                                border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(LucideR.drawable.lucide_ic_arrow_down),
+                                        contentDescription = stringResource(R.string.step_tray_jump_latest),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = hasSteps,
+                        enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
+                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180), shrinkTowards = Alignment.End),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = stringResource(
@@ -274,6 +312,7 @@ internal fun ActiveTaskProgressBar(
                             ),
                             tint = colors.onSurfaceVariant,
                             modifier = Modifier
+                                .padding(start = 6.dp)
                                 .size(18.dp)
                                 .graphicsLayer { rotationZ = chevronRotation },
                         )
@@ -286,35 +325,38 @@ internal fun ActiveTaskProgressBar(
                     exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                        HorizontalDivider(
+                            color = colors.outlineVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.padding(horizontal = horizontalInset),
+                        )
                         CompositionLocalProvider(LocalOverscrollFactory provides null) {
                             StepsChecklistBody(
                                 steps = activeSteps,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 220.dp)
+                                    .heightIn(max = 232.dp)
                                     .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = horizontalInset, vertical = 10.dp),
                             )
                         }
                     }
                 }
+            }
+        }
 
-                if (summary != null && summary.totalCount > 0 && !summary.isAllCompleted) {
-                    LinearProgressIndicator(
-                        progress = { animatedProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 5.dp)
-                            .height(2.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = colors.primary.copy(alpha = 0.85f),
-                        trackColor = colors.outlineVariant.copy(alpha = 0.25f),
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
-                    )
-                }
+        if (embedded) {
+            trayContent()
+        } else {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.conversationColors().dialog,
+                contentColor = colors.onSurface,
+                border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+            ) {
+                trayContent()
             }
         }
     }

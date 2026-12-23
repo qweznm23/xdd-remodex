@@ -55,15 +55,12 @@ internal fun QueuedDraftsCard(
     onRemove: (String) -> Unit,
     error: String?, onRetry: () -> Unit, canSteer: Boolean, enabled: Boolean, onSteer: (String) -> Unit,
     modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.conversationColors().dialog,
-        contentColor = colors.onSurface,
-        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-    ) {
+    val startInset = if (embedded) 16.dp else 12.dp
+    val endInset = if (embedded) 10.dp else 6.dp
+    val body: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             if (totalCount > 0) {
                 CompositionLocalProvider(LocalOverscrollFactory provides null) {
@@ -73,16 +70,16 @@ internal fun QueuedDraftsCard(
                             if (index > 0) {
                                 HorizontalDivider(
                                     color = colors.outlineVariant.copy(alpha = 0.35f),
-                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    modifier = Modifier.padding(horizontal = startInset),
                                 )
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 40.dp)
-                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    .heightIn(min = 42.dp)
+                                    .padding(start = startInset, end = endInset, top = 7.dp, bottom = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 androidx.compose.material3.Icon(
                                     painter = androidx.compose.ui.res.painterResource(com.composables.icons.lucide.R.drawable.lucide_ic_clock),
@@ -133,19 +130,34 @@ internal fun QueuedDraftsCard(
                 if (totalCount > 0) {
                     HorizontalDivider(
                         color = colors.outlineVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = startInset),
                     )
                 }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = startInset, end = endInset, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
                     TextButton(onClick = onRetry) { Text(stringResource(R.string.queue_retry_sync)) }
                 }
             }
+        }
+    }
+    if (embedded) {
+        androidx.compose.foundation.layout.Box(modifier = modifier.fillMaxWidth()) {
+            body()
+        }
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = colors.conversationColors().dialog,
+            contentColor = colors.onSurface,
+            border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+        ) {
+            body()
         }
     }
 }
