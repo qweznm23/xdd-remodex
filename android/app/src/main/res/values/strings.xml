@@ -871,4 +871,17 @@
     <string name="step_tray_completed_summary">Completed %1$d steps</string>
     <string name="step_tray_progress_summary">%1$d of %2$d done</string>
     <string name="step_tray_jump_latest">Jump to live</string>
+    <string name="quota_window_weekly_short">Weekly</string>
+    <string name="quota_window_5h_short">5h</string>
+    <string name="quota_badge_weekly">Wk</string>
+    <string name="quota_badge_5h">5h</string>
+    <string name="quota_not_applicable">Inactive</string>
+    <string name="quota_disabled_weekly_exhausted">Weekly limit reached; 5h limit does not apply</string>
+    <string name="quota_pool_label">%1$s pool</string>
+    <string name="quota_pool_exhausted">Exhausted</string>
+    <string name="quota_window_value">%1$s %2$d%%</string>
+    <string name="usage_codex_limits_title">Codex account limits</string>
+    <string name="usage_agy_limits_title">Antigravity model pools</string>
+    <string name="session_info_5h_left">5h left</string>
+    <string name="session_info_other_pool_fmt">%1$s: %2$s</string>
 </resources>

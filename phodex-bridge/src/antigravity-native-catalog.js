@@ -442,6 +442,8 @@ function normalizeNativeQuotaSummary(payload) {
           window: typeof bucket?.window === 'string' && bucket.window.trim() ? bucket.window.trim() : null,
           remainingFraction: remaining,
           resetAt,
+          disabled: bucket?.disabled === true,
+          description: typeof bucket?.description === 'string' ? bucket.description.trim() : '',
         };
       }),
     };

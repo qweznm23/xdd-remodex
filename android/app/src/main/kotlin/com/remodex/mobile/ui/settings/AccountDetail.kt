@@ -106,7 +106,8 @@ internal fun AccountDetailQuota(
     val checked = details?.lastSuccessfulReadAt
     var expanded by rememberSaveable { mutableStateOf(false) }
     val others = otherQuotaRows(rows, weekly, now)
-    val short = others.firstOrNull { it.window.windowDurationMins == 300 }
+    val short = others.firstOrNull { it.isAccountPool && it.window.windowDurationMins == 300 }
+        ?: others.firstOrNull { it.window.windowDurationMins == 300 }
     if (validWeek != null || others.isNotEmpty()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
             if (validWeek != null) {
@@ -115,7 +116,11 @@ internal fun AccountDetailQuota(
             if (short != null) QuotaMetric(stringResource(R.string.account_short_left), short.window, Modifier.weight(1f))
         }
         others.filterNot { it == short }.forEach { row ->
-            QuotaMetric(row.label, row.window, Modifier.fillMaxWidth().padding(top = 8.dp))
+            QuotaMetric(
+                com.remodex.mobile.ui.turn.codexQuotaRowTitle(row),
+                row.window,
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
         }
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -19,7 +19,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.remodex.mobile.R
+import com.remodex.mobile.core.model.CodexRateLimitBucket
 import com.remodex.mobile.core.model.CodexRateLimitWindow
+import com.remodex.mobile.core.model.accountFiveHourQuota
 import com.remodex.mobile.core.model.accountWeeklyQuota
 import com.remodex.mobile.ui.LocalCodexRepository
 import com.remodex.mobile.ui.sidebar.RemodexCircleIconButton
@@ -28,6 +30,8 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import java.time.Duration
 import java.time.Instant
@@ -37,6 +41,24 @@ import kotlinx.coroutines.delay
 internal fun currentWeeklyQuota(): CodexRateLimitWindow? {
     val buckets by LocalCodexRepository.current.rateLimitBuckets.collectAsStateWithLifecycle()
     val window = remember(buckets) { accountWeeklyQuota(buckets) }
+    val reset = window?.resetsAt ?: return window
+    return key(reset) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var expired by remember { mutableStateOf(!Instant.now().isBefore(reset)) }
+        LaunchedEffect(reset, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                delay(Duration.between(Instant.now(), reset).toMillis().coerceAtLeast(0))
+                expired = true
+            }
+        }
+        window.takeUnless { expired }
+    }
+}
+
+@Composable
+internal fun currentFiveHourQuota(): CodexRateLimitWindow? {
+    val buckets by LocalCodexRepository.current.rateLimitBuckets.collectAsStateWithLifecycle()
+    val window = remember(buckets) { accountFiveHourQuota(buckets) }
     val reset = window?.resetsAt ?: return window
     return key(reset) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -100,25 +122,41 @@ internal fun WeeklyQuotaMoreMenu(
     val repository = LocalCodexRepository.current
     val activeThreadId by repository.activeThreadId.collectAsStateWithLifecycle()
     val threads by repository.threads.collectAsStateWithLifecycle()
+    val buckets by repository.rateLimitBuckets.collectAsStateWithLifecycle()
     val agySnapshot by repository.antigravityAccount.collectAsStateWithLifecycle()
     val activeThread = remember(activeThreadId, threads) { threads.firstOrNull { it.id == activeThreadId } }
     val isAgyActive = activeThreadId?.startsWith("antigravity:") == true
     val agyEnabled = agySnapshot?.enabled == true
+    val agyGroups = remember(agySnapshot) { agySnapshot?.takeIf { it.enabled }?.groups.orEmpty() }
     val agyModel = if (isAgyActive) activeThread?.model else null
-    val agyWeekly = remember(agySnapshot, agyModel) { agySnapshot?.takeIf { it.enabled }?.weeklyBucketForModel(agyModel) }
-    val agyFiveHour = remember(agySnapshot, agyModel) { agySnapshot?.takeIf { it.enabled }?.fiveHourBucketForModel(agyModel) }
+    val agyGroup = remember(agySnapshot, agyModel) { agySnapshot?.takeIf { it.enabled }?.groupForModel(agyModel) }
+    val agyWeekly = remember(agyGroup) { agyGroup?.weeklyBucket ?: agyGroup?.bindingBucket }
+    val agyFiveHour = remember(agyGroup) { agyGroup?.fiveHourBucket }
 
     val window = currentWeeklyQuota()
+    val codexFiveHour = currentFiveHourQuota()
+    val codexDisplayRows = remember(buckets) { CodexRateLimitBucket.visibleDisplayRows(buckets) }
     val codexLabel = weeklyQuotaLabel(window)
-    val agyLabel = if (agyWeekly == null) stringResource(R.string.agy_quota_unknown)
-        else stringResource(R.string.agy_quota_summary, agyWeekly.remainingPercent)
+    val agyLabel = when {
+        agyWeekly == null -> stringResource(R.string.agy_quota_unknown)
+        agyGroup != null -> "Antigravity · ${agyGroup.shortLabel} ${agyGroupCompactWindows(agyGroup)}"
+        else -> stringResource(R.string.agy_quota_summary, agyWeekly.remainingPercent)
+    }
 
-    val badgePercent: Int? = when {
-        sessionPanel && isAgyActive -> agyWeekly?.remainingPercent
-        !sessionPanel && isAgyActive && agyWeekly != null -> agyWeekly.remainingPercent
-        window != null -> window.remainingPercent
-        agyEnabled -> agyWeekly?.remainingPercent
-        else -> null
+    val showingAgyBadge = when {
+        sessionPanel && isAgyActive -> true
+        !sessionPanel && isAgyActive && agyWeekly != null -> true
+        window != null -> false
+        agyEnabled && agyWeekly != null -> true
+        else -> false
+    }
+    val badgePercent: Int? = if (showingAgyBadge) agyWeekly?.remainingPercent else window?.remainingPercent
+    val weeklyTag = stringResource(R.string.quota_badge_weekly)
+    val badgeTag: String? = when {
+        badgePercent == null -> null
+        showingAgyBadge -> agyGroup?.badgeCode ?: "AGY"
+        !sessionPanel && agyEnabled -> "CDX"
+        else -> weeklyTag
     }
     val badgeAccessibilityLabel = when {
         sessionPanel && isAgyActive -> agyLabel
@@ -132,6 +170,7 @@ internal fun WeeklyQuotaMoreMenu(
     var infoDeviceId by remember { mutableStateOf<String?>(null) }
     var artifactsThreadId by remember { mutableStateOf<String?>(null) }
     var localhostPreviewOpen by remember { mutableStateOf(false) }
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
     val badge: @Composable () -> Unit = {
         Box(Modifier.size(36.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             if (badgePercent == null) {
@@ -142,11 +181,43 @@ internal fun WeeklyQuotaMoreMenu(
                     color = color, trackColor = track, strokeWidth = 2.dp, gapSize = 0.dp,
                 )
             }
-            Text(badgePercent?.toString() ?: "—", maxLines = 1, softWrap = false,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = (12f / androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).sp,
-                    lineHeight = (16f / androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).sp,
-                ))
+            if (badgePercent != null && badgeTag != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = badgePercent.toString(),
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = (11f / fontScale).sp,
+                            lineHeight = (11.5f / fontScale).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                    )
+                    Text(
+                        text = badgeTag,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = (7.5f / fontScale).sp,
+                            lineHeight = (8.5f / fontScale).sp,
+                            fontWeight = FontWeight.Medium,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                    )
+                }
+            } else {
+                Text(
+                    text = badgePercent?.toString() ?: "—",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = (12f / fontScale).sp,
+                        lineHeight = (16f / fontScale).sp,
+                    ),
+                )
+            }
         }
     }
     // A detail sheet replaces the popup; ordinary dismissals keep the return-to-anchor transition.
@@ -170,6 +241,9 @@ internal fun WeeklyQuotaMoreMenu(
             if (sessionPanel) {
                 SessionInfoOverview(
                     quota = window,
+                    codexFiveHour = codexFiveHour,
+                    agyGroup = agyGroup,
+                    agyAllGroups = agyGroups,
                     agyWeekly = agyWeekly,
                     agyFiveHour = agyFiveHour,
                     isAntigravity = isAgyActive,
@@ -198,19 +272,61 @@ internal fun WeeklyQuotaMoreMenu(
                 DropdownMenuItem(text = { Text(stringResource(R.string.host_system_info)) }, enabled = deviceId != null,
                     onClick = { infoDeviceId = deviceId; setExpanded(false) })
             } else {
+                val codexSummary = if (codexDisplayRows.isNotEmpty()) {
+                    codexDisplayRows.filter { it.isAccountPool }.take(2).ifEmpty { codexDisplayRows.take(2) }
+                        .map { codexQuotaRowCompactText(it) }
+                        .joinToString(" · ")
+                } else {
+                    codexLabel
+                }
                 DropdownMenuItem(text = {
                     Column {
-                        Text(if (agyEnabled) "Codex · $codexLabel" else codexLabel)
-                        window?.resetsAt?.let { Text(weeklyQuotaCountdown(it), style = MaterialTheme.typography.bodySmall) }
+                        Text("Codex", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            codexSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        window?.resetsAt?.let {
+                            Text(
+                                weeklyQuotaCountdown(it, compact = true),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }, onClick = { openUsage(UsageQuotaProvider.Codex) })
                 if (agyEnabled) {
-                    DropdownMenuItem(text = {
-                        Column {
-                            Text(agyLabel)
-                            agyWeekly?.resetAt?.let { Text(weeklyQuotaCountdown(it), style = MaterialTheme.typography.bodySmall) }
+                    if (agyGroups.isNotEmpty()) {
+                        agyGroups.forEach { group ->
+                            val groupSummary = agyGroupCompactWindows(group)
+                            val resetAt = group.weeklyBucket?.resetAt ?: group.bindingBucket?.resetAt
+                            DropdownMenuItem(text = {
+                                Column {
+                                    Text(
+                                        text = "Antigravity · ${group.shortLabel}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = groupSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (group.isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    resetAt?.let {
+                                        Text(
+                                            weeklyQuotaCountdown(it, compact = true),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }, onClick = { openUsage(UsageQuotaProvider.Antigravity) })
                         }
-                    }, onClick = { openUsage(UsageQuotaProvider.Antigravity) })
+                    } else {
+                        DropdownMenuItem(text = {
+                            Text(stringResource(R.string.agy_quota_unknown))
+                        }, onClick = { openUsage(UsageQuotaProvider.Antigravity) })
+                    }
                 }
             }
             HorizontalDivider()

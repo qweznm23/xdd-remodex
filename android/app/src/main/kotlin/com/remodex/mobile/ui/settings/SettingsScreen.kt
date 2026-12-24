@@ -282,28 +282,19 @@ private fun SettingsContent(
                     when (destination) {
                         SettingsPage.HOME -> {
                             val agyActive = agySnapshot?.takeIf { it.enabled }
-                            val agyGroupSummary = remember(agyActive) {
-                                agyActive?.groups?.mapNotNull { g ->
-                                    val w = g.weeklyBucket?.remainingPercent
-                                    val h = g.fiveHourBucket?.remainingPercent
-                                    val shortName = g.name.removeSuffix(" Models").removeSuffix(" models")
-                                    when {
-                                        w != null && h != null -> "$shortName $w% (5h $h%)"
-                                        w != null -> "$shortName $w%"
-                                        else -> null
-                                    }
-                                }?.joinToString(" · ")?.takeIf { it.isNotEmpty() }
-                            }
+                            val codexFiveHour = com.remodex.mobile.ui.turn.currentFiveHourQuota()
+                                ?.remainingPercent
+                                ?.takeIf { verification == null && !readingAccount }
                             CurrentAccountCard(
                                 name = currentName,
                                 identity = identity,
                                 verification = verification,
                                 weekly = currentWeeklyQuota()?.remainingPercent?.takeIf { verification == null && !readingAccount },
+                                codexFiveHour = codexFiveHour,
                                 agyEnabled = agyActive != null,
-                                agyWeekly = agyActive?.weeklyBucketForModel(null)?.remainingPercent,
+                                agyGroups = agyActive?.groups.orEmpty(),
                                 agyTierLabel = agyActive?.subscriptionLabel,
                                 agyEmail = agyActive?.identityLabel,
-                                agyGroupSummary = agyGroupSummary,
                                 openCodex = {
                                     antigravityAccount = false
                                     page = SettingsPage.ACCOUNT

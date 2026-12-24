@@ -18,6 +18,9 @@ data class CodexRateLimitDisplayRow(
     val id: String,
     val label: String,
     val window: CodexRateLimitWindow,
+    val limitId: String = "",
+    val bucketName: String? = null,
+    val isAccountPool: Boolean = true,
 )
 
 data class CodexRateLimitBucket(
@@ -30,29 +33,47 @@ data class CodexRateLimitBucket(
 
     val primaryOrSecondary: CodexRateLimitWindow? get() = primary ?: secondary
 
-    val displayRows: List<CodexRateLimitDisplayRow>
-        get() {
-            val rows = mutableListOf<CodexRateLimitDisplayRow>()
-            primary?.let {
-                rows.add(
-                    CodexRateLimitDisplayRow(
-                        id = "$limitId-primary",
-                        label = labelForWindow(it, limitName ?: limitId),
-                        window = it,
-                    ),
-                )
+    val cleanedBucketName: String?
+        get() = limitName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("codex", ignoreCase = true) }
+            ?: limitId.trim().takeIf {
+                it.isNotEmpty() &&
+                    !it.equals("codex", ignoreCase = true) &&
+                    it !in setOf("primary", "secondary", "codex_weekly", "codex_week", "codex_5h") &&
+                    !it.startsWith("unnamed-")
             }
-            secondary?.let {
-                rows.add(
-                    CodexRateLimitDisplayRow(
-                        id = "$limitId-secondary",
-                        label = labelForWindow(it, limitName ?: limitId),
-                        window = it,
-                    ),
-                )
-            }
-            return rows
+
+    fun buildDisplayRows(isAccountPool: Boolean): List<CodexRateLimitDisplayRow> {
+        val rows = mutableListOf<CodexRateLimitDisplayRow>()
+        val scopeName = if (isAccountPool) null else cleanedBucketName
+        primary?.let {
+            rows.add(
+                CodexRateLimitDisplayRow(
+                    id = "$limitId-primary",
+                    label = labelForWindow(it, limitName ?: limitId),
+                    window = it,
+                    limitId = limitId,
+                    bucketName = scopeName,
+                    isAccountPool = isAccountPool,
+                ),
+            )
         }
+        secondary?.let {
+            rows.add(
+                CodexRateLimitDisplayRow(
+                    id = "$limitId-secondary",
+                    label = labelForWindow(it, limitName ?: limitId),
+                    window = it,
+                    limitId = limitId,
+                    bucketName = scopeName,
+                    isAccountPool = isAccountPool,
+                ),
+            )
+        }
+        return rows
+    }
+
+    val displayRows: List<CodexRateLimitDisplayRow>
+        get() = buildDisplayRows(isAccountPool = true)
 
     val sortDurationMins: Int get() = primaryOrSecondary?.windowDurationMins ?: Int.MAX_VALUE
 
@@ -65,15 +86,39 @@ data class CodexRateLimitBucket(
         }
 
     companion object {
+        private val genericAccountLimitIds = setOf("primary", "secondary", "codex_weekly", "codex_week", "codex_5h")
+
+        fun isAccountPoolBucket(
+            buckets: List<CodexRateLimitBucket>,
+            bucket: CodexRateLimitBucket,
+        ): Boolean {
+            val hasExplicitCodex = buckets.any { it.limitId.equals("codex", ignoreCase = true) }
+            if (hasExplicitCodex) return bucket.limitId.equals("codex", ignoreCase = true)
+            if (bucket.limitId in genericAccountLimitIds || bucket.limitId.startsWith("unnamed-")) return true
+            return buckets.size == 1
+        }
+
         fun visibleDisplayRows(buckets: List<CodexRateLimitBucket>): List<CodexRateLimitDisplayRow> {
             val accountWeek = accountWeeklyQuota(buckets)
-            val rows = buckets.flatMap { it.displayRows }.filter {
-                accountWeek == null || it.window.windowDurationMins != 10080 || it.window == accountWeek
+            val rows = buckets.flatMap { bucket ->
+                val isPool = isAccountPoolBucket(buckets, bucket)
+                bucket.buildDisplayRows(isAccountPool = isPool)
+            }.filter { row ->
+                // Preserve account weekly pool; keep non-account model-specific windows tagged by bucketName.
+                accountWeek == null ||
+                    !row.isAccountPool ||
+                    row.window.windowDurationMins != 10080 ||
+                    row.window == accountWeek
             }
             val deduped = LinkedHashMap<String, CodexRateLimitDisplayRow>()
             for (row in rows) {
-                val existing = deduped[row.label]
-                deduped[row.label] =
+                val key = if (row.isAccountPool) {
+                    "account:${row.label}"
+                } else {
+                    "bucket:${row.limitId}:${row.label}"
+                }
+                val existing = deduped[key]
+                deduped[key] =
                     if (existing == null) {
                         row
                     } else {
@@ -81,6 +126,11 @@ data class CodexRateLimitBucket(
                     }
             }
             return deduped.values.sortedWith { lhs, rhs ->
+                if (lhs.isAccountPool != rhs.isAccountPool) {
+                    return@sortedWith if (lhs.isAccountPool) -1 else 1
+                }
+                val nameCmp = (lhs.bucketName ?: "").compareTo(rhs.bucketName ?: "", ignoreCase = true)
+                if (nameCmp != 0) return@sortedWith nameCmp
                 val ld = lhs.window.windowDurationMins ?: Int.MAX_VALUE
                 val rd = rhs.window.windowDurationMins ?: Int.MAX_VALUE
                 if (ld != rd) {
@@ -138,4 +188,14 @@ internal fun accountWeeklyQuota(buckets: List<CodexRateLimitBucket>): CodexRateL
     }
     return candidates.flatMap { listOfNotNull(it.primary, it.secondary) }
         .firstOrNull { it.windowDurationMins == 7 * 24 * 60 }
+}
+
+/** Account-pool 5-hour quota window (never overridden by a model-specific bucket). */
+internal fun accountFiveHourQuota(buckets: List<CodexRateLimitBucket>): CodexRateLimitWindow? {
+    val account = buckets.firstOrNull { it.limitId.equals("codex", ignoreCase = true) }
+    val candidates = if (account != null) listOf(account) else buckets.filter {
+        it.limitId in setOf("primary", "secondary", "codex_5h") || it.limitId.startsWith("unnamed-")
+    }
+    return candidates.flatMap { listOfNotNull(it.primary, it.secondary) }
+        .firstOrNull { it.windowDurationMins == 5 * 60 }
 }

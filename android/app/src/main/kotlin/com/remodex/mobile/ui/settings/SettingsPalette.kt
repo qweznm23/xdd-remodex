@@ -104,11 +104,11 @@ internal fun CurrentAccountCard(
     identity: String?,
     verification: String?,
     weekly: Int?,
+    codexFiveHour: Int? = null,
     agyEnabled: Boolean = false,
-    agyWeekly: Int? = null,
+    agyGroups: List<com.remodex.mobile.core.model.AntigravityQuotaGroup> = emptyList(),
     agyTierLabel: String? = null,
     agyEmail: String? = null,
-    agyGroupSummary: String? = null,
     openCodex: () -> Unit,
     openAntigravity: () -> Unit = openCodex,
 ) {
@@ -124,7 +124,7 @@ internal fun CurrentAccountCard(
                     .fillMaxWidth()
                     .clickable(onClick = openCodex)
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(painterResource(LucideR.drawable.lucide_ic_users), null, Modifier.size(18.dp), tint = colors.primary)
@@ -132,9 +132,30 @@ internal fun CurrentAccountCard(
                     Icon(painterResource(LucideR.drawable.lucide_ic_chevron_right), null, Modifier.size(18.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = colors.surfaceContainerHigh,
+                                contentColor = colors.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    text = "Codex",
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
                         Text(identity.orEmpty().takeUnless { it == name }.orEmpty(), minLines = 1, maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -146,6 +167,13 @@ internal fun CurrentAccountCard(
                     }
                 }
                 RemainingQuotaBar(weekly, Modifier.fillMaxWidth())
+                if (codexFiveHour != null) {
+                    Text(
+                        text = "${stringResource(R.string.session_info_5h_left)} $codexFiveHour%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
             }
             if (agyEnabled) {
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
@@ -156,11 +184,28 @@ internal fun CurrentAccountCard(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Antigravity", style = MaterialTheme.typography.titleMedium)
-                            agyTierLabel?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("Antigravity", style = MaterialTheme.typography.titleMedium)
+                                agyTierLabel?.let { tier ->
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = colors.surfaceContainerHigh,
+                                        contentColor = colors.onSurfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = tier,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                             agyEmail?.let {
                                 Text(
@@ -172,19 +217,44 @@ internal fun CurrentAccountCard(
                                 )
                             }
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(agyWeekly?.let { "$it%" } ?: "—", style = MaterialTheme.typography.headlineMedium)
-                            Text(stringResource(R.string.settings_week_left), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                        }
                         Icon(painterResource(LucideR.drawable.lucide_ic_chevron_right), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                     }
-                    RemainingQuotaBar(agyWeekly, Modifier.fillMaxWidth())
-                    agyGroupSummary?.let {
+                    if (agyGroups.isEmpty()) {
                         Text(
-                            it,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = stringResource(R.string.agy_quota_unknown),
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            agyGroups.forEach { group ->
+                                val barPercent = (group.weeklyBucket ?: group.bindingBucket)?.remainingPercent
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = group.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = com.remodex.mobile.ui.turn.agyGroupCompactWindows(group),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (group.isExhausted) colors.error else colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    RemainingQuotaBar(barPercent, Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
                     }
                 }
             }

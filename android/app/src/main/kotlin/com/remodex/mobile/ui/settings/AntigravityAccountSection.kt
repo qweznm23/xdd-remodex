@@ -293,7 +293,7 @@ internal fun AntigravityAccountSection(
 
         if (enabled == true && groups.isNotEmpty()) {
             Text(
-                text = stringResource(R.string.usage_account_limits_title),
+                text = stringResource(R.string.usage_agy_limits_title),
                 modifier = Modifier.padding(start = 12.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onSurfaceVariant,
@@ -330,7 +330,7 @@ private fun AntigravityQuotaGroupCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = group.name,
+                    text = stringResource(R.string.quota_pool_label, group.shortLabel),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onSurface,
                 )
@@ -377,20 +377,32 @@ private fun AntigravityQuotaBucketRow(
                 text = label,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurface,
+                color = if (bucket.disabled) colors.onSurfaceVariant else colors.onSurface,
             )
-            Text(
-                text = stringResource(R.string.usage_quota_remaining, bucket.remainingPercent),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.primary,
-            )
+            if (bucket.disabled) {
+                Text(
+                    text = stringResource(R.string.quota_not_applicable),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.usage_quota_remaining, bucket.remainingPercent),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (bucket.remaining <= 0.0001) colors.error else colors.primary,
+                )
+            }
         }
-        RemainingQuotaBar(bucket.remainingPercent)
-        val resetText = bucket.resetAt?.let { reset ->
-            val countdown = quotaCountdownText(remainingQuotaResetMinutes(reset, now))
-            val calendar = formatUsageCalendarTime(reset, now, locale = locale)
-            "$countdown · $calendar"
-        } ?: stringResource(R.string.agy_reset_unknown)
+        RemainingQuotaBar(if (bucket.disabled) null else bucket.remainingPercent)
+        val resetText = when {
+            bucket.disabled -> stringResource(R.string.quota_disabled_weekly_exhausted)
+            bucket.resetAt != null -> {
+                val countdown = quotaCountdownText(remainingQuotaResetMinutes(bucket.resetAt, now))
+                val calendar = formatUsageCalendarTime(bucket.resetAt, now, locale = locale)
+                "$countdown · $calendar"
+            }
+            else -> stringResource(R.string.agy_reset_unknown)
+        }
         Text(
             text = resetText,
             style = MaterialTheme.typography.bodySmall,

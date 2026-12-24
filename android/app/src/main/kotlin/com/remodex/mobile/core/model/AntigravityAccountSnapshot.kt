@@ -10,6 +10,8 @@ data class AntigravityQuotaBucket(
     val resetAt: Instant?,
     val id: String? = null,
     val window: String? = null,
+    val disabled: Boolean = false,
+    val description: String = "",
 ) {
     val remainingPercent: Int
         get() = (remaining * 100.0).roundToInt().coerceIn(0, 100)
@@ -31,11 +33,46 @@ data class AntigravityQuotaGroup(
     val buckets: List<AntigravityQuotaBucket>,
     val description: String = "",
 ) {
+    val shortLabel: String
+        get() {
+            val trimmed = name.trim()
+            val lower = trimmed.lowercase()
+            return when {
+                lower == "gemini models" || lower == "gemini" -> "Gemini"
+                (lower.contains("claude") && lower.contains("gpt")) || lower.contains("3p") -> "Claude / GPT"
+                else -> trimmed
+                    .replace(Regex("""\s+models$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s+and\s+""", RegexOption.IGNORE_CASE), " / ")
+                    .replace(Regex("""\s*&\s*"""), " / ")
+                    .trim()
+                    .ifBlank { trimmed }
+            }
+        }
+
+    val badgeCode: String
+        get() {
+            val lower = name.lowercase()
+            return when {
+                lower.contains("gemini") -> "Gem"
+                lower.contains("claude") || lower.contains("gpt") || lower.contains("3p") -> "Cla"
+                else -> shortLabel.filter { it.isLetterOrDigit() }.take(3).ifBlank { "AGY" }
+            }
+        }
+
     val weeklyBucket: AntigravityQuotaBucket?
         get() = buckets.firstOrNull { it.isWeekly }
 
     val fiveHourBucket: AntigravityQuotaBucket?
         get() = buckets.firstOrNull { it.isFiveHour }
+
+    val activeBuckets: List<AntigravityQuotaBucket>
+        get() = buckets.filterNot { it.disabled }
+
+    val bindingBucket: AntigravityQuotaBucket?
+        get() = activeBuckets.minByOrNull { it.remaining } ?: buckets.minByOrNull { it.remaining }
+
+    val isExhausted: Boolean
+        get() = (bindingBucket?.remaining ?: 1.0) <= 0.0001
 }
 
 data class AntigravityAccountSnapshot(
@@ -52,40 +89,59 @@ data class AntigravityAccountSnapshot(
 
     val identityLabel: String?
         get() = accountEmail?.takeIf { it.isNotBlank() } ?: accountName?.takeIf { it.isNotBlank() }
+
+    fun groupForModelExact(modelId: String?): AntigravityQuotaGroup? {
+        if (groups.isEmpty() || modelId.isNullOrBlank()) return null
+        val normalized = modelId.lowercase()
+        val isThirdParty = normalized.contains("claude") || normalized.contains("gpt") ||
+            normalized.contains("sonnet") || normalized.contains("opus")
+        if (isThirdParty) {
+            groups.firstOrNull { g ->
+                val n = g.name.lowercase()
+                n.contains("claude") || n.contains("gpt") || n.contains("3p")
+            }?.let { return it }
+        }
+        if (normalized.contains("gemini") || normalized.contains("neon") ||
+            normalized.contains("carbon") || normalized.contains("helium") ||
+            normalized.contains("hydrogen") || normalized.contains("argon") ||
+            normalized.contains("orchestrator")) {
+            groups.firstOrNull { g -> g.name.lowercase().contains("gemini") }?.let { return it }
+        }
+        val slugTokens = normalized
+            .removePrefix("antigravity/")
+            .split(Regex("""[^a-z0-9]+"""))
+            .filter { it.length >= 3 && it !in setOf("low", "medium", "high", "xhigh", "minimal", "max", "pro") }
+        if (slugTokens.isNotEmpty()) {
+            groups.firstOrNull { g ->
+                val haystack = "${g.name} ${g.description}".lowercase()
+                slugTokens.any { token -> haystack.contains(token) }
+            }?.let { return it }
+        }
+        return null
+    }
+
     fun groupForModel(modelId: String?): AntigravityQuotaGroup? {
         if (groups.isEmpty()) return null
-        val normalized = modelId?.lowercase().orEmpty()
-        if (normalized.isNotEmpty()) {
-            val isThirdParty = normalized.contains("claude") || normalized.contains("gpt") ||
-                normalized.contains("sonnet") || normalized.contains("opus")
-            if (isThirdParty) {
-                groups.firstOrNull { g ->
-                    val n = g.name.lowercase()
-                    n.contains("claude") || n.contains("gpt") || n.contains("3p")
-                }?.let { return it }
-            }
-            if (normalized.contains("gemini") || normalized.contains("neon") ||
-                normalized.contains("carbon") || normalized.contains("hydrogen") ||
-                normalized.contains("argon") || normalized.contains("orchestrator")) {
-                groups.firstOrNull { g -> g.name.lowercase().contains("gemini") }?.let { return it }
-            }
-        }
+        groupForModelExact(modelId)?.let { return it }
         return groups.minByOrNull { g ->
-            g.weeklyBucket?.remaining ?: g.buckets.minOfOrNull { it.remaining } ?: 1.0
+            g.weeklyBucket?.remaining ?: g.bindingBucket?.remaining ?: 1.0
         }
     }
 
     fun weeklyBucketForModel(modelId: String?): AntigravityQuotaBucket? {
         val group = groupForModel(modelId)
         return group?.weeklyBucket
+            ?: group?.activeBuckets?.firstOrNull()
             ?: group?.buckets?.firstOrNull()
             ?: groups.mapNotNull { it.weeklyBucket }.minByOrNull { it.remaining }
+            ?: groups.flatMap { it.activeBuckets }.minByOrNull { it.remaining }
             ?: groups.flatMap { it.buckets }.minByOrNull { it.remaining }
     }
 
     fun fiveHourBucketForModel(modelId: String?): AntigravityQuotaBucket? {
         val group = groupForModel(modelId)
         return group?.fiveHourBucket
+            ?: groups.mapNotNull { it.fiveHourBucket }.firstOrNull { !it.disabled }
             ?: groups.mapNotNull { it.fiveHourBucket }.minByOrNull { it.remaining }
     }
 }
@@ -113,6 +169,8 @@ internal fun decodeAntigravityQuotaGroups(result: Map<String, JSONValue>): List<
                     resetAt = reset,
                     id = bucket["id"]?.stringValue,
                     window = bucket["window"]?.stringValue,
+                    disabled = bucket["disabled"]?.boolValue == true,
+                    description = bucket["description"]?.stringValue.orEmpty(),
                 )
             },
         )

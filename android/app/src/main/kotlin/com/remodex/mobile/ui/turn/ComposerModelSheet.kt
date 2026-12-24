@@ -145,6 +145,9 @@ internal data class AntigravityModelQuotaStatus(
     val isExhausted: Boolean,
     val isLow: Boolean,
     val resetAt: Instant?,
+    val groupShortLabel: String = "",
+    val bindingIsWeekly: Boolean = false,
+    val bindingIsFiveHour: Boolean = false,
 )
 
 private val AGY_EFFORT_LABEL_REGEX = Regex(
@@ -199,12 +202,15 @@ internal fun resolveAntigravityModelQuotaStatus(
 ): AntigravityModelQuotaStatus? {
     if (snapshot == null || !snapshot.enabled || snapshot.groups.isEmpty()) return null
     val group = snapshot.groupForModel(modelId) ?: return null
-    val bindingBucket = group.buckets.minByOrNull { it.remaining } ?: return null
+    val bindingBucket = group.bindingBucket ?: return null
     return AntigravityModelQuotaStatus(
         remainingPercent = bindingBucket.remainingPercent,
         isExhausted = bindingBucket.remaining <= 0.0001,
         isLow = bindingBucket.remaining <= 0.20,
         resetAt = bindingBucket.resetAt,
+        groupShortLabel = group.shortLabel,
+        bindingIsWeekly = bindingBucket.isWeekly,
+        bindingIsFiveHour = bindingBucket.isFiveHour,
     )
 }
 
@@ -315,24 +321,35 @@ internal fun ComposerModelSheet(
         )
     }
 
-    // Minimal quota summary in sheet header subtitle.
+    // Unambiguous quota summary in sheet header subtitle.
     val codexQuotaRows = remember(codexRateLimitBuckets) {
         CodexRateLimitBucket.visibleDisplayRows(codexRateLimitBuckets)
     }
     val codexQuotaSubtitle = if (!showingAgy && codexQuotaRows.isNotEmpty()) {
-        val parts = mutableListOf<String>()
-        for (row in codexQuotaRows.take(2)) {
-            parts.add("${row.label} ${stringResource(R.string.composer_model_quota_remaining, row.window.remainingPercent)}")
-        }
-        parts.joinToString(" · ")
+        val accountRows = codexQuotaRows.filter { it.isAccountPool }.ifEmpty { codexQuotaRows }
+        val parts = accountRows.take(2).map { row -> codexQuotaRowCompactText(row) }
+        "Codex · ${parts.joinToString(" · ")}"
     } else null
-    val agyActiveQuota = remember(antigravityAccount, model.selected.id, showingAgy) {
-        if (showingAgy && selectedIsAgy) resolveAntigravityModelQuotaStatus(antigravityAccount, model.selected.id) else null
+    val agyActiveGroup = remember(antigravityAccount, model.selected.id, showingAgy, selectedIsAgy) {
+        if (showingAgy && selectedIsAgy && antigravityAccount?.enabled == true) {
+            antigravityAccount.groupForModelExact(model.selected.id)
+        } else null
     }
-    val agyQuotaSubtitle = agyActiveQuota?.let { status ->
-        if (status.isExhausted) stringResource(R.string.composer_model_out_of_quota)
-        else stringResource(R.string.composer_model_quota_remaining, status.remainingPercent)
-    }
+    val agyQuotaSubtitle = if (showingAgy && antigravityAccount?.enabled == true && antigravityAccount.groups.isNotEmpty()) {
+        if (agyActiveGroup != null) {
+            "${agyActiveGroup.shortLabel} · ${agyGroupCompactWindows(agyActiveGroup)}"
+        } else {
+            val exhaustedText = stringResource(R.string.quota_pool_exhausted)
+            antigravityAccount.groups.joinToString(" · ") { group ->
+                val weekly = group.weeklyBucket ?: group.bindingBucket
+                when {
+                    weekly == null -> group.shortLabel
+                    weekly.remaining <= 0.0001 -> "${group.shortLabel} $exhaustedText"
+                    else -> "${group.shortLabel} ${weekly.remainingPercent}%"
+                }
+            }
+        }
+    } else null
     val busy = saving || refreshing || runtime.isLoadingModels
 
     ChatDetailSheet(
@@ -504,22 +521,65 @@ internal fun ComposerModelSheet(
                         }
                     }
                     if (showingAgy) {
-                        items(mainAgyFamilies, key = { it.key }, contentType = { "model" }) { family ->
-                            val isFamilySwitching = pendingOptionId != null &&
-                                family.containsOption(pendingOptionId) &&
-                                !family.containsOption(model.selected.id)
-                            AntigravityFamilyRow(
-                                family = family,
-                                selectedModelId = model.selected.id,
-                                selectedAgyEffortKey = selectedAgyEffortKey,
-                                savingThisRow = isFamilySwitching,
-                                enabled = enabled,
-                                antigravityAccount = antigravityAccount,
-                                now = now,
-                                locale = locale,
-                                onSelectModel = onSelectModel,
-                                onTapAlreadySelected = onDismiss,
-                            )
+                        val agyAccountActive = antigravityAccount?.takeIf { it.enabled && it.groups.isNotEmpty() }
+                        if (agyAccountActive != null && agyAccountActive.groups.size > 1) {
+                            val groupedFamilies = LinkedHashMap<String, Pair<com.remodex.mobile.core.model.AntigravityQuotaGroup?, MutableList<AntigravityModelFamily>>>()
+                            for (family in mainAgyFamilies) {
+                                val group = agyAccountActive.groupForModelExact(family.variants.first().option.id)
+                                val bucketKey = group?.name ?: "__other__"
+                                groupedFamilies.getOrPut(bucketKey) { group to mutableListOf() }.second.add(family)
+                            }
+                            groupedFamilies.forEach { (bucketKey, entry) ->
+                                val (group, familiesInGroup) = entry
+                                if (group != null) {
+                                    item(key = "agy-pool-header-$bucketKey", contentType = "pool-header") {
+                                        AntigravityPoolSectionHeader(
+                                            group = group,
+                                            modifier = Modifier.padding(
+                                                start = 10.dp,
+                                                end = 10.dp,
+                                                top = if (groupedFamilies.keys.first() == bucketKey) 2.dp else 10.dp,
+                                                bottom = 2.dp,
+                                            ),
+                                        )
+                                    }
+                                }
+                                items(familiesInGroup, key = { it.key }, contentType = { "model" }) { family ->
+                                    val isFamilySwitching = pendingOptionId != null &&
+                                        family.containsOption(pendingOptionId) &&
+                                        !family.containsOption(model.selected.id)
+                                    AntigravityFamilyRow(
+                                        family = family,
+                                        selectedModelId = model.selected.id,
+                                        selectedAgyEffortKey = selectedAgyEffortKey,
+                                        savingThisRow = isFamilySwitching,
+                                        enabled = enabled,
+                                        antigravityAccount = antigravityAccount,
+                                        now = now,
+                                        locale = locale,
+                                        onSelectModel = onSelectModel,
+                                        onTapAlreadySelected = onDismiss,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(mainAgyFamilies, key = { it.key }, contentType = { "model" }) { family ->
+                                val isFamilySwitching = pendingOptionId != null &&
+                                    family.containsOption(pendingOptionId) &&
+                                    !family.containsOption(model.selected.id)
+                                AntigravityFamilyRow(
+                                    family = family,
+                                    selectedModelId = model.selected.id,
+                                    selectedAgyEffortKey = selectedAgyEffortKey,
+                                    savingThisRow = isFamilySwitching,
+                                    enabled = enabled,
+                                    antigravityAccount = antigravityAccount,
+                                    now = now,
+                                    locale = locale,
+                                    onSelectModel = onSelectModel,
+                                    onTapAlreadySelected = onDismiss,
+                                )
+                            }
                         }
                     } else {
                         items(codexOptions, key = { it.id }, contentType = { "model" }) { option ->
@@ -963,6 +1023,36 @@ private fun ModelEmptyOrLoadingState(
 }
 
 @Composable
+private fun AntigravityPoolSectionHeader(
+    group: com.remodex.mobile.core.model.AntigravityQuotaGroup,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.quota_pool_label, group.shortLabel),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = agyGroupCompactWindows(group),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (group.isExhausted) colors.error else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun AntigravityFamilyRow(
     family: AntigravityModelFamily,
     selectedModelId: String,
@@ -1093,11 +1183,23 @@ private fun ModelChoiceRow(
                             containerColor = colors.errorContainer,
                             contentColor = colors.onErrorContainer,
                         )
-                        isLow -> ModelBadgePill(
-                            text = stringResource(R.string.composer_model_quota_remaining, quotaStatus!!.remainingPercent),
-                            containerColor = colors.errorContainer.copy(alpha = 0.75f),
-                            contentColor = colors.onErrorContainer,
-                        )
+                        isLow -> {
+                            val windowPrefix = when {
+                                quotaStatus?.bindingIsFiveHour == true -> stringResource(R.string.quota_window_5h_short)
+                                quotaStatus?.bindingIsWeekly == true -> stringResource(R.string.quota_window_weekly_short)
+                                else -> null
+                            }
+                            val lowText = if (windowPrefix != null) {
+                                stringResource(R.string.quota_window_value, windowPrefix, quotaStatus!!.remainingPercent)
+                            } else {
+                                stringResource(R.string.composer_model_quota_remaining, quotaStatus!!.remainingPercent)
+                            }
+                            ModelBadgePill(
+                                text = lowText,
+                                containerColor = colors.errorContainer.copy(alpha = 0.75f),
+                                contentColor = colors.onErrorContainer,
+                            )
+                        }
                         channelBadge != null -> ModelBadgePill(
                             text = channelBadge,
                             containerColor = colors.composerToolColor(),

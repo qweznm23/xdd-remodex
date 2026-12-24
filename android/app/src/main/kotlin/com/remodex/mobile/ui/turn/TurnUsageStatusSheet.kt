@@ -300,7 +300,7 @@ private fun ThreadUsageStatusSheetContent(
             if (showErrors && errors.isNotEmpty()) UsageSection(stringResource(R.string.questions_error_details)) {
                 errors.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
-            UsageSection(stringResource(R.string.usage_account_limits_title)) {
+            UsageSection(stringResource(R.string.usage_codex_limits_title)) {
                 RateLimitsStatusBlock(displayRows, hasResolved, now)
             }
             UsageSection(stringResource(R.string.usage_context_window_title)) {
@@ -659,12 +659,11 @@ internal fun UsageRateLimitRowDetail(row: CodexRateLimitDisplayRow?, now: Instan
         // CJK fallback glyphs are taller than the placeholder; reserve the same
         // number-line height, scaled with accessibility font size.
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp * LocalDensity.current.fontScale), verticalAlignment = Alignment.CenterVertically) {
-            Text(when {
-                row == null -> placeholderLabel
-                row.label == "Weekly" -> stringResource(R.string.usage_quota_weekly)
-                row.window.windowDurationMins == 300 -> stringResource(R.string.usage_quota_short_window)
-                else -> row.label
-            }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = if (row == null) placeholderLabel else codexQuotaRowTitle(row),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Text(row?.let { stringResource(R.string.usage_quota_remaining, it.window.remainingPercent) } ?: "—",
                 style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }

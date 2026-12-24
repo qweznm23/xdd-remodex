@@ -126,12 +126,16 @@ class AntigravityRuntimeControlsTest {
         assertTrue(geminiStatus.isLow)
         assertEquals(0, geminiStatus.remainingPercent)
         assertEquals(resetAt, geminiStatus.resetAt)
+        assertEquals("Gemini", geminiStatus.groupShortLabel)
+        assertTrue(geminiStatus.bindingIsFiveHour)
 
         val claudeStatus = resolveAntigravityModelQuotaStatus(snapshot, "antigravity/claude-sonnet-5-5-high")
         assertNotNull(claudeStatus)
         assertFalse(claudeStatus.isExhausted)
         assertTrue(claudeStatus.isLow)
         assertEquals(12, claudeStatus.remainingPercent)
+        assertEquals("Claude / GPT", claudeStatus.groupShortLabel)
+        assertTrue(claudeStatus.bindingIsWeekly)
 
         assertNull(resolveAntigravityModelQuotaStatus(snapshot.copy(enabled = false), "antigravity/gemini-4-neon-high"))
     }

@@ -321,7 +321,7 @@ test('normalizeNativeQuotaSummary and normalizeNativeModels decode language_serv
           description: 'Gemini 4',
           buckets: [
             {bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.85, resetTime: '2026-12-14T02:11:57Z'},
-            {bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 1},
+            {bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 1, disabled: true, description: 'Weekly limit reached'},
           ],
         },
       ],
@@ -332,7 +332,10 @@ test('normalizeNativeQuotaSummary and normalizeNativeModels decode language_serv
   assert.equal(groups[0].buckets[0].id, 'gemini-weekly');
   assert.equal(groups[0].buckets[0].remainingFraction, 0.85);
   assert.equal(groups[0].buckets[0].resetAt, '2026-12-14T02:11:57.000Z');
+  assert.equal(groups[0].buckets[0].disabled, false);
   assert.equal(groups[0].buckets[1].resetAt, null);
+  assert.equal(groups[0].buckets[1].disabled, true);
+  assert.equal(groups[0].buckets[1].description, 'Weekly limit reached');
   assert.throws(() => normalizeNativeQuotaSummary({response: {}}), e => e.code === 'PROTOCOL_ERROR');
   assert.throws(() => normalizeNativeQuotaSummary({response: {groups: [{displayName: 'G', buckets: [{remainingFraction: 1.5}]}]}}), e => e.code === 'PROTOCOL_ERROR');
 

@@ -66,4 +66,56 @@ class AntigravityQuotaTest {
         assertFalse(disabled.enabled)
         assertTrue(disabled.groups.isEmpty())
     }
+
+    @Test fun disabledFiveHourBucketIsDecodedAndHeliumMapsToGeminiPool() {
+        val payload = mapOf(
+            "enabled" to JSONValue.Bool(true),
+            "observedAt" to JSONValue.Str("2026-12-24T03:00:00Z"),
+            "groups" to JSONValue.Arr(
+                listOf(
+                    JSONValue.Obj(
+                        mapOf(
+                            "name" to JSONValue.Str("Gemini Models"),
+                            "description" to JSONValue.Str("Models within this group: Gemini Neon, Gemini Helium"),
+                            "buckets" to JSONValue.Arr(
+                                listOf(
+                                    JSONValue.Obj(mapOf("id" to JSONValue.Str("gemini-weekly"), "name" to JSONValue.Str("Weekly"), "window" to JSONValue.Str("weekly"), "remainingFraction" to JSONValue.NumDouble(0.74))),
+                                    JSONValue.Obj(mapOf("id" to JSONValue.Str("gemini-5h"), "name" to JSONValue.Str("5h"), "window" to JSONValue.Str("5h"), "remainingFraction" to JSONValue.NumDouble(0.93))),
+                                ),
+                            ),
+                        ),
+                    ),
+                    JSONValue.Obj(
+                        mapOf(
+                            "name" to JSONValue.Str("Claude and GPT models"),
+                            "description" to JSONValue.Str("Models within this group: Claude Opus 5.5, Claude Sonnet 5.5"),
+                            "buckets" to JSONValue.Arr(
+                                listOf(
+                                    JSONValue.Obj(mapOf("id" to JSONValue.Str("3p-weekly"), "name" to JSONValue.Str("Weekly"), "window" to JSONValue.Str("weekly"), "remainingFraction" to JSONValue.NumLong(0))),
+                                    JSONValue.Obj(mapOf("id" to JSONValue.Str("3p-5h"), "name" to JSONValue.Str("5h"), "window" to JSONValue.Str("5h"), "remainingFraction" to JSONValue.NumLong(1), "disabled" to JSONValue.Bool(true), "description" to JSONValue.Str("Weekly exhausted"))),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val snapshot = com.remodex.mobile.core.model.decodeAntigravityAccountSnapshot(payload)
+        val gemini = snapshot.groupForModelExact("antigravity/gemini-helium-high")
+        assertNotNull(gemini)
+        assertEquals("Gemini", gemini.shortLabel)
+        assertEquals("Gem", gemini.badgeCode)
+        assertFalse(gemini.isExhausted)
+
+        val claude = snapshot.groupForModelExact("antigravity/claude-opus-5-5-high")
+        assertNotNull(claude)
+        assertEquals("Claude / GPT", claude.shortLabel)
+        assertEquals("Cla", claude.badgeCode)
+        assertTrue(claude.fiveHourBucket!!.disabled)
+        assertEquals("Weekly exhausted", claude.fiveHourBucket!!.description)
+        assertEquals("3p-weekly", claude.bindingBucket?.id)
+        assertTrue(claude.isExhausted)
+
+        assertNull(snapshot.groupForModelExact(null))
+    }
 }

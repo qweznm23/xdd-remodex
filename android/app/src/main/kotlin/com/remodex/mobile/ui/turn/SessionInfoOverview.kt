@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.AntigravityQuotaBucket
+import com.remodex.mobile.core.model.AntigravityQuotaGroup
 import com.remodex.mobile.core.model.CodexRateLimitWindow
 import com.remodex.mobile.core.transport.ConnectionState
 import com.remodex.mobile.ui.LocalCodexRepository
@@ -25,6 +26,9 @@ internal fun SessionInfoOverview(
     running: Boolean,
     onUsage: () -> Unit,
     onSettings: (() -> Unit)?,
+    codexFiveHour: CodexRateLimitWindow? = null,
+    agyGroup: AntigravityQuotaGroup? = null,
+    agyAllGroups: List<AntigravityQuotaGroup> = emptyList(),
     agyWeekly: AntigravityQuotaBucket? = null,
     agyFiveHour: AntigravityQuotaBucket? = null,
     isAntigravity: Boolean = false,
@@ -43,11 +47,16 @@ internal fun SessionInfoOverview(
         running -> R.string.turn_usage_runtime_running
         else -> null
     }
-    val providerLabel = if (isAntigravity) "Antigravity" else "Codex"
+    val providerLabel = if (isAntigravity) {
+        val poolLabel = agyGroup?.let { stringResource(R.string.quota_pool_label, it.shortLabel) }
+        if (poolLabel != null) "Antigravity · $poolLabel" else "Antigravity"
+    } else {
+        "Codex"
+    }
     val headerLine = if (state != null) "$providerLabel · ${stringResource(state)}" else providerLabel
     Text(
         headerLine,
-        Modifier.padding(start = 16.dp, top = 4.dp),
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -61,11 +70,16 @@ internal fun SessionInfoOverview(
                 onUsage,
                 Modifier.weight(1f),
             )
+            val fiveHourDisabled = agyFiveHour?.disabled == true
             Box(Modifier.weight(1f)) {
                 InfoMetric(
-                    stringResource(R.string.agy_session_info_5h),
-                    agyFiveHour?.remainingPercent,
-                    agyFiveHour?.resetAt?.let { weeklyQuotaCountdown(it, compact = true) },
+                    stringResource(R.string.session_info_5h_left),
+                    if (fiveHourDisabled) null else agyFiveHour?.remainingPercent,
+                    if (fiveHourDisabled) {
+                        stringResource(R.string.quota_not_applicable)
+                    } else {
+                        agyFiveHour?.resetAt?.let { weeklyQuotaCountdown(it, compact = true) }
+                    },
                     onUsage,
                     Modifier.fillMaxWidth(),
                     reserveSettingsSpace = onSettings != null,
@@ -87,10 +101,56 @@ internal fun SessionInfoOverview(
             }
         }
     }
-    if (!isAntigravity) snapshot?.sessionTokens?.let { total ->
-        Text(stringResource(R.string.session_info_total_tokens, total),
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+    if (isAntigravity) {
+        val otherGroups = agyAllGroups.filter { it.name != agyGroup?.name }
+        if (otherGroups.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onUsage)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                otherGroups.forEach { other ->
+                    val summary = agyGroupCompactWindows(other)
+                    Text(
+                        text = stringResource(R.string.session_info_other_pool_fmt, other.shortLabel, summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (other.isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    } else {
+        if (codexFiveHour != null) {
+            val resetText = codexFiveHour.resetsAt?.let { weeklyQuotaCountdown(it, compact = true) }
+            val line = buildString {
+                append(stringResource(R.string.session_info_5h_left))
+                append(" ")
+                append(codexFiveHour.remainingPercent)
+                append("%")
+                if (!resetText.isNullOrBlank()) {
+                    append(" · ")
+                    append(resetText)
+                }
+            }
+            Text(
+                text = line,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onUsage)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = if (snapshot?.sessionTokens != null) 4.dp else 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        snapshot?.sessionTokens?.let { total ->
+            Text(stringResource(R.string.session_info_total_tokens, total),
+                Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        }
     }
     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }

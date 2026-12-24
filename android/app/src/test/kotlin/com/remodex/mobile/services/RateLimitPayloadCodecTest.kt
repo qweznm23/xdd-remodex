@@ -165,4 +165,34 @@ class RateLimitPayloadCodecTest {
         kotlin.test.assertTrue(invalid.message!!.contains("resetsAt"))
     }
 
+    @Test fun `model-specific bucket does not overwrite account 5h row and preserves bucketName`() {
+        val account = CodexRateLimitBucket(
+            limitId = "codex",
+            limitName = "Codex",
+            primary = CodexRateLimitWindow(usedPercent = 8, windowDurationMins = 300),
+            secondary = CodexRateLimitWindow(usedPercent = 15, windowDurationMins = 10080),
+        )
+        val spark = CodexRateLimitBucket(
+            limitId = "codex_bengalfox",
+            limitName = "GPT-5.3-Codex-Spark",
+            primary = CodexRateLimitWindow(usedPercent = 85, windowDurationMins = 300),
+            secondary = CodexRateLimitWindow(usedPercent = 60, windowDurationMins = 10080),
+        )
+        val rows = CodexRateLimitBucket.visibleDisplayRows(listOf(spark, account))
+        assertEquals(4, rows.size)
+        assertEquals("5h", rows[0].label)
+        assertEquals(92, rows[0].window.remainingPercent)
+        assertEquals(true, rows[0].isAccountPool)
+        assertEquals(null, rows[0].bucketName)
+        assertEquals("Weekly", rows[1].label)
+        assertEquals(85, rows[1].window.remainingPercent)
+        assertEquals(true, rows[1].isAccountPool)
+        assertEquals("GPT-5.3-Codex-Spark", rows[2].bucketName)
+        assertEquals(15, rows[2].window.remainingPercent)
+        assertEquals(false, rows[2].isAccountPool)
+        assertEquals("GPT-5.3-Codex-Spark", rows[3].bucketName)
+        assertEquals(40, rows[3].window.remainingPercent)
+        assertEquals(92, com.remodex.mobile.core.model.accountFiveHourQuota(listOf(spark, account))?.remainingPercent)
+    }
+
 }

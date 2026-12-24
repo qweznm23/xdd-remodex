@@ -219,7 +219,7 @@ private fun RateLimitStripLines(
                     text =
                         stringResource(
                             R.string.turn_usage_strip_limit_line,
-                            if (row.label == "Weekly") stringResource(R.string.usage_quota_weekly) else row.label,
+                            codexQuotaRowTitle(row),
                             row.window.remainingPercent,
                         ),
                     style = MaterialTheme.typography.labelSmall,
@@ -273,8 +273,8 @@ private fun AntigravityComposerUsageStrip(
     val connected = conn is ConnectionState.Connected
     val canRefresh = ready && connected && !agyLoading
     val threadModel = remember(threadId, threads) { threads.firstOrNull { it.id == threadId }?.model }
-    val weekly = remember(agySnapshot, threadModel) { agySnapshot?.takeIf { it.enabled }?.weeklyBucketForModel(threadModel) }
-    val fiveHour = remember(agySnapshot, threadModel) { agySnapshot?.takeIf { it.enabled }?.fiveHourBucketForModel(threadModel) }
+    val group = remember(agySnapshot, threadModel) { agySnapshot?.takeIf { it.enabled }?.groupForModel(threadModel) }
+    val weekly = remember(group) { group?.weeklyBucket ?: group?.bindingBucket }
 
     if (sheetOpen) {
         ThreadUsageStatusBottomSheet(
@@ -310,23 +310,21 @@ private fun AntigravityComposerUsageStrip(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (weekly != null) {
+                } else if (group != null && weekly != null) {
                     LinearProgressIndicator(
                         progress = { weekly.remaining.toFloat().coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = stringResource(R.string.agy_quota_summary, weekly.remainingPercent),
+                        text = "Antigravity · ${group.shortLabel}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    fiveHour?.let { bucket ->
-                        Text(
-                            text = "${stringResource(R.string.agy_session_info_5h)} · ${bucket.remainingPercent}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = agyGroupCompactWindows(group),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (group.isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else if (agyLoading) {
                     Text(
                         text = stringResource(R.string.agy_usage_loading),
