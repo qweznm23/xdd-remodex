@@ -111,6 +111,11 @@ internal suspend fun CodexService.syncThreadHistoryInternal(
                 (oldestPageKey == null || oldestPageKey !in existingConfirmedKeys)
         val shouldReplaceConfirmedCache =
             (resetFromServer || hasDiscontinuousGap) && replacement == null && reversion == null
+        if (resetFromServer) {
+            // Authoritative full refresh from the server supersedes any stale turn-removal filter
+            // (crucial for step-indexed Antigravity turns that reuse ":step:N" after revert+resend).
+            messageTimelineStore.clearRemovedTurnsForThread(tid)
+        }
         if (reversion != null) messageTimelineStore.replaceRevertedHistory(tid, messages, reversion, ::requireCurrentRequest)
         else if (shouldReplaceConfirmedCache && messages.isNotEmpty()) {
             // Manual refresh or a discontinuous local cache must rebuild cleanly from the

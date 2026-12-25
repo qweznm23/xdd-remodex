@@ -508,6 +508,9 @@ internal class IncomingEventRouter(
         val turnId = IncomingNotificationParsers.extractTurnIdForTurnLifecycleEvent(p)
         if (turnId != null) {
             recordTurnThread(turnId, threadId)
+            // Step-indexed runtimes (e.g. Antigravity) reuse the same turnId (":step:N")
+            // when a reverted turn is immediately replaced by a new turn.
+            messageTimeline.clearTurnRemoved(threadId, turnId)
         }
         onPredictionTurnStarted(threadId, turnId)
         onTurnLifecycle(threadId, turnId)

@@ -79,6 +79,16 @@ class EditSentMessageTest {
         assertTrue(isSentEditSuperseded(draftOn1, listOf(t1, t2)))
         assertFalse(isSentEditSuperseded(draftOn1.copy(accepted = true), listOf(t1, t2)))
         assertFalse(isSentEditSuperseded(SentMessageEditDraft("thread", "turn-2", "item-2", submitted = true), listOf(t1, t2)))
+        // Target turn already scrolled out of loaded tail window while a newer confirmed user turn exists.
+        assertTrue(isSentEditSuperseded(SentMessageEditDraft("thread", "turn-old", "item-old", submitted = true), listOf(t2)))
+    }
+
+    @Test fun onlySubmittedSentEditsPersistAcrossScreenExit() {
+        val unsubmitted = SentMessageEditDraft("thread", "turn-1", "item-1", submitted = false)
+        val submitted = unsubmitted.copy(submitted = true)
+        assertFalse(shouldPersistSentEdit(null))
+        assertFalse(shouldPersistSentEdit(unsubmitted))
+        assertTrue(shouldPersistSentEdit(submitted))
     }
 
     @Test fun editErrorResetRulesCoverStaleRevertNotAppliedAndKeepUnconfirmedLocked() {

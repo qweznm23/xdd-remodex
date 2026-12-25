@@ -94,4 +94,20 @@ class RevertedHistoryTest {
         assertEquals(listOf("new response"), store.messagesByThread.value.getValue("thread").map { it.text })
     }
 
+    @Test fun clearingRemovedTurnAllowsStepReusedAntigravityReplacementToRender() = runTest {
+        val thread = "antigravity:desktop:conv-1"
+        val stepTurn = "$thread:step:166"
+        val store = MessageTimelineStore(mapOf(thread to listOf(row("old-u", stepTurn, thread))))
+        store.removeTurnMessages(thread, stepTurn)
+        assertTrue(store.messagesByThread.value.getValue(thread).isEmpty())
+
+        // Antigravity reuses the same step index (":step:166") when the replacement turn starts.
+        store.clearTurnRemoved(thread, stepTurn)
+        store.appendMirroredUser(thread, stepTurn, "做个定向发布", itemId = "$stepTurn:step:166:user")
+        store.appendAssistantDelta(thread, stepTurn, "$stepTurn:step:167:message", "正在执行定向发布")
+
+        val visible = store.messagesByThread.value.getValue(thread)
+        assertEquals(listOf("做个定向发布", "正在执行定向发布"), visible.map { it.text })
+    }
+
 }

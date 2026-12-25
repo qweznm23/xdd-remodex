@@ -139,6 +139,15 @@ internal class MessageTimelineStore(
     fun markTurnRemoved(threadId: String, turnId: String) {
         removedTurns.compute(threadId) { _, ids -> ids.orEmpty() + turnId }
     }
+    fun clearTurnRemoved(threadId: String, turnId: String) {
+        removedTurns.computeIfPresent(threadId) { _, ids ->
+            val next = ids - turnId
+            next.ifEmpty { null }
+        }
+    }
+    fun clearRemovedTurnsForThread(threadId: String) {
+        removedTurns.remove(threadId)
+    }
     private val subagentIdentityByThreadId = mutableMapOf<String, SubagentIdentityEntry>()
     private val subagentIdentityByAgentId = mutableMapOf<String, SubagentIdentityEntry>()
 

@@ -273,7 +273,11 @@ interface CodexRepository {
         force: Boolean = false,
     )
 
-    suspend fun reconcileEditedConversation(threadId: String, removedTurnId: String) = refreshConversation(threadId)
+    suspend fun reconcileEditedConversation(
+        threadId: String,
+        removedTurnId: String,
+        replacementTurnId: String? = null,
+    ) = refreshConversation(threadId)
 
     suspend fun refreshConversation(threadId: String) = syncThreadHistory(threadId, force = true)
 

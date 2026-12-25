@@ -254,11 +254,20 @@ fun TurnConversationPane(
 
     var mentionChips by remember(threadId) { mutableStateOf<List<ComposerMentionChipPayload>>(emptyList()) }
     val sentEditKey = "sent-message-edit:${currentTrustedMacDeviceId}:$threadId"
-    var sentEditJson by remember(threadId, currentTrustedMacDeviceId) { mutableStateOf(AppContainer.secureStore.readString(sentEditKey)) }
+    var sentEditJson by remember(threadId, currentTrustedMacDeviceId) {
+        val stored = AppContainer.secureStore.readString(sentEditKey)
+        val restored = stored?.let { runCatching { SentMessageEditDraft.decode(it) }.getOrNull() }
+        if (stored != null && !shouldPersistSentEdit(restored)) {
+            AppContainer.secureStore.deleteValue(sentEditKey)
+            mutableStateOf<String?>(null)
+        } else {
+            mutableStateOf(stored)
+        }
+    }
     fun saveSentEdit(value: SentMessageEditDraft?) {
         sentEditJson = value?.encoded()
-        if (value == null) AppContainer.secureStore.deleteValue(sentEditKey)
-        else AppContainer.secureStore.writeString(sentEditKey, value.encoded())
+        if (!shouldPersistSentEdit(value)) AppContainer.secureStore.deleteValue(sentEditKey)
+        else AppContainer.secureStore.writeString(sentEditKey, value!!.encoded())
     }
     var sentEditOpen by rememberSaveable(threadId, currentTrustedMacDeviceId) { mutableStateOf(false) }
     val sentEdit = remember(sentEditJson) { sentEditJson?.let(SentMessageEditDraft::decode) }

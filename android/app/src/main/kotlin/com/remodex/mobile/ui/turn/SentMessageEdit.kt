@@ -74,9 +74,18 @@ internal fun latestEditableMessage(messages: List<CodexMessage>): CodexMessage? 
     }
 
 /**
+ * Only submitted edits need durable storage across screen exit/recreation so retries stay
+ * idempotent with the same requestId. Unsubmitted edits stay in-memory and never linger
+ * as a persistent "Discard / Resume editing" bar after leaving the chat.
+ */
+internal fun shouldPersistSentEdit(draft: SentMessageEditDraft?): Boolean =
+    draft != null && draft.submitted
+
+/**
  * Returns true when the conversation has unambiguously moved on past [draft.turnId],
- * meaning a newer confirmed user turn exists after the original edited turn so the
- * retained edit bar can no longer target the latest turn and should be cleared.
+ * meaning a newer confirmed user turn exists after the original edited turn (or the old
+ * turn has already scrolled out of the loaded tail window while a newer confirmed user turn
+ * is present) so the retained edit bar can no longer target the latest turn and should be cleared.
  */
 internal fun isSentEditSuperseded(draft: SentMessageEditDraft?, messages: List<CodexMessage>): Boolean {
     if (draft == null || draft.accepted) return false
@@ -84,7 +93,9 @@ internal fun isSentEditSuperseded(draft: SentMessageEditDraft?, messages: List<C
     if (latest.turnId == draft.turnId) return false
     val draftIndex = messages.indexOfLast { it.turnId == draft.turnId }
     val latestIndex = messages.indexOfLast { it.id == latest.id }
-    return draftIndex >= 0 && latestIndex > draftIndex
+    if (draftIndex >= 0) return latestIndex > draftIndex
+    // Target turn is no longer in the loaded tail window while a different confirmed latest turn exists.
+    return latestIndex >= 0
 }
 
 internal fun shouldResetSubmittedOnEditError(error: Exception): Boolean {
@@ -155,14 +166,16 @@ internal fun rememberSentMessageEditor(
                 requireSameHost()
                 persistBeforeSubmit(attempt)
                 requireSameHost(); onChange(attempt)
+                var replacementTurnId: String? = null
                 if (!attempt.accepted) {
                     val result = editRpc(repository, "remodex/message/editResend", attempt)
                     requireSameHost()
                     require(result["status"]?.stringValue == "accepted" && result["threadId"]?.stringValue == attempt.threadId) { "stage=edit_ack: invalid acknowledgement" }
+                    replacementTurnId = result["turnId"]?.stringValue?.takeIf { it.isNotBlank() }
                     attempt = attempt.copy(accepted = true); onChange(attempt)
                 }
                 requireSameHost()
-                repository.reconcileEditedConversation(attempt.threadId, attempt.turnId)
+                repository.reconcileEditedConversation(attempt.threadId, attempt.turnId, replacementTurnId)
                 onComplete()
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {

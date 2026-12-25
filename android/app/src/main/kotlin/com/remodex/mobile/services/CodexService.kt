@@ -776,14 +776,24 @@ class CodexService(
         refreshConversationInternal(threadId)
     }
 
-    override suspend fun reconcileEditedConversation(threadId: String, removedTurnId: String) = withContext(Dispatchers.IO) {
+    override suspend fun reconcileEditedConversation(
+        threadId: String,
+        removedTurnId: String,
+        replacementTurnId: String?,
+    ) = withContext(Dispatchers.IO) {
         // An acknowledgement can arrive after reconnect, when the native notification was missed.
         if (!sessionReady) throw CodexServiceError.Disconnected
         loadingHistory.remove(threadId)
         hydratedThreadIds.remove(threadId)
         _threadHistoryPaginationByThread.value = _threadHistoryPaginationByThread.value - threadId
         messageTimelineStore.removeTurnMessages(threadId, removedTurnId)
-        syncThreadHistoryInternal(threadId, force = true, replaceInFlight = true)
+        if (!replacementTurnId.isNullOrBlank()) {
+            // Antigravity reuses the same step-based turnId (":step:N") after reverting and resending.
+            messageTimelineStore.clearTurnRemoved(threadId, replacementTurnId)
+        } else if (threadId.startsWith("antigravity:")) {
+            messageTimelineStore.clearTurnRemoved(threadId, removedTurnId)
+        }
+        syncThreadHistoryInternal(threadId, force = true, replaceInFlight = true, resetFromServer = true)
     }
 
     override suspend fun refreshRateLimits() = refreshRateLimitsForRepository()
