@@ -3834,14 +3834,22 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         if (s.loadedStartStep == null || !Array.isArray(s.turns) || !s.turns.some(t => t && t.id === beforeTurnId)) {
           await syncHistory(s, {force: true, requireFull: true});
         }
-        const stepIndex = resolveRevertStepIndexForTurn(s, beforeTurnId);
-        if (!Number.isInteger(stepIndex) || stepIndex < 0) {
+        const turnStartStep = resolveRevertStepIndexForTurn(s, beforeTurnId);
+        if (!Number.isInteger(turnStartStep) || turnStartStep < 0) {
           throw acpError('REVERT_TURN_NOT_FOUND', 'Could not locate the requested Antigravity turn to revert', method, undefined, {
             threadId: id, beforeTurnId, notSubmitted: true,
           });
         }
+        // Native RevertToCascadeStep(step_index) keeps steps 0..step_index (inclusive) and drops
+        // step_index+1..end; removing the turn starting at turnStartStep requires step_index = turnStartStep - 1.
+        if (turnStartStep === 0) {
+          throw acpError('REVERT_FIRST_TURN_UNSUPPORTED', 'Cannot revert the first message of an Antigravity chat', method, undefined, {
+            threadId: id, beforeTurnId, notSubmitted: true,
+          });
+        }
+        const revertToStepIndex = turnStartStep - 1;
         const result = await revertNativeSession(s.nativeId, {
-          stepIndex,
+          stepIndex: revertToStepIndex,
           conversationOnly: params.conversationOnly === true,
         });
         desktopMirrors.delete(id);
@@ -3859,13 +3867,20 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           ...(prevState || {}),
           type: 'idle',
           nativeStatus: 'CASCADE_RUN_STATUS_IDLE',
-          stepCount: stepIndex,
-          lastUserInputStepIndex: Math.max(-1, stepIndex - 1),
+          stepCount: turnStartStep,
+          lastUserInputStepIndex: Math.max(-1, revertToStepIndex),
           waitingSteps: [],
         });
         persist(s);
         await syncHistory(s, {force: true}).catch(() => {});
-        return {reverted: true, threadId: id, beforeTurnId, stepIndex, ...(result?.sentAsPrompt != null ? {sentAsPrompt: result.sentAsPrompt} : {})};
+        return {
+          reverted: true,
+          threadId: id,
+          beforeTurnId,
+          stepIndex: revertToStepIndex,
+          removedFromStepIndex: turnStartStep,
+          ...(result?.sentAsPrompt != null ? {sentAsPrompt: result.sentAsPrompt} : {}),
+        };
       }
       if (method === 'thread/settings/update') {
         if (active.has(id)) throw acpError('SESSION_BUSY', 'Antigravity already has a running turn', method);

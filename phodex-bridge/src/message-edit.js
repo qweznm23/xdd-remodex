@@ -11,6 +11,7 @@ const EXPLICIT_REJECTION_CODES = new Set([
   'UNSUPPORTED_OPERATION',
   'INVALID_INPUT',
   'REVERT_TURN_NOT_FOUND',
+  'REVERT_FIRST_TURN_UNSUPPORTED',
   'NATIVE_OWNER_UNAVAILABLE',
   'NATIVE_AUTH_FAILED',
 ]);
@@ -22,6 +23,7 @@ function isExplicitRejection(error) {
   if (error.data?.outcomeUnknown === true) return false;
   const httpStatus = error.data?.httpStatus;
   if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus < 500) return true;
+  if (typeof error.message === 'string' && /step_index out of bounds/i.test(error.message)) return true;
   return typeof error.code === 'string' && EXPLICIT_REJECTION_CODES.has(error.code);
 }
 

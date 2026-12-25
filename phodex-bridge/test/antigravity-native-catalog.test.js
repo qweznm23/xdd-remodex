@@ -1341,7 +1341,8 @@ test('E1–E4: AGY native revert, expanded approvals, artifacts/diffs, and autoc
     readNativeSteps: async () => ({stepOffset: 0, steps: stepsSnapshot}),
     revertNativeSession: async (nativeId, opts) => {
       revertCalls.push({nativeId, opts});
-      stepsSnapshot = stepsSnapshot.slice(0, opts.stepIndex);
+      // Native RevertToCascadeStep keeps 0..stepIndex inclusive and drops stepIndex+1..end.
+      stepsSnapshot = stepsSnapshot.slice(0, opts.stepIndex + 1);
       return {reverted: true, stepIndex: opts.stepIndex, sentAsPrompt: 'turn 1'};
     },
     readNativeArtifacts: async (nativeId, opts) => readOwnerArtifactsAndDiffs(owner, nativeId, opts),
@@ -1366,10 +1367,17 @@ test('E1–E4: AGY native revert, expanded approvals, artifacts/diffs, and autoc
   );
   assert.equal(revertCalls.length, 0);
 
+  await assert.rejects(
+    source.handleRequest({method: 'thread/revert', params: {threadId, beforeTurnId: `${threadId}:step:0`}}),
+    err => err.code === 'REVERT_FIRST_TURN_UNSUPPORTED' && err.data?.notSubmitted === true,
+  );
+  assert.equal(revertCalls.length, 0);
+
   const revertRes = await source.handleRequest({method: 'thread/revert', params: {threadId, beforeTurnId: `${threadId}:step:2`}});
   assert.equal(revertRes.reverted, true);
-  assert.equal(revertRes.stepIndex, 2);
-  assert.deepEqual(revertCalls, [{nativeId: 'native-e1', opts: {stepIndex: 2, conversationOnly: false}}]);
+  assert.equal(revertRes.stepIndex, 1);
+  assert.equal(revertRes.removedFromStepIndex, 2);
+  assert.deepEqual(revertCalls, [{nativeId: 'native-e1', opts: {stepIndex: 1, conversationOnly: false}}]);
 
   const turnsAfter = await source.handleRequest({method: 'thread/turns/list', params: {threadId, limit: 2, sortDirection: 'desc'}});
   assert.equal(turnsAfter.data.length, 1);
