@@ -1,13 +1,12 @@
 package com.remodex.mobile.ui.sidebar
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItem
@@ -21,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,9 +80,22 @@ fun SidebarThreadRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (thread.id.startsWith("antigravity:")) Icon(Icons.Outlined.AutoAwesome,
-                contentDescription = "Antigravity", modifier = Modifier.size(16.dp).align(Alignment.CenterVertically))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            val isAntigravity = thread.id.startsWith("antigravity:")
+            val iconTint = if (selected) colors.primaryText.copy(alpha = 0.86f) else colors.mutedText
+            Box(
+                modifier = Modifier.size(16.dp).align(Alignment.CenterVertically),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (isAntigravity) R.drawable.ic_model_gemini_mono else R.drawable.ic_model_openai,
+                    ),
+                    contentDescription = if (isAntigravity) "Antigravity" else "Codex",
+                    modifier = Modifier.size(if (isAntigravity) 15.dp else 14.dp),
+                    tint = iconTint,
+                )
+            }
             Text(thread.displayTitle, modifier = Modifier.weight(1f).alignByBaseline(),
                 style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             if (relativeTime != null || showQuestion || isRunning || isUnread) {

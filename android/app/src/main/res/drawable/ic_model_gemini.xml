@@ -1,9 +1,57 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="20dp"
     android:height="20dp"
-    android:viewportWidth="960"
-    android:viewportHeight="960">
-    <path
-        android:fillColor="#4E86F5"
-        android:pathData="M480,880q-6,0-11-4t-7-10q-17-67-51-126T328,632T220,549T94,498q-6-2-10-7t-4-11t4-11t10-7q67-17 126-51t108-83t83-108T462,94q2-6 7-10t11-4t10.5,4T497,94q18,67 52,126t83,108t108,83t126,51q6,2 10,7t4,11t-4,11t-10,7q-67,17-126,51T632,632T549,740T498,866q-2,6-7,10t-11,4Z" />
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group>
+        <clip-path
+            android:pathData="M12.78,1.52 C13.82,6.05 17.95,10.18 22.48,11.22 C23.17,11.38 23.17,12.62 22.48,12.78 C17.95,13.82 13.82,17.95 12.78,22.48 C12.62,23.17 11.38,23.17 11.22,22.48 C10.18,17.95 6.05,13.82 1.52,12.78 C0.83,12.62 0.83,11.38 1.52,11.22 C6.05,10.18 10.18,6.05 11.22,1.52 C11.38,0.83 12.62,0.83 12.78,1.52 Z" />
+        <!-- Google Blue base (covers top-right & right main lobe) -->
+        <path
+            android:fillColor="#3186FF"
+            android:pathData="M0,0h24v24h-24z" />
+        <!-- Top-left Google Red radial glow -->
+        <path android:pathData="M0,0h24v24h-24z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="2.5"
+                    android:centerY="5.5"
+                    android:gradientRadius="13.5">
+                    <item android:color="#FFFC413D" android:offset="0.0" />
+                    <item android:color="#B8FC413D" android:offset="0.45" />
+                    <item android:color="#00FC413D" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Bottom-left Google Yellow radial glow -->
+        <path android:pathData="M0,0h24v24h-24z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="3.0"
+                    android:centerY="18.5"
+                    android:gradientRadius="13.5">
+                    <item android:color="#FFFFBA00" android:offset="0.0" />
+                    <item android:color="#C4FFBA00" android:offset="0.45" />
+                    <item android:color="#00FFBA00" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Bottom-right Google Green radial glow -->
+        <path android:pathData="M0,0h24v24h-24z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="13.0"
+                    android:centerY="22.5"
+                    android:gradientRadius="13.0">
+                    <item android:color="#FF00AC47" android:offset="0.0" />
+                    <item android:color="#B300AC47" android:offset="0.45" />
+                    <item android:color="#0000AC47" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
 </vector>
