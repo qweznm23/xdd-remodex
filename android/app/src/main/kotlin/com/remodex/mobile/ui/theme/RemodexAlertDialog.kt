@@ -6,6 +6,8 @@ import android.animation.ValueAnimator
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.foundation.LocalOverscrollFactory
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.annotation.StyleRes
 import androidx.compose.ui.window.Dialog
@@ -48,7 +50,9 @@ internal fun RemodexAlertDialog(
         dismissButton = dismissButton,
         icon = icon,
         title = title,
-        text = text,
+        text = text?.let { body ->
+            { CompositionLocalProvider(LocalOverscrollFactory provides null) { body() } }
+        },
         shape = RemodexPopupChrome.PanelShape,
         containerColor = colors.conversationColors().dialog,
         titleContentColor = colors.onSurface,
@@ -83,7 +87,9 @@ internal fun RemodexPreviewDialog(
                 onDispose {}
             }
         }
-        content()
+        CompositionLocalProvider(LocalOverscrollFactory provides null) {
+            content()
+        }
     }
 }
 

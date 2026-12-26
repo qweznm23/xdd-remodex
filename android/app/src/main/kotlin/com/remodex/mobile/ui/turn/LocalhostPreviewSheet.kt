@@ -273,6 +273,7 @@ internal fun LocalhostPreviewSheet(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    overScrollMode = android.view.View.OVER_SCROLL_NEVER
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
                                     settings.allowFileAccess = false

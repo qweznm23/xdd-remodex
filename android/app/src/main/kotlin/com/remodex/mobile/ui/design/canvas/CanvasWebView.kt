@@ -30,6 +30,7 @@ fun CanvasWebView(
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
+                overScrollMode = android.view.View.OVER_SCROLL_NEVER
                 @SuppressLint("SetJavaScriptEnabled")
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true

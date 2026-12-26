@@ -196,6 +196,7 @@ private fun HtmlPreviewDialog(
                     } else key(router, attempt) {
                         AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
                             WebView(ctx).apply {
+                                overScrollMode = android.view.View.OVER_SCROLL_NEVER
                                 // Chromium resolves viewport-height units against the host's layout mode.
                                 // A wrap-content WebView can report 0svh even inside a full-size Compose box.
                                 layoutParams = android.view.ViewGroup.LayoutParams(

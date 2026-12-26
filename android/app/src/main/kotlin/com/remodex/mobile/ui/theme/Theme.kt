@@ -1,5 +1,6 @@
 package com.remodex.mobile.ui.theme
 
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.fillMaxSize
 import android.app.Activity
 import android.content.Context
@@ -138,7 +139,10 @@ private fun RemodexThemeContent(darkTheme: Boolean, appFontStyle: AppFontStyle, 
         typography = typography,
         shapes = RemodexShapes,
         content = {
-            CompositionLocalProvider(LocalReplyFont provides replyFont) {
+            CompositionLocalProvider(
+                LocalReplyFont provides replyFont,
+                LocalOverscrollFactory provides null,
+            ) {
                 androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize(),
                     color = colorScheme.background, contentColor = colorScheme.onBackground, content = content)
             }

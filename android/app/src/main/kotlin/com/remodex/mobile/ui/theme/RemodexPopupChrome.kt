@@ -30,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
@@ -254,7 +255,10 @@ fun RemodexModalBottomSheet(
             containerColor = MaterialTheme.colorScheme.conversationColors().dialog,
             scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = if (isAgentLightChrome()) 0.32f else 0.48f),
         ) {
-            CompositionLocalProvider(LocalSheetClose provides close) { content() }
+            CompositionLocalProvider(
+                LocalSheetClose provides close,
+                LocalOverscrollFactory provides null,
+            ) { content() }
         }
     }
 }
