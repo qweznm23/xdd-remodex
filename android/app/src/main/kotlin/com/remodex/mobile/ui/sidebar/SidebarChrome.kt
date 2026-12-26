@@ -4,13 +4,37 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.remodex.mobile.ui.LocalCodexRepository
+import com.remodex.mobile.ui.turn.ModelBrand
+import com.remodex.mobile.ui.turn.ThreadUsageStatusBottomSheet
+import com.remodex.mobile.ui.turn.UsageQuotaProvider
+import com.remodex.mobile.ui.turn.currentFiveHourQuota
+import com.remodex.mobile.ui.turn.currentWeeklyQuota
+import com.remodex.mobile.ui.turn.resolveBrandForAgyGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -208,5 +232,162 @@ fun SidebarFloatingActionBar(
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.sidebar_new_chat))
         }
+    }
+}
+
+private data class SidebarQuotaEntry(
+    val id: String,
+    val brand: ModelBrand,
+    val label: String,
+    val percent: Int?,
+    val provider: UsageQuotaProvider,
+)
+
+@Composable
+internal fun SidebarQuotaFooterBar(modifier: Modifier = Modifier) {
+    val repository = LocalCodexRepository.current
+    val activeThreadId by repository.activeThreadId.collectAsStateWithLifecycle()
+    val agySnapshot by repository.antigravityAccount.collectAsStateWithLifecycle()
+    val codexWeekly = currentWeeklyQuota()
+    val codexFiveHour = currentFiveHourQuota()
+
+    val codexPercent = remember(codexWeekly, codexFiveHour) {
+        listOfNotNull(codexWeekly?.remainingPercent, codexFiveHour?.remainingPercent).minOrNull()
+    }
+    val entries = remember(codexPercent, agySnapshot) {
+        buildList {
+            if (codexPercent != null) {
+                add(
+                    SidebarQuotaEntry(
+                        id = "codex",
+                        brand = ModelBrand.OpenAi,
+                        label = "Codex",
+                        percent = codexPercent,
+                        provider = UsageQuotaProvider.Codex,
+                    ),
+                )
+            }
+            val agyActive = agySnapshot?.takeIf { it.enabled }
+            agyActive?.groups?.forEach { group ->
+                val pct = group.bindingBucket?.remainingPercent
+                add(
+                    SidebarQuotaEntry(
+                        id = "agy:${group.name}",
+                        brand = resolveBrandForAgyGroup(group, modelId = null),
+                        label = group.shortLabel,
+                        percent = pct,
+                        provider = UsageQuotaProvider.Antigravity,
+                    ),
+                )
+            }
+        }
+    }
+    if (entries.isEmpty()) return
+
+    var usageSheetProvider by remember { mutableStateOf<UsageQuotaProvider?>(null) }
+    val colors = MaterialTheme.colorScheme
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.composerToolColor(),
+        contentColor = colors.onSurface,
+        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) {
+                    VerticalDivider(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 8.dp),
+                        thickness = 0.75.dp,
+                        color = colors.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
+                val pct = entry.percent
+                val isAlert = pct != null && pct <= 15
+                val numberColor = if (isAlert) colors.error else colors.onSurface
+                val barColor = if (isAlert) colors.error else colors.primary
+                val cdText = "${entry.label} ${pct?.let { "$it%" } ?: "—"}"
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(role = Role.Button) { usageSheetProvider = entry.provider }
+                        .semantics { contentDescription = cdText }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        when (entry.brand) {
+                            ModelBrand.Gemini -> Icon(
+                                painter = painterResource(R.drawable.ic_model_gemini),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            ModelBrand.Claude -> Icon(
+                                painter = painterResource(R.drawable.ic_model_claude),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            ModelBrand.OpenAi -> Icon(
+                                painter = painterResource(R.drawable.ic_model_openai),
+                                contentDescription = null,
+                                tint = colors.onSurface.copy(alpha = 0.85f),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = pct?.let { "$it%" } ?: "—",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = numberColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(colors.outlineVariant.copy(alpha = 0.55f)),
+                    ) {
+                        if (pct != null && pct > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((pct / 100f).coerceIn(0f, 1f))
+                                    .clip(CircleShape)
+                                    .background(barColor),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    usageSheetProvider?.let { provider ->
+        ThreadUsageStatusBottomSheet(
+            visible = true,
+            onDismiss = { usageSheetProvider = null },
+            threadId = activeThreadId.orEmpty(),
+            repository = repository,
+            initialProvider = provider,
+        )
     }
 }

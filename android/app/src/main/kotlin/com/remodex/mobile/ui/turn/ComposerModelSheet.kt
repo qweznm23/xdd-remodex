@@ -330,25 +330,16 @@ internal fun ComposerModelSheet(
         val parts = accountRows.take(2).map { row -> codexQuotaRowCompactText(row) }
         "Codex · ${parts.joinToString(" · ")}"
     } else null
+    val agyHasPoolHeaders = showingAgy && antigravityAccount?.enabled == true && antigravityAccount.groups.size > 1
     val agyActiveGroup = remember(antigravityAccount, model.selected.id, showingAgy, selectedIsAgy) {
         if (showingAgy && selectedIsAgy && antigravityAccount?.enabled == true) {
             antigravityAccount.groupForModelExact(model.selected.id)
         } else null
     }
-    val agyQuotaSubtitle = if (showingAgy && antigravityAccount?.enabled == true && antigravityAccount.groups.isNotEmpty()) {
-        if (agyActiveGroup != null) {
-            "${agyActiveGroup.shortLabel} · ${agyGroupCompactWindows(agyActiveGroup)}"
-        } else {
-            val exhaustedText = stringResource(R.string.quota_pool_exhausted)
-            antigravityAccount.groups.joinToString(" · ") { group ->
-                val weekly = group.weeklyBucket ?: group.bindingBucket
-                when {
-                    weekly == null -> group.shortLabel
-                    weekly.remaining <= 0.0001 -> "${group.shortLabel} $exhaustedText"
-                    else -> "${group.shortLabel} ${weekly.remainingPercent}%"
-                }
-            }
-        }
+    // Suppress duplicate header subtitle when the AGY list already renders per-pool section headers.
+    val agyQuotaSubtitle = if (showingAgy && !agyHasPoolHeaders && antigravityAccount?.enabled == true && antigravityAccount.groups.isNotEmpty()) {
+        val group = agyActiveGroup ?: antigravityAccount.groups.first()
+        "${group.shortLabel} · ${agyGroupCompactWindows(group)}"
     } else null
     val busy = saving || refreshing || runtime.isLoadingModels
 

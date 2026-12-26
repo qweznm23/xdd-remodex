@@ -1,9 +1,14 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -11,6 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -18,24 +26,72 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
-import com.remodex.mobile.core.model.CodexRateLimitBucket
+import com.remodex.mobile.core.model.AntigravityAccountSnapshot
+import com.remodex.mobile.core.model.AntigravityQuotaGroup
 import com.remodex.mobile.core.model.CodexRateLimitWindow
 import com.remodex.mobile.core.model.accountFiveHourQuota
 import com.remodex.mobile.core.model.accountWeeklyQuota
 import com.remodex.mobile.ui.LocalCodexRepository
 import com.remodex.mobile.ui.sidebar.RemodexCircleIconButton
 import com.remodex.mobile.ui.theme.RemodexAnchoredMenu
+import com.remodex.mobile.ui.theme.conversationColors
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.delay
+
+internal data class QuotaBadgeDisplay(
+    val percent: Int?,
+    val brand: ModelBrand,
+    val isExhausted: Boolean,
+    val isLow: Boolean,
+)
+
+internal fun resolveBrandForAgyGroup(group: AntigravityQuotaGroup?, modelId: String?): ModelBrand {
+    if (!modelId.isNullOrBlank()) return resolveModelBrand(modelId, modelId)
+    val name = group?.name?.lowercase().orEmpty()
+    return when {
+        name.contains("claude") || name.contains("3p") -> ModelBrand.Claude
+        else -> ModelBrand.Gemini
+    }
+}
+
+internal fun resolveChatQuotaBadgeDisplay(
+    isAntigravity: Boolean,
+    activeAgyModelId: String?,
+    agySnapshot: AntigravityAccountSnapshot?,
+    codexWeekly: CodexRateLimitWindow?,
+    codexFiveHour: CodexRateLimitWindow?,
+): QuotaBadgeDisplay {
+    if (isAntigravity) {
+        val activeSnapshot = agySnapshot?.takeIf { it.enabled }
+        val group = activeSnapshot?.groupForModel(activeAgyModelId)
+        val bucket = group?.bindingBucket
+        val pct = bucket?.remainingPercent
+        val brand = resolveBrandForAgyGroup(group, activeAgyModelId)
+        return QuotaBadgeDisplay(
+            percent = pct,
+            brand = brand,
+            isExhausted = pct != null && pct <= 0,
+            isLow = pct != null && pct in 1..15,
+        )
+    }
+    val candidates = listOfNotNull(codexWeekly?.remainingPercent, codexFiveHour?.remainingPercent)
+    val pct = candidates.minOrNull()
+    return QuotaBadgeDisplay(
+        percent = pct,
+        brand = ModelBrand.OpenAi,
+        isExhausted = pct != null && pct <= 0,
+        isLow = pct != null && pct in 1..15,
+    )
+}
 
 @Composable
 internal fun currentWeeklyQuota(): CodexRateLimitWindow? {
@@ -122,20 +178,21 @@ internal fun WeeklyQuotaMoreMenu(
     val repository = LocalCodexRepository.current
     val activeThreadId by repository.activeThreadId.collectAsStateWithLifecycle()
     val threads by repository.threads.collectAsStateWithLifecycle()
-    val buckets by repository.rateLimitBuckets.collectAsStateWithLifecycle()
+    val selectedModelId by repository.selectedModelId.collectAsStateWithLifecycle()
     val agySnapshot by repository.antigravityAccount.collectAsStateWithLifecycle()
     val activeThread = remember(activeThreadId, threads) { threads.firstOrNull { it.id == activeThreadId } }
     val isAgyActive = activeThreadId?.startsWith("antigravity:") == true
-    val agyEnabled = agySnapshot?.enabled == true
     val agyGroups = remember(agySnapshot) { agySnapshot?.takeIf { it.enabled }?.groups.orEmpty() }
-    val agyModel = if (isAgyActive) activeThread?.model else null
+    val agyModel = remember(isAgyActive, selectedModelId, activeThread?.model) {
+        if (!isAgyActive) null
+        else selectedModelId?.takeIf { it.startsWith("antigravity/") } ?: activeThread?.model
+    }
     val agyGroup = remember(agySnapshot, agyModel) { agySnapshot?.takeIf { it.enabled }?.groupForModel(agyModel) }
     val agyWeekly = remember(agyGroup) { agyGroup?.weeklyBucket ?: agyGroup?.bindingBucket }
     val agyFiveHour = remember(agyGroup) { agyGroup?.fiveHourBucket }
 
     val window = currentWeeklyQuota()
     val codexFiveHour = currentFiveHourQuota()
-    val codexDisplayRows = remember(buckets) { CodexRateLimitBucket.visibleDisplayRows(buckets) }
     val codexLabel = weeklyQuotaLabel(window)
     val agyLabel = when {
         agyWeekly == null -> stringResource(R.string.agy_quota_unknown)
@@ -143,80 +200,108 @@ internal fun WeeklyQuotaMoreMenu(
         else -> stringResource(R.string.agy_quota_summary, agyWeekly.remainingPercent)
     }
 
-    val showingAgyBadge = when {
-        sessionPanel && isAgyActive -> true
-        !sessionPanel && isAgyActive && agyWeekly != null -> true
-        window != null -> false
-        agyEnabled && agyWeekly != null -> true
-        else -> false
-    }
-    val badgePercent: Int? = if (showingAgyBadge) agyWeekly?.remainingPercent else window?.remainingPercent
-    val weeklyTag = stringResource(R.string.quota_badge_weekly)
-    val badgeTag: String? = when {
-        badgePercent == null -> null
-        showingAgyBadge -> agyGroup?.badgeCode ?: "AGY"
-        !sessionPanel && agyEnabled -> "CDX"
-        else -> weeklyTag
+    val badgeDisplay = remember(isAgyActive, agyModel, agySnapshot, window, codexFiveHour) {
+        resolveChatQuotaBadgeDisplay(
+            isAntigravity = isAgyActive,
+            activeAgyModelId = agyModel,
+            agySnapshot = agySnapshot,
+            codexWeekly = window,
+            codexFiveHour = codexFiveHour,
+        )
     }
     val badgeAccessibilityLabel = when {
-        sessionPanel && isAgyActive -> agyLabel
-        !sessionPanel && agyEnabled -> "Codex $codexLabel · $agyLabel"
+        !sessionPanel -> description
+        isAgyActive -> agyLabel
         else -> codexLabel
     }
 
-    val color = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.outlineVariant
+    val colors = MaterialTheme.colorScheme
+    val ringColor = when {
+        badgeDisplay.isExhausted -> colors.error
+        badgeDisplay.isLow -> colors.error.copy(alpha = 0.85f)
+        else -> colors.primary
+    }
+    val numberColor = when {
+        badgeDisplay.isExhausted -> colors.error
+        badgeDisplay.isLow -> colors.error
+        else -> colors.onSurface
+    }
+    val track = colors.outlineVariant
+    val cutoutBg = colors.conversationColors().reading
     var usageSheetProvider by remember { mutableStateOf<UsageQuotaProvider?>(null) }
     var infoDeviceId by remember { mutableStateOf<String?>(null) }
     var artifactsThreadId by remember { mutableStateOf<String?>(null) }
     var localhostPreviewOpen by remember { mutableStateOf(false) }
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
     val badge: @Composable () -> Unit = {
-        Box(Modifier.size(36.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-            if (badgePercent == null) {
-                Box(Modifier.size(36.dp).border(BorderStroke(2.dp, track), CircleShape))
-            } else {
-                CircularProgressIndicator(
-                    progress = { badgePercent / 100f }, modifier = Modifier.size(36.dp),
-                    color = color, trackColor = track, strokeWidth = 2.dp, gapSize = 0.dp,
-                )
-            }
-            if (badgePercent != null && badgeTag != null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (!sessionPanel) {
+            Icon(
+                painter = painterResource(LucideR.drawable.lucide_ic_ellipsis),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = colors.onSurface,
+            )
+        } else {
+            val pct = badgeDisplay.percent
+            Box(Modifier.size(40.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    if (pct == null) {
+                        Box(Modifier.size(34.dp).border(BorderStroke(2.dp, track), CircleShape))
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { pct / 100f },
+                            modifier = Modifier.size(34.dp),
+                            color = ringColor,
+                            trackColor = track,
+                            strokeWidth = 2.2.dp,
+                            gapSize = 0.dp,
+                        )
+                    }
                     Text(
-                        text = badgePercent.toString(),
+                        text = pct?.toString() ?: "—",
                         maxLines = 1,
                         softWrap = false,
+                        color = numberColor,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = (11f / fontScale).sp,
-                            lineHeight = (11.5f / fontScale).sp,
+                            fontSize = (12f / fontScale).sp,
+                            lineHeight = (14f / fontScale).sp,
                             fontWeight = FontWeight.SemiBold,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        ),
-                    )
-                    Text(
-                        text = badgeTag,
-                        maxLines = 1,
-                        softWrap = false,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = (7.5f / fontScale).sp,
-                            lineHeight = (8.5f / fontScale).sp,
-                            fontWeight = FontWeight.Medium,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            fontFeatureSettings = "tnum",
                         ),
                     )
                 }
-            } else {
-                Text(
-                    text = badgePercent?.toString() ?: "—",
-                    maxLines = 1,
-                    softWrap = false,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = (12f / fontScale).sp,
-                        lineHeight = (16f / fontScale).sp,
-                    ),
-                )
+                // Corner brand micro-badge with a background-colored halo cutout over the ring.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 1.dp, y = 1.dp)
+                        .size(15.dp)
+                        .clip(CircleShape)
+                        .background(cutoutBg)
+                        .padding(1.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when (badgeDisplay.brand) {
+                        ModelBrand.Gemini -> Icon(
+                            painter = painterResource(R.drawable.ic_model_gemini),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        ModelBrand.Claude -> Icon(
+                            painter = painterResource(R.drawable.ic_model_claude),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        ModelBrand.OpenAi -> Icon(
+                            painter = painterResource(R.drawable.ic_model_openai),
+                            contentDescription = null,
+                            tint = colors.onSurface.copy(alpha = 0.85f),
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -226,11 +311,13 @@ internal fun WeeklyQuotaMoreMenu(
     Box {
         RemodexCircleIconButton(
             onClick = { setExpanded(true) },
-            contentDescription = "$description · $badgeAccessibilityLabel", size = 48.dp, icon = { if (atSource) badge() },
+            contentDescription = if (sessionPanel) "$description · $badgeAccessibilityLabel" else description,
+            size = if (sessionPanel) 48.dp else 40.dp,
+            icon = { if (atSource) badge() },
         )
         val width = if (sessionPanel) {
             val available = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 24.dp
-            val preferred = 286.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+            val preferred = 296.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
             available.coerceIn(48.dp, preferred)
         } else null
         if (transition != null) RemodexAnchoredMenu(transition, onDismiss = { setExpanded(false) }, panelWidth = width, badge = badge) {
@@ -271,65 +358,8 @@ internal fun WeeklyQuotaMoreMenu(
                 )
                 DropdownMenuItem(text = { Text(stringResource(R.string.host_system_info)) }, enabled = deviceId != null,
                     onClick = { infoDeviceId = deviceId; setExpanded(false) })
-            } else {
-                val codexSummary = if (codexDisplayRows.isNotEmpty()) {
-                    codexDisplayRows.filter { it.isAccountPool }.take(2).ifEmpty { codexDisplayRows.take(2) }
-                        .map { codexQuotaRowCompactText(it) }
-                        .joinToString(" · ")
-                } else {
-                    codexLabel
-                }
-                DropdownMenuItem(text = {
-                    Column {
-                        Text("Codex", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            codexSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        window?.resetsAt?.let {
-                            Text(
-                                weeklyQuotaCountdown(it, compact = true),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }, onClick = { openUsage(UsageQuotaProvider.Codex) })
-                if (agyEnabled) {
-                    if (agyGroups.isNotEmpty()) {
-                        agyGroups.forEach { group ->
-                            val groupSummary = agyGroupCompactWindows(group)
-                            val resetAt = group.weeklyBucket?.resetAt ?: group.bindingBucket?.resetAt
-                            DropdownMenuItem(text = {
-                                Column {
-                                    Text(
-                                        text = "Antigravity · ${group.shortLabel}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                    Text(
-                                        text = groupSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (group.isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    resetAt?.let {
-                                        Text(
-                                            weeklyQuotaCountdown(it, compact = true),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }, onClick = { openUsage(UsageQuotaProvider.Antigravity) })
-                        }
-                    } else {
-                        DropdownMenuItem(text = {
-                            Text(stringResource(R.string.agy_quota_unknown))
-                        }, onClick = { openUsage(UsageQuotaProvider.Antigravity) })
-                    }
-                }
+                HorizontalDivider()
             }
-            HorizontalDivider()
             items()
         }
     }

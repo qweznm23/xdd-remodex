@@ -1,5 +1,7 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AssistChip
@@ -8,7 +10,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -112,15 +116,54 @@ internal fun UnifiedComposerModelRuntimeChip(
             },
         ),
         label = {
-            Text(
-                labelText,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    labelText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (showFastModeIcon && !hasCatalogRetryState) {
+                    Icon(
+                        painterResource(LucideR.drawable.lucide_ic_zap),
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         },
-        leadingIcon = if (showFastModeIcon && !hasCatalogRetryState) {
-            { Icon(painterResource(LucideR.drawable.lucide_ic_zap), null, Modifier.size(ComposerFootnoteIconDp)) }
+        leadingIcon = if (!hasCatalogRetryState) {
+            {
+                val selectedModel = runtimeControls.model.selected
+                val brand = remember(selectedModel.id, selectedModel.label) {
+                    resolveModelBrand(selectedModel.id, selectedModel.label)
+                }
+                when (brand) {
+                    ModelBrand.Gemini -> Icon(
+                        painter = painterResource(R.drawable.ic_model_gemini),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    ModelBrand.Claude -> Icon(
+                        painter = painterResource(R.drawable.ic_model_claude),
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    ModelBrand.OpenAi -> Icon(
+                        painter = painterResource(R.drawable.ic_model_openai),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        modifier = Modifier.size(13.5.dp),
+                    )
+                }
+            }
         } else null,
         trailingIcon = {
             Icon(painterResource(LucideR.drawable.lucide_ic_chevron_down), null, Modifier.size(ComposerFootnoteIconDp))

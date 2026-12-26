@@ -194,4 +194,60 @@ class AntigravityRuntimeControlsTest {
         assertTrue(state.derive().canEditText)
         assertTrue(state.copy(threadRunning = false).derive().canSend)
     }
+
+    @Test fun chatQuotaBadgeFollowsSelectedAgyPoolAndCodexTightestWindow() {
+        val snapshot = AntigravityAccountSnapshot(
+            enabled = true,
+            groups = listOf(
+                AntigravityQuotaGroup(
+                    name = "Gemini Models",
+                    buckets = listOf(
+                        AntigravityQuotaBucket(name = "Weekly", remaining = 0.74, resetAt = null, window = "weekly"),
+                        AntigravityQuotaBucket(name = "5h", remaining = 0.93, resetAt = null, window = "5h"),
+                    ),
+                ),
+                AntigravityQuotaGroup(
+                    name = "Claude and GPT models",
+                    buckets = listOf(
+                        AntigravityQuotaBucket(name = "Weekly", remaining = 0.0, resetAt = null, window = "weekly"),
+                        AntigravityQuotaBucket(name = "5h", remaining = 1.0, resetAt = null, window = "5h", disabled = true),
+                    ),
+                ),
+            ),
+        )
+        val geminiBadge = resolveChatQuotaBadgeDisplay(
+            isAntigravity = true,
+            activeAgyModelId = "antigravity/gemini-4-neon-high",
+            agySnapshot = snapshot,
+            codexWeekly = null,
+            codexFiveHour = null,
+        )
+        assertEquals(74, geminiBadge.percent)
+        assertEquals(ModelBrand.Gemini, geminiBadge.brand)
+        assertFalse(geminiBadge.isExhausted)
+        assertFalse(geminiBadge.isLow)
+
+        val claudeBadge = resolveChatQuotaBadgeDisplay(
+            isAntigravity = true,
+            activeAgyModelId = "antigravity/claude-opus-5-5-high",
+            agySnapshot = snapshot,
+            codexWeekly = null,
+            codexFiveHour = null,
+        )
+        assertEquals(0, claudeBadge.percent)
+        assertEquals(ModelBrand.Claude, claudeBadge.brand)
+        assertTrue(claudeBadge.isExhausted)
+
+        val codexBadge = resolveChatQuotaBadgeDisplay(
+            isAntigravity = false,
+            activeAgyModelId = null,
+            agySnapshot = snapshot,
+            codexWeekly = com.remodex.mobile.core.model.CodexRateLimitWindow(usedPercent = 15, windowDurationMins = 10080),
+            codexFiveHour = com.remodex.mobile.core.model.CodexRateLimitWindow(usedPercent = 92, windowDurationMins = 300),
+        )
+        assertEquals(8, codexBadge.percent)
+        assertEquals(ModelBrand.OpenAi, codexBadge.brand)
+        assertTrue(codexBadge.isLow)
+        assertFalse(codexBadge.isExhausted)
+    }
 }

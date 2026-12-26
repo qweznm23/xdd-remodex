@@ -818,7 +818,11 @@ fun SidebarScreen(
                 projectIndexOpen = false
             }
         }
-        if (!searching) SidebarFloatingActionBar(
+        if (!searching) {
+            SidebarQuotaFooterBar(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+            )
+            SidebarFloatingActionBar(
                 terminalEnabled = true,
                 chatEnabled = ready && !worktreeChatBusy,
                 onTerminal = onOpenTerminal,
@@ -831,6 +835,7 @@ fun SidebarScreen(
                 },
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = SidebarFloatingBarBottomPadding),
             )
+        }
         ThreadRenameDialog(
             visible = renameTarget != null,
             initialName = renameTarget?.displayTitle.orEmpty(),
