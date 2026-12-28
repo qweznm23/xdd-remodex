@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -191,7 +192,7 @@ fun SidebarScreen(
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 Log.e("RemodexSidebarPins", "operation=sidebar-pins stage=server-write thread=${thread.id} pinned=$pinned", failure)
-                pinError = failure.message ?: failure.javaClass.name
+                pinError = context.getString(threadActionError(failure))
             } finally { pinBusy = false }
         }
     }
@@ -203,17 +204,17 @@ fun SidebarScreen(
     var worktreeChatError by remember { mutableStateOf<String?>(null) }
     var worktreeGitSyncAlert by remember { mutableStateOf<TurnGitSyncAlert?>(null) }
     var pendingWorktreeChat by remember { mutableStateOf<PendingSidebarWorktreeChat?>(null) }
-    var renameTarget by remember { mutableStateOf<CodexThread?>(null) }
-    var renameBusy by remember { mutableStateOf(false) }
-    var renameError by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember(pinDeviceId) { mutableStateOf<CodexThread?>(null) }
+    var renameBusy by remember(pinDeviceId) { mutableStateOf(false) }
+    var renameError by remember(pinDeviceId) { mutableStateOf<String?>(null) }
     var hostAction by remember(pinDeviceId, ready) { mutableStateOf<PendingThreadAction?>(null) }
-    var deleteLocalTarget by remember { mutableStateOf<CodexThread?>(null) }
+    var deleteLocalTarget by remember(pinDeviceId) { mutableStateOf<CodexThread?>(null) }
     var deleteLocalBusy by remember { mutableStateOf(false) }
     var deleteLocalError by remember { mutableStateOf<String?>(null) }
-    var archiveGroupTarget by remember { mutableStateOf<SidebarThreadGroup?>(null) }
-    var archiveGroupBusy by remember { mutableStateOf(false) }
-    var archiveGroupError by remember { mutableStateOf<String?>(null) }
-    var deleteLocalGroupTarget by remember { mutableStateOf<SidebarThreadGroup?>(null) }
+    var archiveGroupTarget by remember(pinDeviceId) { mutableStateOf<SidebarThreadGroup?>(null) }
+    var archiveGroupBusy by remember(pinDeviceId) { mutableStateOf(false) }
+    var archiveGroupError by remember(pinDeviceId) { mutableStateOf<ArchiveReport?>(null) }
+    var deleteLocalGroupTarget by remember(pinDeviceId) { mutableStateOf<SidebarThreadGroup?>(null) }
     var deleteLocalGroupBusy by remember { mutableStateOf(false) }
     var deleteLocalGroupError by remember { mutableStateOf<String?>(null) }
     var collapsedGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -407,7 +408,11 @@ fun SidebarScreen(
         refreshing = true
         refreshFailure = null
         scope.launch {
-            try { repository.refreshThreads() }
+            try {
+                repository.refreshThreads()
+                readError = null
+                pinError = null
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 Log.e("RemodexSidebar", "operation=refreshThreads stage=refresh_list", e)
@@ -625,7 +630,7 @@ fun SidebarScreen(
                                     null
                                 },
                             onArchiveProjectGroup =
-                                if (group.kind == SidebarThreadGroupKind.Project) {
+                                if (group.kind == SidebarThreadGroupKind.Project && ready && pinDeviceId != null) {
                                     {
                                     archiveGroupTarget = group
                                     archiveGroupError = null
@@ -666,7 +671,7 @@ fun SidebarScreen(
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (failure: Exception) {
                                 Log.e("RemodexSidebarActivity", "operation=mark-read stage=row-selection thread=${thread.id} revision=${receipt.revision}", failure)
-                                readError = failure.message ?: failure.javaClass.name
+                                readError = context.getString(threadActionError(failure))
                             }
                         }
                         scope.launch {
@@ -708,7 +713,7 @@ fun SidebarScreen(
                                         "operation=${if (markUnread) "mark-unread" else "mark-read"} stage=long-press-menu thread=${thread.id} revision=${currentReceipt.revision}",
                                         failure,
                                     )
-                                    readError = failure.message ?: failure.javaClass.name
+                                    readError = context.getString(threadActionError(failure))
                                 }
                             }
                         }
@@ -752,11 +757,12 @@ fun SidebarScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.sidebar_thread_rename)) },
+                                enabled = ready && pinDeviceId != null,
                                 leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                                 onClick = { menu.close(); onRenameThread() },
                             )
                             val canChange = ready && pinDeviceId != null && !isRunning
-                            if (thread.isCodexThread) {
+                            if (thread.supportsHostActions) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.thread_archive)) },
                                     leadingIcon = { Icon(Icons.Outlined.Archive, null) },
@@ -769,7 +775,7 @@ fun SidebarScreen(
                                 leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) },
                                 onClick = { menu.close(); onDeleteThread() },
                             )
-                            if (thread.isCodexThread || thread.id.startsWith("antigravity:")) {
+                            if (thread.supportsHostActions) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.thread_delete_permanently)) },
                                     leadingIcon = { Icon(Icons.Outlined.DeleteForever, null) },
@@ -855,14 +861,17 @@ fun SidebarScreen(
                 renameBusy = true
                 renameError = null
                 scope.launch {
-                    runCatching {
+                    try {
                         repository.renameThread(target.id, newName)
-                    }.onSuccess {
                         renameTarget = null
-                    }.onFailure { e ->
-                        renameError = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        Log.e("RemodexTitle", "operation=thread/name/set", error)
+                        renameError = context.getString(threadActionError(error))
+                    } finally {
+                        renameBusy = false
                     }
-                    renameBusy = false
                 }
             },
         )
@@ -942,41 +951,47 @@ fun SidebarScreen(
                 },
                 title = { Text(stringResource(R.string.sidebar_project_archive_title, group.label)) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.sidebar_project_archive_message))
-                        archiveGroupError?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
+                    Column(
+                        Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (archiveGroupError == null) Text(stringResource(R.string.sidebar_project_archive_message))
+                        archiveGroupError?.let { ArchiveReportContent(it) }
                     }
                 },
                 confirmButton = {
                     DialogConfirmButton(
-                        enabled = !archiveGroupBusy,
+                        enabled = !archiveGroupBusy && (archiveGroupError != null || (ready && pinDeviceId != null)),
                         onClick = {
+                            if (archiveGroupError != null) {
+                                archiveGroupTarget = null
+                                archiveGroupError = null
+                                return@DialogConfirmButton
+                            }
                             archiveGroupBusy = true
                             archiveGroupError = null
+                            val ids = SidebarThreadGrouping.liveThreadIdsForGroup(group, threads)
+                            val titles = threads.associate { it.id to it.displayTitle }
                             scope.launch {
-                                runCatching {
-                                    val ids = SidebarThreadGrouping.liveThreadIdsForGroup(group, threads)
+                                try {
                                     repository.archiveThreadGroup(ids)
-                                }.onSuccess {
                                     archiveGroupTarget = null
-                                }.onFailure { e ->
-                                    if (e is kotlinx.coroutines.CancellationException) throw e
-                                    android.util.Log.e("RemodexArchive", "thread/archive", e)
-                                    archiveGroupError = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    Log.e("RemodexArchive", "operation=thread/archive stage=project", error)
+                                    archiveGroupError = ArchiveReport(error, titles)
+                                } finally {
+                                    archiveGroupBusy = false
                                 }
-                                archiveGroupBusy = false
                             }
                         },
                     ) {
                         Text(
                             text =
-                                if (archiveGroupBusy) {
+                                if (archiveGroupError != null) {
+                                    stringResource(android.R.string.ok)
+                                } else if (archiveGroupBusy) {
                                     stringResource(R.string.sidebar_project_archive_busy)
                                 } else {
                                     stringResource(R.string.sidebar_project_archive_confirm)
@@ -985,7 +1000,7 @@ fun SidebarScreen(
                     }
                 },
                 dismissButton = {
-                    TextButton(
+                    if (archiveGroupError == null) TextButton(
                         enabled = !archiveGroupBusy,
                         onClick = {
                             archiveGroupTarget = null

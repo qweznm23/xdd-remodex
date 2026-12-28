@@ -177,3 +177,89 @@ test('unpin and restore apply even when AGY omits false fields in the verified r
   const {thread} = await runtime.handleRequest({method: 'thread/section/move', params: {threadId, sectionId: null}});
   assert.equal(thread.sectionId, null);
 });
+
+test('phone rename accepts old and new Android fields, preserves exclusions and requires a native writer', async t => {
+  const {createAntigravityRuntime} = require('../src/antigravity-runtime');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-rename-'));
+  const current = row();
+  const writes = [];
+  const options = {
+    stateDir, desktopDataDir: 'antigravity', enableCliSource: true, pollIntervalMs: 0, stepPollIntervalMs: 0,
+    hiddenThreadIds: ['antigravity:desktop:hidden'],
+    readNativeCatalog: async () => normalizeNativeCatalog({trajectorySummaries: {id: current}}),
+  };
+  const runtime = createAntigravityRuntime({...options, writeAnnotations: async (id, patch) => {
+    writes.push([id, patch.title]);
+    Object.assign(current.annotations, patch);
+    return {row: current};
+  }});
+  t.after(async () => { await runtime.shutdown(); fs.rmSync(stateDir, {recursive: true, force: true}); });
+  await runtime.refreshThreadCatalog({force: true});
+  const method = 'thread/name/set', threadId = 'antigravity:desktop:id';
+  for (const key of ['thread_id', 'threadId']) {
+    const request = {method, params: {[key]: threadId, name: key, requireNative: true}};
+    assert(runtime.shouldHandleRequest(request));
+    assert.equal((await runtime.handleRequest(request)).thread.id, threadId);
+    await runtime.refreshThreadCatalog({force: true});
+    assert.equal(runtime.listThreadCatalog().active.find(s => s.id === threadId).title, key);
+  }
+  assert.equal(runtime.shouldHandleRequest({method, params: {thread_id: 'codex'}}), false);
+  await assert.rejects(runtime.handleRequest({method, params: {thread_id: 'antigravity:desktop:hidden', name: 'no'}}),
+    e => e.code === 'SESSION_EXCLUDED' && e.data.notSubmitted);
+  assert.deepEqual(writes, [['id', 'thread_id'], ['id', 'threadId']]);
+  const legacy = source(t, {readNativeCatalog: options.readNativeCatalog}).runtime;
+  await legacy.refreshThreadCatalog({force: true});
+  for (const method of ['thread/name/set', 'thread/archive', 'thread/unarchive', 'thread/section/move']) {
+    await assert.rejects(legacy.handleRequest({method, params: {threadId, requireNative: true, name: 'local'}}),
+      e => e.code === 'UNSUPPORTED_OPERATION' && e.data.notSubmitted);
+  }
+  assert.equal(legacy.listThreadCatalog().active[0].title, 'threadId');
+});
+
+test('confirmed AGY deletion invalidates delayed catalog rows and queued writes for the deleted session', async t => {
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  let started;
+  const entered = new Promise(resolve => { started = resolve; });
+  const events = [];
+  const {runtime, stateDir} = source(t, {
+    readNativeCatalog: async () => normalizeNativeCatalog({trajectorySummaries: {id: row()}}),
+    deleteNativeSession: async () => { started(); await gate; return {deleted: true}; },
+    onNotification: msg => events.push(msg.method),
+  });
+  await runtime.refreshThreadCatalog();
+  const threadId = runtime.listThreadCatalog().active[0].id;
+  const deletion = runtime.handleRequest({method: 'thread/delete', params: {threadId}});
+  await entered;
+  const delayed = runtime.refreshThreadCatalog({force: true});
+  const rename = runtime.handleRequest({method: 'thread/name/set', params: {threadId, name: 'late'}});
+  finish();
+  await deletion;
+  await delayed;
+  await assert.rejects(rename, e => e.code === 'UNKNOWN_SESSION' && e.data.notSubmitted);
+  assert.deepEqual(runtime.listThreadCatalog(), {active: [], archived: []});
+  assert(!fs.readdirSync(stateDir).some(f => f.endsWith('.json')));
+  assert.equal(events.filter(e => e === 'thread/deleted').length, 1);
+});
+
+test('AGY delete checks a unique owner and idle state, verifies removal and preserves read errors', async () => {
+  const {createNativeSessionDeleter} = require('../src/antigravity-native-catalog');
+  let writes = 0;
+  const make = extra => createNativeSessionDeleter({
+    getOwners: async () => [{}], deleteCascade: async () => { writes++; },
+    read: async () => ({trajectorySummaries: {id: row()}}), ...extra,
+  });
+  await assert.rejects(make({getOwners: async () => [{}, {}]})('id'),
+    e => e.code === 'AMBIGUOUS_DESKTOP_OWNER' && e.data.notSubmitted);
+  await assert.rejects(make({read: async () => ({trajectorySummaries: {id: {status: 'CASCADE_RUN_STATUS_RUNNING'}}})})('id'),
+    e => e.code === 'SESSION_BUSY' && e.stage.endsWith('/preflight') && e.data.notSubmitted);
+  assert.equal(writes, 0);
+  await assert.rejects(make({})('id'), e => e.code === 'DELETE_UNCONFIRMED' && e.data.outcomeUnknown);
+  const error = Object.assign(new Error('denied'), {code: 403});
+  await assert.rejects(make({read: async () => {
+    if (writes === 2) throw error;
+    return {trajectorySummaries: {id: row()}};
+  }})('id'), e => e.code === 'DELETE_UNCONFIRMED' && e.stage.endsWith('/verify') &&
+    e.cause === error && e.cause.code === 403 && !!e.cause.stack);
+  assert.equal(writes, 2);
+});

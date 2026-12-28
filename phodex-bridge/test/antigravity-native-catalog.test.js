@@ -1091,6 +1091,7 @@ test('deleteOwnerCascade and forkOwnerConversation send native Connect payloads 
   const mutations = [];
   const deleter = createNativeSessionDeleter({
     getOwners: async () => [owner],
+    read: async () => mutations.length ? {} : {trajectorySummaries: {'cascade-1': {status: 'CASCADE_RUN_STATUS_IDLE'}}},
     onMutation: id => mutations.push(`del:${id}`),
   });
   const forker = createNativeSessionForker({

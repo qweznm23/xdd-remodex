@@ -1,6 +1,7 @@
 package com.remodex.mobile.ui.sidebar
 
 import android.util.Log
+import com.remodex.mobile.core.error.CodexServiceError
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
@@ -20,12 +21,58 @@ import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.data.ThreadHostAction
 import com.remodex.mobile.services.ThreadBusyException
+import com.remodex.mobile.services.ProjectArchiveFailure
 import com.remodex.mobile.ui.shared.DialogConfirmButton
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal data class PendingThreadAction(val thread: CodexThread, val action: ThreadHostAction)
+
+internal data class ArchiveReport(val error: Exception, val titles: Map<String, String>)
+
+@Composable
+internal fun ArchiveReportContent(report: ArchiveReport) {
+    val partial = report.error as? ProjectArchiveFailure
+    if (partial != null) {
+        Text(
+            stringResource(R.string.archive_group_unknown, report.titles[partial.unconfirmed] ?: partial.unconfirmed),
+            style = MaterialTheme.typography.titleSmall,
+        )
+    }
+    Text(
+        stringResource(threadActionError(partial?.cause ?: report.error)),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+    )
+    if (partial == null) return
+    for ((label, ids) in listOf(R.string.archive_group_done to partial.confirmed,
+        R.string.archive_group_remaining to partial.remaining)) {
+        if (ids.isEmpty()) continue
+        Text(stringResource(label, ids.size), style = MaterialTheme.typography.labelLarge)
+        Text(
+            ids.joinToString("\n") { "• " + (report.titles[it] ?: it) },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+internal fun threadActionError(error: Throwable): Int {
+    val rpc = (error as? CodexServiceError.RpcFailure)?.rpcError
+    val code = rpc?.data?.objectValue?.get("errorCode")?.stringValue
+    return when {
+        error is ThreadBusyException || code == "SESSION_BUSY" -> R.string.thread_action_running
+        error is CodexServiceError.Disconnected || code == "NATIVE_OFFLINE" ||
+            code == "NATIVE_OWNER_UNAVAILABLE" -> R.string.thread_action_offline
+        code == "UNSUPPORTED_OPERATION" || rpc?.code == -32601 -> R.string.thread_action_unsupported
+        code == "AMBIGUOUS_DESKTOP_OWNER" -> R.string.thread_action_owner
+        code == "READ_STATE_CONFLICT" -> R.string.thread_action_stale
+        code == "UNKNOWN_SESSION" || code == "NATIVE_SESSION_NOT_FOUND" ||
+            error is CodexServiceError.ThreadRemovedOnServer -> R.string.thread_action_missing
+        else -> R.string.thread_action_failed
+    }
+}
 
 @Composable
 internal fun ThreadActionDialog(
@@ -65,7 +112,7 @@ internal fun ThreadActionDialog(
                             throw cancel
                         } catch (failure: Exception) {
                             Log.e("RemodexThread", "operation=${pending.action.method}", failure)
-                            error = if (failure is ThreadBusyException) R.string.thread_action_running else R.string.thread_action_failed
+                            error = threadActionError(failure)
                         } finally {
                             busy = false
                         }

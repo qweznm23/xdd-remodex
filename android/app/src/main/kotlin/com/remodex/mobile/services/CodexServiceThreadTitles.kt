@@ -22,18 +22,21 @@ internal suspend fun CodexService.renameThreadInternal(
     // The cached thread row is enough for offline display. A second, permanent
     // local override would mask every subsequent rename from another client.
     val generation = connectionGeneration
-    sendThreadNameSetRpc(tid, trimmedName)
-    if (generation != connectionGeneration) return
-    publishThreads(
-        upsertThreadTitle(
-            list = _threads.value,
-            threadId = tid,
-            title = trimmedName,
-            createIfMissing = true,
-        ),
-    )
-
-    scope.launch { runCatching { refreshThreadsInternal(expectedGeneration = generation) } }
+    val original = _threads.value.firstOrNull { it.id == tid }
+    val confirmedName = sendThreadNameSetRpc(tid, trimmedName)
+    if (generation != connectionGeneration) throw CodexServiceError.Disconnected
+    // A newer desktop rename or deletion may arrive while awaiting this receipt.
+    val current = _threads.value.firstOrNull { it.id == tid }
+    if (current != null && current.name == original?.name && current.title == original?.title) {
+        publishThreads(sortThreadsForBridge(_threads.value.map {
+            if (it.id == tid) it.copy(title = confirmedName, name = confirmedName) else it
+        }))
+    }
+    scope.launch {
+        try { refreshThreadsInternal(expectedGeneration = generation) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (failure: Exception) { android.util.Log.w("RemodexTitle", "stage=refresh-after-rename", failure) }
+    }
 }
 
 internal suspend fun CodexService.renameThreadForRepository(
@@ -222,42 +225,31 @@ private suspend fun CodexService.generatedThreadTitleOrNull(
 private suspend fun CodexService.sendThreadNameSetRpc(
     threadId: String,
     name: String,
-) {
-    sendRequestImpl(
+): String {
+    val response = sendRequestImpl(
         "thread/name/set",
         JSONValue.Obj(
             mapOf(
-                "thread_id" to JSONValue.Str(threadId),
+                "threadId" to JSONValue.Str(threadId),
+                *nativeAnnotationRequirement(threadId),
                 "name" to JSONValue.Str(name),
             ),
         ),
     )
+    response.error?.let { throw CodexServiceError.RpcFailure(it) }
+    val result = response.result?.objectValue
+    if (!threadId.startsWith("antigravity:")) return result?.get("name")?.stringValue ?: name
+    val row = result?.get("thread")?.objectValue
+    if (row?.get("id")?.stringValue != threadId)
+        throw CodexServiceError.InvalidResponse("Mismatched AGY rename receipt")
+    return row["name"]?.stringValue ?: row["title"]?.stringValue
+        ?: throw CodexServiceError.InvalidResponse("Missing AGY title")
 }
 
 private fun CodexService.hasExistingUserChatMessage(threadId: String): Boolean =
     messageTimelineStore.messagesByThread.value[threadId].orEmpty().any { message ->
         message.role == CodexMessageRole.user && message.kind == CodexMessageKind.chat
     }
-
-private fun upsertThreadTitle(
-    list: List<CodexThread>,
-    threadId: String,
-    title: String,
-    createIfMissing: Boolean,
-): List<CodexThread> {
-    val idx = list.indexOfFirst { it.id == threadId }
-    val next =
-        if (idx >= 0) {
-            list.mapIndexed { i, thread ->
-                if (i == idx) thread.copy(title = title, name = title) else thread
-            }
-        } else if (createIfMissing) {
-            list + CodexThread(id = threadId, title = title, name = title)
-        } else {
-            list
-        }
-    return sortThreadsForBridge(next)
-}
 
 private fun normalizedAutomaticTitleComparisonValue(value: String): String =
     value.trim().lowercase()

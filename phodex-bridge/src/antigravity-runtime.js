@@ -628,6 +628,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   let agentStateStreamUnsupported = false;
   let lastPollFailure, stepPollInFlight = false;
   let catalogRefresh, catalogRefreshedAt = 0;
+  // Only the currently outstanding read can still contain a pre-delete row.
+  let deletedDuringRefresh = null;
   let storageRead = false, storageFailure, shuttingDown = false;
   const emit = (method, params, id) => onNotification({method, params, ...(id == null ? {} : {id})});
   const handlesThreadId = id => typeof id === 'string' && id.startsWith(idPrefix);
@@ -1608,6 +1610,34 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     updateStepPollerCadence();
     syncActiveAgentStateStreams().catch(() => {});
   }
+  function removeDeletedSession(s) {
+    const id = s.id;
+    deletedDuringRefresh?.add(id);
+    if (summaryIndex) delete summaryIndex[s.nativeId];
+    syncDesktopApprovals(id, null);
+    closeAgentStateStream(id);
+    const existingClient = connections.get(id);
+    connections.delete(id);
+    loaded.delete(id);
+    if (existingClient) {
+      closeClient(existingClient).catch(() => {});
+    }
+    sessions.delete(id);
+    nativeStates.delete(id);
+    desktopMirrors.delete(id);
+    finalizedMirrors.delete(id);
+    settledIdleSignatures.delete(id);
+    runningTaskSignatures.delete(id);
+    replays.delete(id);
+    pendingDesktopCancels.delete(id);
+    predictor.invalidate(id);
+    try {
+      unpersist(s);
+    } catch (cleanupError) {
+      onError(cleanupError);
+    }
+    emit('thread/deleted', {threadId: id});
+  }
   function closeSummaryStream({clearReconnect = true} = {}) {
     if (summaryRefreshDebounce) { clearTimeout(summaryRefreshDebounce); summaryRefreshDebounce = null; }
     if (clearReconnect && summaryReconnectTimer) { clearTimeout(summaryReconnectTimer); summaryReconnectTimer = null; }
@@ -1661,7 +1691,17 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           return;
         }
         Object.assign(summaryIndex, updates);
-        for (const id of deletes) delete summaryIndex[id];
+        for (const nativeId of deletes) {
+          delete summaryIndex[nativeId];
+          const id = idPrefix + nativeId;
+          // An explicit native deletion is authoritative. Missing rows on a
+          // partial/offline read never imply deletion.
+          serial(id, () => {
+            const s = sessions.get(id);
+            if (s && stream === summaryStream && !Object.hasOwn(summaryIndex, nativeId) &&
+                !active.has(id) && !s.queued?.length) removeDeletedSession(s);
+          }).catch(onError);
+        }
         ready();
         scheduleStreamRefresh();
       },
@@ -1837,6 +1877,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     if (!enabled || !discover || shuttingDown) return;
     if (catalogRefresh) return catalogRefresh;
     if (!force && Date.now() - catalogRefreshedAt < 2000) return;
+    const deleted = new Set();
+    deletedDuringRefresh = deleted;
     catalogRefresh = (async () => {
       // The official process caches summaries and trajectories. A fresh reader is
       // essential to observe changes from the desktop without stopping phone turns.
@@ -1893,6 +1935,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       }
       for (const row of rows) await serial(idPrefix + row.sessionId, async () => {
         const id = idPrefix + row.sessionId, old = sessions.get(id);
+        if (deleted.has(id)) return;
         if (active.has(id)) return; // A catalog snapshot must never overwrite an ongoing phone turn.
         const priorStatus = old ? thread(old).status.type : null;
         const priorRecency = old ? thread(old).recencyAt : null;
@@ -2056,7 +2099,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         emit('thread/status/changed', {threadId: id, status: {type: 'notLoaded'}, diagnostic: diagnostic(error)});
       }
       throw error;
-    }).finally(() => { catalogRefresh = null; });
+    }).finally(() => { catalogRefresh = null; deletedDuringRefresh = null; });
     return catalogRefresh;
   }
   function desktopStepsToTurns(threadId, steps, cwd, options = {}) {
@@ -3400,14 +3443,14 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     if (method === 'thread/generateTitle' && !id) return {title: agyTitleSeed(params.message)};
     const forceRefresh = params.forceRefresh === true;
     const isCursorPage = ['thread/items/list', 'thread/turns/list'].includes(method) && params.cursor != null;
-    const needsFreshCatalog = forceRefresh || (
+    const needsFreshCatalog = forceRefresh || ['thread/delete', 'thread/archive', 'thread/unarchive'].includes(method) || (
       !isCursorPage && (
         ['thread/items/list', 'thread/turns/list'].includes(method) ||
         (['thread/read', 'thread/resume'].includes(method) &&
           (nativeStates.get(id)?.type === 'active' || sessions.get(id)?.historyVersion == null))
       )
     );
-    if (['thread/read', 'thread/resume', 'thread/items/list', 'thread/turns/list', 'turn/start', 'thread/settings/update', 'thread/archive', 'thread/delete', 'thread/fork', 'thread/revert'].includes(method) && !active.has(id)) {
+    if (['thread/read', 'thread/resume', 'thread/items/list', 'thread/turns/list', 'turn/start', 'thread/settings/update', 'thread/archive', 'thread/unarchive', 'thread/delete', 'thread/fork', 'thread/revert'].includes(method) && !active.has(id)) {
       await refreshThreadCatalog({force: needsFreshCatalog});
     }
     if (method === 'composer/prediction/read' && !active.has(id)) {
@@ -3569,6 +3612,13 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       return task;
     }
     return serial(id, async () => {
+      if (sessions.get(id) !== s) throw acpError('UNKNOWN_SESSION', 'Antigravity session changed before submission',
+        method, undefined, {threadId: id, notSubmitted: true});
+      if (!writeAnnotations && (params.requireNative || method === 'thread/readState/update') &&
+          ['thread/name/set', 'thread/archive', 'thread/unarchive', 'thread/section/move', 'thread/readState/update'].includes(method)) {
+        throw acpError('UNSUPPORTED_OPERATION', 'Native AGY conversation annotations are unavailable',
+          method, undefined, {threadId: id, notSubmitted: true});
+      }
       if (method === 'remodex/queue/add') {
         promptBlocks(params.input);
         s.queued ||= [];
@@ -3739,29 +3789,18 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         if (!deleteNativeSession) {
           throw acpError('UNSUPPORTED_OPERATION', 'Deleting Antigravity chats requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
         }
-        await deleteNativeSession(s.nativeId);
-        closeAgentStateStream(id);
-        const existingClient = connections.get(id);
-        connections.delete(id);
-        loaded.delete(id);
-        if (existingClient) {
-          closeClient(existingClient).catch(() => {});
+        if (s.queued?.length) throw acpError('SESSION_BUSY', 'This chat has queued messages', method,
+          undefined, {threadId: id, notSubmitted: true});
+        const receipt = await deleteNativeSession(s.nativeId);
+        if (receipt?.deleted !== true) throw acpError('DELETE_UNCONFIRMED', 'Missing AGY deletion confirmation',
+          method, undefined, {threadId: id, outcomeUnknown: true});
+        // The existing Jetbox subscription can keep the old summary indefinitely.
+        // Drop its generation as well as any in-flight catalog snapshot.
+        if (summaryStream) {
+          closeSummaryStream();
+          scheduleStreamRefresh();
         }
-        sessions.delete(id);
-        nativeStates.delete(id);
-        desktopMirrors.delete(id);
-        finalizedMirrors.delete(id);
-        settledIdleSignatures.delete(id);
-        runningTaskSignatures.delete(id);
-        replays.delete(id);
-        pendingDesktopCancels.delete(id);
-        predictor.invalidate(id);
-        try {
-          unpersist(s);
-        } catch (cleanupError) {
-          onError(cleanupError);
-        }
-        emit('thread/deleted', {threadId: id});
+        removeDeletedSession(s);
         return {deleted: true, threadId: id};
       }
       if (method === 'thread/fork') {
@@ -3975,6 +4014,13 @@ function createAntigravityRuntime(options = {}) {
   const cli = includeCliSource ? createAntigravitySource(sourceOptions) : null;
   const sources = [...(cli ? [cli] : []), ...(desktop ? [desktop] : [])];
   const primary = desktop || cli;
+  // Older Android releases use thread_id. Resolve it before choosing a
+  // runtime or checking exclusions, and leave unrelated RPCs untouched.
+  function normalizeRename(request) {
+    const params = request?.params;
+    if (request?.method !== 'thread/name/set' || params?.threadId || !params?.thread_id) return request;
+    return {...request, params: {...params, threadId: params.thread_id}};
+  }
   const owner = request => {
     const id = request?.params?.threadId || request?.params?.id || request?.params?.conversationId;
     if (desktop?.handlesThreadId(id)) return desktop;
@@ -3985,8 +4031,9 @@ function createAntigravityRuntime(options = {}) {
   };
   return {
     handlesThreadId: id => sources.some(s => s.handlesThreadId(id)),
-    shouldHandleRequest: req => sources.some(s => s.shouldHandleRequest(req)),
+    shouldHandleRequest: req => sources.some(s => s.shouldHandleRequest(normalizeRename(req))),
     async handleRequest(request) {
+      request = normalizeRename(request);
       const id = request?.params?.threadId || request?.params?.id || request?.params?.conversationId;
       if (hidden.has(id)) throw acpError('SESSION_EXCLUDED', 'This Antigravity session is excluded from mobile synchronization', request.method, undefined, {threadId: id, notSubmitted: true});
       if (request?.method === 'remodex/antigravity/account/read') {

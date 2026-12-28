@@ -49,7 +49,7 @@ android {
         minSdk = 26
         targetSdk = 36
 
-        versionCode = 281
+        versionCode = 282
         versionName = "0.1.7"
         buildConfigField("boolean", "BUNDLED_FONT_PAIR", (bundledFontAssets != null).toString())
         buildConfigField("boolean", "BETA_ENABLED", betaEnabled.toString())
@@ -75,10 +75,10 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-ws-fix264"
+            versionNameSuffix = "-ws-fix265"
         }
         release {
-            versionNameSuffix = "-ws-fix264"
+            versionNameSuffix = "-ws-fix265"
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true

@@ -48,7 +48,7 @@ internal suspend fun CodexService.requestThreadAction(
     fun checkTarget() {
         checkHost()
         val row = _threads.value.firstOrNull { it.id == threadId } ?: throw CodexServiceError.ThreadRemovedOnServer
-        if (threadId.isBlank() || !row.isCodexThread ||
+        if (threadId.isBlank() || !row.supportsHostActions ||
             (action == ThreadHostAction.Archive && row.syncState != CodexThreadSyncState.live)
         ) throw CodexServiceError.InvalidInput("Invalid thread for ${action.method}")
         if (row.runtimeStatus == ThreadRuntimeStatus.Active || threadId in _runningTurnIdByThread.value ||
@@ -75,7 +75,15 @@ internal suspend fun CodexService.requestThreadAction(
         val status = ThreadRuntimeStatus.decode(row["status"]) ?: throw CodexServiceError.InvalidResponse("Missing thread status")
         if (status == ThreadRuntimeStatus.Active) throw ThreadBusyException()
     }
-    rpc(action.method, target)
+    val receipt = rpc(action.method, if (action == ThreadHostAction.Archive)
+        target + nativeAnnotationRequirement(threadId) else target)
+    if (action == ThreadHostAction.Delete && threadId.startsWith("antigravity:") &&
+        (receipt["deleted"]?.boolValue != true || receipt["threadId"]?.stringValue != threadId)
+    ) throw CodexServiceError.InvalidResponse("AGY did not confirm deletion of the requested thread")
 }
+
+// Older ACP bridges could acknowledge an edit that only changed their cache.
+internal fun nativeAnnotationRequirement(threadId: String): Array<Pair<String, JSONValue>> =
+    if (threadId.startsWith("antigravity:")) arrayOf("requireNative" to JSONValue.Bool(true)) else emptyArray()
 
 internal class ThreadBusyException : Exception("Thread is running")

@@ -37,6 +37,10 @@ data class CodexThread(
     val waitingOnUserInput: Boolean = false,
     val runtimeSettings: Map<String, JSONValue>? = null,
 ) {
+    val supportsHostActions: Boolean
+        get() = id.isNotBlank() && (isCodexThread ||
+            (id.startsWith("antigravity:") && id.substringAfter("antigravity:").removePrefix("desktop:").isNotBlank()))
+
     val isCodexThread: Boolean
         get() = !id.startsWith("opencode:") && !id.startsWith("antigravity:")
 

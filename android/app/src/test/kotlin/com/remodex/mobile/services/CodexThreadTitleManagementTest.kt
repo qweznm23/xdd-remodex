@@ -100,16 +100,18 @@ class CodexThreadTitleManagementTest {
         val unsafe = type.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val service = type.getMethod("allocateInstance", Class::class.java)
             .invoke(unsafe, CodexService::class.java) as CodexService
-        val rows = MutableStateFlow(listOf(CodexThread(id = "t", name = "Desktop")))
+        val rows = MutableStateFlow(listOf(CodexThread(id = "antigravity:desktop:t", name = "Desktop")))
         service.setReplayTestField("_threads", rows)
         val failure = java.io.IOException("rename rejected")
         service.testRpcRequestHandler = { method, params ->
             assertEquals("thread/name/set", method)
             assertEquals("Phone", params?.objectValue?.get("name")?.stringValue)
+            assertEquals("antigravity:desktop:t", params?.objectValue?.get("threadId")?.stringValue)
+            assertEquals(true, params?.objectValue?.get("requireNative")?.boolValue)
             assertEquals("Desktop", rows.value.single().name)
             throw failure
         }
-        assertSame(failure, assertFailsWith<java.io.IOException> { service.renameThreadInternal("t", " Phone ") })
+        assertSame(failure, assertFailsWith<java.io.IOException> { service.renameThreadInternal("antigravity:desktop:t", " Phone ") })
         assertEquals("Desktop", rows.value.single().name)
     }
 

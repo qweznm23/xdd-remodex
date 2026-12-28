@@ -1692,7 +1692,8 @@ function deleteOwnerCascade(owner, cascadeId, {timeoutMs = 10000} = {}) {
 
 function createNativeSessionDeleter({appDataDir = 'antigravity-cli', home = os.homedir(),
   daemonDir = path.join(home, '.gemini', appDataDir, 'daemon'), isAlive = pid => process.kill(pid, 0),
-  deleteCascade = deleteOwnerCascade, timeoutMs = 10000, getOwners, onMutation} = {}) {
+  deleteCascade = deleteOwnerCascade, timeoutMs = 10000, getOwners, onMutation,
+  read = readOwner, load = loadOwnerTrajectory} = {}) {
   return async sessionId => {
     const owners = getOwners
       ? await getOwners({allowStartPrivate: true, sessionId, forWrite: true})
@@ -1701,9 +1702,40 @@ function createNativeSessionDeleter({appDataDir = 'antigravity-cli', home = os.h
       throw acpError('NATIVE_OWNER_UNAVAILABLE', 'No Antigravity language_server is available to delete this chat',
         `${DELETE_STAGE}/discover`, undefined, {sessionId, notSubmitted: true});
     }
+    if (owners.length !== 1) throw acpError('AMBIGUOUS_DESKTOP_OWNER', 'Cannot choose one AGY owner for deletion',
+      DELETE_STAGE + '/discover', undefined, {sessionId, notSubmitted: true});
     const target = owners[0];
+    const get = async () => {
+      const data = await read(target);
+      // Proto JSON can omit an empty summary map when deleting the last chat.
+      if (!data || typeof data !== 'object' || Array.isArray(data) ||
+          (Object.keys(data).length && (!data.trajectorySummaries || typeof data.trajectorySummaries !== 'object' ||
+            Array.isArray(data.trajectorySummaries)))) {
+        throw acpError('PROTOCOL_ERROR', 'Invalid AGY trajectory response', DELETE_STAGE + '/read', undefined, {sessionId});
+      }
+      return data.trajectorySummaries?.[sessionId];
+    };
+    let row = await get();
+    if (!row) {
+      await load(target, sessionId);
+      row = await get();
+    }
+    if (!row) throw acpError('NATIVE_SESSION_NOT_FOUND', 'AGY could not load this conversation',
+      DELETE_STAGE + '/load', undefined, {sessionId, notSubmitted: true});
+    if (nativeStatus(row.status) !== 'idle') throw acpError(
+      nativeStatus(row.status) === 'active' ? 'SESSION_BUSY' : 'UNKNOWN_SESSION_STATUS',
+      'AGY did not confirm the conversation is idle', DELETE_STAGE + '/preflight', undefined,
+      {sessionId, status: row.status, notSubmitted: true});
     await deleteCascade(target, sessionId, {timeoutMs});
     onMutation?.(sessionId, target);
+    let remaining;
+    try { remaining = await get(); }
+    catch (cause) {
+      throw acpError('DELETE_UNCONFIRMED', 'Cannot verify AGY deletion', DELETE_STAGE + '/verify', cause,
+        {sessionId, outcomeUnknown: true});
+    }
+    if (remaining) throw acpError('DELETE_UNCONFIRMED', 'AGY still lists the deleted conversation',
+      DELETE_STAGE + '/verify', undefined, {sessionId, outcomeUnknown: true});
     return {deleted: true};
   };
 }

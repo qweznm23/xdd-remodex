@@ -101,17 +101,71 @@ class ThreadHostActionTest {
         assertEquals(listOf("thread/read", "thread/read"), calls)
     }
 
-    @Test fun staleDeviceAndNonCodexTargetsNeverSend() = runTest {
+    @Test fun staleDeviceAndUnsupportedTargetsNeverSend() = runTest {
         assertFailsWith<CodexServiceError.Disconnected> {
             service.requestThreadAction("target", "wrong", ThreadHostAction.Delete, 0L)
         }
-        for (id in listOf("antigravity:other", "opencode:other")) {
+        for (id in listOf("antigravity:", "antigravity:desktop:", "opencode:other")) {
             service._threads.value = listOf(CodexThread(id))
             assertFailsWith<CodexServiceError.InvalidInput> {
                 service.requestThreadAction(id, "host", ThreadHostAction.Delete, 0L)
             }
         }
         assertEquals(emptyList(), calls)
+    }
+
+    @Test fun agyDesktopAndCliArchiveAndDeleteUseGuardedHostCalls() = runTest {
+        for (id in listOf("antigravity:desktop:a", "antigravity:b")) {
+            calls.clear()
+            service._threads.value = listOf(CodexThread(id))
+            service.testRpcRequestHandler = { method, params ->
+                calls.add(method)
+                assertEquals(id, params?.objectValue?.get("threadId")?.stringValue)
+                when (method) {
+                    "thread/read" -> metadata(id)
+                    "thread/archive" -> {
+                        assertEquals(true, params?.objectValue?.get("requireNative")?.boolValue)
+                        RPCMessage(result = JSONValue.Obj(emptyMap()))
+                    }
+                    else -> RPCMessage(result = JSONValue.Obj(mapOf(
+                        "deleted" to JSONValue.Bool(true), "threadId" to JSONValue.Str(id),
+                    )))
+                }
+            }
+            service.requestThreadAction(id, "host", ThreadHostAction.Archive, 0L)
+            service.requestThreadAction(id, "host", ThreadHostAction.Delete, 0L)
+            assertEquals(listOf("thread/archive", "thread/read", "thread/delete"), calls)
+        }
+    }
+
+    @Test fun agyWrongDeletionReceiptDoesNotRemoveConversation() = runTest {
+        val id = "antigravity:desktop:a"
+        service._threads.value = listOf(CodexThread(id))
+        service.testRpcRequestHandler = { method, _ ->
+            if (method == "thread/read") metadata(id) else RPCMessage(result = JSONValue.Obj(mapOf(
+                "deleted" to JSONValue.Bool(true), "threadId" to JSONValue.Str("another"),
+            )))
+        }
+        assertFailsWith<CodexServiceError.InvalidResponse> {
+            service.requestThreadAction(id, "host", ThreadHostAction.Delete, 0L)
+        }
+        assertEquals(id, service._threads.value.single().id)
+    }
+
+    @Test fun projectArchiveStopsOnUnconfirmedOperationAndPreservesErrorAndCancellation() = runTest {
+        val failure = CodexServiceError.RpcFailure(RPCError(-32000, "permission denied"))
+        val result = assertFailsWith<ProjectArchiveFailure> {
+            archiveProjectThreads(listOf("a", "a", "antigravity:desktop:b", "c")) { id ->
+                calls.add(id)
+                if (id != "a") throw failure
+            }
+        }
+        assertSame(failure, result.cause)
+        assertEquals(listOf("a", "antigravity:desktop:b"), calls)
+        assertEquals(listOf("a"), result.confirmed)
+        assertEquals("antigravity:desktop:b", result.unconfirmed)
+        assertEquals(listOf("c"), result.remaining)
+        assertFailsWith<CancellationException> { archiveProjectThreads(listOf("a")) { throw CancellationException() } }
     }
 
     @Test fun timeoutAtDeleteDoesNotRetryAnUnconfirmedOperation() = runTest {

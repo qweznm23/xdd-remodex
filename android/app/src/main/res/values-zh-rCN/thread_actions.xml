@@ -9,4 +9,12 @@
     <string name="thread_deleting">正在删除…</string>
     <string name="thread_action_running">请等待当前任务结束。</string>
     <string name="thread_action_failed">未能确认操作结果，请刷新会话列表后核对。</string>
+    <string name="thread_action_offline">电脑端服务未连接，请重连后刷新列表。</string>
+    <string name="thread_action_unsupported">当前服务不支持此操作，请检查桥接和桌面端版本。</string>
+    <string name="thread_action_owner">发现多个 Gemini 服务，请检查桌面端正在使用的实例。</string>
+    <string name="thread_action_stale">会话已发生变化，请刷新列表后重试。</string>
+    <string name="thread_action_missing">电脑上未找到此会话，请刷新列表。</string>
+    <string name="archive_group_done">已归档（%1$d）</string>
+    <string name="archive_group_unknown">未确认 · %1$s</string>
+    <string name="archive_group_remaining">尚未尝试（%1$d）</string>
 </resources>

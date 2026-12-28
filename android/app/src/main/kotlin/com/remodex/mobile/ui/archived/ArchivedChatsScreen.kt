@@ -133,7 +133,7 @@ fun ArchivedChatsScreen(
                                     scope.launch { repository.setActiveThreadId(thread.id) }
                                 },
                             )
-                            IconButton(enabled = busy == null, onClick = {
+                            IconButton(enabled = ready && deviceId != null && busy == null && !running, onClick = {
                                 if (busy != null) return@IconButton
                                 busy = thread.id
                                 scope.launch {
@@ -148,7 +148,7 @@ fun ArchivedChatsScreen(
                                     } finally { busy = null }
                                 }
                             }) { Icon(painterResource(LucideR.drawable.lucide_ic_archive_restore), stringResource(R.string.thread_unarchive)) }
-                            if (thread.isCodexThread) {
+                            if (thread.supportsHostActions) {
                                 IconButton(
                                     enabled = ready && deviceId != null && busy == null && !running,
                                     onClick = { pendingDelete = PendingThreadAction(thread, ThreadHostAction.Delete) },

@@ -309,7 +309,7 @@ interface CodexRepository {
 
     suspend fun unarchiveThread(threadId: String): Unit = throw UnsupportedOperationException("thread/unarchive")
 
-    /** Archives every root thread in a sidebar project group so the folder disappears from the live list. */
+    /** Archives the selected project threads and reports partial completion on failure. */
     suspend fun archiveThreadGroup(threadIds: List<String>): List<String> =
         throw UnsupportedOperationException("archiveThreadGroup is not implemented by this repository")
 

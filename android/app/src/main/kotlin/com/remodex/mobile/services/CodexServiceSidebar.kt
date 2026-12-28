@@ -36,6 +36,7 @@ internal suspend fun CodexService.setCodexThreadPinned(threadId: String, deviceI
     val section = sidebarActivity.value.takeIf { it.deviceId == deviceId }?.pinnedSectionId
         ?: throw CodexServiceError.InvalidResponse("Codex Pinned section is unavailable; refresh the thread list")
     sendRequestImpl("thread/section/move", JSONValue.Obj(mapOf(
+        *nativeAnnotationRequirement(threadId),
         "threadId" to JSONValue.Str(threadId), "sectionId" to if (pinned) JSONValue.Str(section) else JSONValue.Null,
     )))
     if (deviceId == resolvedMacScopedPersistenceDeviceId()) refreshThreadsInternal()

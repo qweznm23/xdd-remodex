@@ -9,4 +9,12 @@
     <string name="thread_deleting">Deleting…</string>
     <string name="thread_action_running">Wait until the current turn finishes.</string>
     <string name="thread_action_failed">Could not confirm the operation. Refresh the conversation list and check again.</string>
+    <string name="thread_action_offline">The paired service is offline. Reconnect and refresh the list.</string>
+    <string name="thread_action_unsupported">This service does not support the requested operation. Check the bridge and desktop versions.</string>
+    <string name="thread_action_owner">Multiple Gemini services found. Check the active desktop instance.</string>
+    <string name="thread_action_stale">The conversation has changed. Refresh the list and try again.</string>
+    <string name="thread_action_missing">Conversation not found on the computer. Refresh the list.</string>
+    <string name="archive_group_done">Archived (%1$d)</string>
+    <string name="archive_group_unknown">Not confirmed · %1$s</string>
+    <string name="archive_group_remaining">Not attempted (%1$d)</string>
 </resources>

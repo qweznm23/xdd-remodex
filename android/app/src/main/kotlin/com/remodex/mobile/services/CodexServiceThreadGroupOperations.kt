@@ -1,9 +1,10 @@
 package com.remodex.mobile.services
 
 import com.remodex.mobile.core.error.CodexServiceError
-import com.remodex.mobile.core.model.CodexThread
+import com.remodex.mobile.data.ThreadHostAction
 import com.remodex.mobile.core.model.CodexThreadSyncState
 import com.remodex.mobile.core.model.JSONValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,12 +23,41 @@ internal suspend fun CodexService.deleteLocalThreadGroupForRepository(threadIds:
         deleteLocalThreadGroupInternal(threadIds)
     }
 
-internal suspend fun CodexService.archiveThreadGroupInternal(threadIds: List<String>): List<String> {
-    val rootThreadIds = collectRootThreadIds(threadIds)
-    for (rootId in rootThreadIds) {
-        changeThreadArchive(rootId, true)
+internal class ProjectArchiveFailure(
+    val confirmed: List<String>,
+    val unconfirmed: String,
+    val remaining: List<String>,
+    cause: Exception,
+) : Exception("thread/archive stopped after ${confirmed.size} confirmations", cause)
+
+internal suspend fun archiveProjectThreads(ids: List<String>, archive: suspend (String) -> Unit): List<String> {
+    val targets = ids.distinct()
+    for ((index, id) in targets.withIndex()) {
+        try {
+            archive(id)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            throw ProjectArchiveFailure(targets.take(index), id, targets.drop(index + 1), error)
+        }
     }
-    return rootThreadIds
+    return targets
+}
+
+internal suspend fun CodexService.archiveThreadGroupInternal(threadIds: List<String>): List<String> {
+    val device = resolvedMacScopedPersistenceDeviceId() ?: throw CodexServiceError.Disconnected
+    val generation = connectionGeneration
+    return archiveProjectThreads(threadIds) { id ->
+        threadRefreshMutex.withLock {
+            if (generation != connectionGeneration || device != resolvedMacScopedPersistenceDeviceId())
+                throw CodexServiceError.Disconnected
+            // A native parent archive can already have archived its children.
+            if (_threads.value.none { it.id == id && it.syncState == CodexThreadSyncState.archivedLocal }) {
+                requestThreadAction(id, device, ThreadHostAction.Archive, generation)
+                setThreadArchivedLocally(id, true)
+            }
+        }
+    }
 }
 
 internal suspend fun CodexService.deleteLocalThreadGroupInternal(threadIds: List<String>): List<String> {
@@ -72,11 +102,9 @@ internal suspend fun CodexService.changeThreadArchive(threadId: String, archived
         val connection = webSocket
         val device = resolvedMacScopedPersistenceDeviceId()
         sendRequestImpl(if (archived) "thread/archive" else "thread/unarchive",
-            JSONValue.Obj(mapOf("threadId" to JSONValue.Str(threadId))))
+            JSONValue.Obj(mapOf("threadId" to JSONValue.Str(threadId), *nativeAnnotationRequirement(threadId))))
         if (connection !== webSocket || device != resolvedMacScopedPersistenceDeviceId()) throw CodexServiceError.Disconnected
-        for (id in listOf(threadId) + collectSubtreeThreadIds(threadId)) {
-            setThreadArchivedLocally(id, archived)
-        }
+        setThreadArchivedLocally(threadId, archived)
     }
 }
 
