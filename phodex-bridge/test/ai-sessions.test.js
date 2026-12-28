@@ -23,6 +23,7 @@ function fixture(t,override){
     if(method==='thread/list')return {data:[],nextCursor:null};
     if(method==='thread/start'||method==='thread/fork'){
       const id=`task-${++count}`,thread={id,projectId:p.projectId??threads.get(p.threadId)?.projectId??'mywidget',cwd:p.cwd,model:p.model,modelProvider:p.modelProvider||'openai',status:{type:'idle'},turns:[],forkedFromId:method==='thread/fork'?p.threadId:null};
+      thread.environments=p.environments??[{environmentId:'local',cwd:p.cwd}];
       threads.set(id,thread);
       return {thread,cwd:p.cwd,model:p.model,modelProvider:thread.modelProvider};
     }
@@ -53,11 +54,35 @@ test('independent task uses exact existing host/project/cwd/model with only expl
   assert.equal(result.state,'started');assert.equal(result.hostId,'xdd-server');assert.equal(result.cwd,f.cwd);
   assert.equal(result.threadStatus.state,'running');assert.equal(result.entry.openOnHostId,'xdd-server');
   const start=f.calls.find(c=>c.method==='thread/start').params;
-  assert.deepEqual(start,{cwd:f.cwd,projectId:'mywidget',model:'gpt-6-astra',modelProvider:'openai',allowProviderModelFallback:false,ephemeral:false,environments:[],historyMode:'paginated'});
+  assert.deepEqual(start,{cwd:f.cwd,projectId:'mywidget',model:'gpt-6-astra',modelProvider:'openai',allowProviderModelFallback:false,ephemeral:false,historyMode:'paginated'});
   const turn=f.calls.find(c=>c.method==='turn/start').params;
+  assert(!Object.hasOwn(turn,'environments'));
   assert.deepEqual(turn.input,[{type:'text',text:f.args.prompt,text_elements:[]}]);assert.equal(turn.effort,'high');
   assert(!f.calls.some(c=>/fork|worktree|revert/.test(c.method)));
   assert.equal(fs.readdirSync(f.cwd).length,0);
+});
+
+test('create_thread refuses missing, disabled, ambiguous or misdirected execution before the first turn',async t=>{
+  const local=cwd=>({environmentId:'local',cwd});
+  for(const [expected,selection] of [
+    ['CLIENT_UNSUPPORTED',()=>null],
+    ['NO_EXECUTION_ENVIRONMENT',()=>[]],
+    ['EXECUTION_ENVIRONMENT_MISMATCH',cwd=>[local(cwd),local(cwd)]],
+    ['EXECUTION_ENVIRONMENT_MISMATCH',cwd=>[{environmentId:'different-host',cwd}]],
+    ['EXECUTION_ENVIRONMENT_MISMATCH',()=>[local('/wrong')]],
+  ]){
+    const f=fixture(t,(method,p)=>{
+      if(method!=='thread/start')return;
+      const thread={id:'partial',projectId:p.projectId,cwd:p.cwd,turns:[],environments:selection(p.cwd)};
+      f.threads.set(thread.id,thread);
+      return {thread,cwd:p.cwd,model:p.model,modelProvider:p.modelProvider};
+    });
+    const r=await f.host.mutate('create_thread',f.args,f.context);
+    assert.equal(r.state,'failed');assert.equal(r.started,false);assert.equal(r.threadId,'partial');
+    assert.equal(r.error.code,expected);assert.equal(r.error.stage,'verify_created');assert(r.error.stack);
+    assert.equal((await f.host.operation(f.args.requestId)).error.code,expected);
+    assert(!f.calls.some(c=>c.method==='turn/start'||c.method==='thread/settings/update'));
+  }
 });
 
 test('invalid project/directory/model never falls back to a new local thread',async t=>{

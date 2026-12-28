@@ -19,14 +19,22 @@ test('native Codex + stdio MCP: project selection, empty new history, model, fai
   {skip:!process.env.REMODEX_NATIVE_CODEX,timeout:60000},async t=>{
   // sshd StrictModes rejects authorized_keys below world-writable /tmp.
   const root=fs.mkdtempSync(path.join(os.homedir(),'.remodex-native-tools-'));
+  // Keep the Unix socket below sun_path limits even for a deeply nested test HOME.
+  const socketDir=fs.mkdtempSync(path.join(os.tmpdir(),'rmx-sock-'));
   const cwd=path.join(root,'data/projects/xdd/mywidget/mywidget-android');fs.mkdirSync(cwd,{recursive:true});
-  let runtime,adapter,control,hold=false,seen=0,daemonStarted=false;
+  let runtime,adapter,control,hold=false,seen=0,requestedPwd=false;
   const requests=[],children=[],pending=new Map();let sequence=0;
   const api=http.createServer((req,res)=>{
     let body='';req.on('data',d=>body+=d);req.on('end',()=>{
       requests.push(JSON.parse(body));seen++;
       if(hold){req.socket.on('close',()=>res.destroy());return;}
-      const id='resp_'+seen,item={id:'msg_'+seen,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'fixture reply',annotations:[]}]};
+      // A turn can reach "completed" even when the agent has no execution environment.
+      // Ask the real runtime to execute a read-only command in the new project.
+      const probe=!requestedPwd && body.includes('ONLY_THIS_NEW_TASK');
+      if(probe)requestedPwd=true;
+      const id='resp_'+seen,item=probe
+        ? {type:'function_call',id:'fc_pwd',call_id:'call_pwd',name:'exec_command',arguments:JSON.stringify({cmd:'pwd',login:false})}
+        : {id:'msg_'+seen,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'fixture reply',annotations:[]}]};
       res.writeHead(200,{'content-type':'text/event-stream'});
       for(const event of [{type:'response.created',response:{id,status:'in_progress'}},{type:'response.output_item.done',output_index:0,item},
         {type:'response.completed',response:{id,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}])res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -35,17 +43,20 @@ test('native Codex + stdio MCP: project selection, empty new history, model, fai
   });
   t.after(async()=>{
     control?.close();for(const child of children)child.kill('SIGTERM');
-    if(daemonStarted)await execFileAsync(process.env.REMODEX_NATIVE_CODEX,['app-server','daemon','stop'],{env:{...process.env,CODEX_HOME:root},timeout:15000});
     api.closeAllConnections();await new Promise(resolve=>api.close(resolve));
     await new Promise(r=>setTimeout(r,200));for(const child of children)if(child.exitCode===null)child.kill('SIGKILL');
+    fs.rmSync(socketDir,{recursive:true,force:true});
     fs.rmSync(root,{recursive:true,force:true});
   });
   await new Promise(r=>api.listen(0,'127.0.0.1',r));
   fs.writeFileSync(path.join(root,'config.toml'),`model = "gpt-5.4"\nmodel_provider = "fixture"\napproval_policy = "never"\nsandbox_mode = "read-only"\n[model_providers.fixture]\nname = "Fixture"\nbase_url = "http://127.0.0.1:${api.address().port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
-  const socket=path.join(root,'app-server-control/app-server-control.sock');
+  const socket=path.join(socketDir,'control.sock');
   let runtimeError='';
-  daemonStarted=true;
-  await execFileAsync(process.env.REMODEX_NATIVE_CODEX,['app-server','daemon','start'],{env:{...process.env,CODEX_HOME:root},timeout:20000});
+  // Own the test process directly. A managed daemon also starts a persistent updater.
+  runtime=spawn(process.env.REMODEX_NATIVE_CODEX,['app-server','--listen','unix://'+socket],
+    {cwd,env:{...process.env,CODEX_HOME:root},stdio:['ignore','ignore','pipe']});
+  children.push(runtime);
+  runtime.stderr.on('data',d=>runtimeError+=d);
   for(let i=0;i<200&&!fs.existsSync(socket);i++)await new Promise(r=>setTimeout(r,25));
   assert(fs.existsSync(socket),runtimeError);
   const endpoint=`ws+unix://${socket}:/`;
@@ -101,11 +112,15 @@ test('native Codex + stdio MCP: project selection, empty new history, model, fai
   await until(async()=> (await tool('get_thread_status',{hostId:'xdd-server',threadId:created.threadId})).structuredContent.state==='completed');
   const thread=(await control.request('thread/read',{threadId:created.threadId,includeTurns:false})).thread;
   assert.equal(thread.forkedFromId,null);assert.equal(thread.projectId,projectId);assert.equal(thread.name,args.title);
+  assert.deepEqual(thread.environments?.map(({environmentId,cwd})=>({environmentId,cwd})),[{environmentId:'local',cwd}]);
+  const pwd=requests.flatMap(r=>r.input).find(i=>i.type==='function_call_output' && i.call_id==='call_pwd');
+  assert(pwd,'Missing command output for the initial development turn');
+  assert.equal(pwd.output.trim().split('\n').at(-1),cwd,pwd.output);
   const items=await control.request('thread/items/list',{threadId:created.threadId,limit:100});
   assert.equal(items.data.filter(x=>x.item.type==='userMessage').length,1);
   assert(!JSON.stringify(items).includes('PARENT_HISTORY_MUST_NOT_LEAK'));
   assert(!JSON.stringify(requests.at(-1)).includes('PARENT_HISTORY_MUST_NOT_LEAK'));
-  assert(JSON.stringify(requests.at(-1)).includes('ONLY_THIS_NEW_TASK'));
+  assert(requests.some(r=>JSON.stringify(r).includes('ONLY_THIS_NEW_TASK')));
   const fork=(await tool('fork_thread',{hostId:'xdd-server',projectId,title:'显式分叉验收',sourceThreadId:created.threadId,
     confirmInheritHistory:true,requestId:randomUUID()})).structuredContent;
   assert.equal(fork.state,'created',JSON.stringify(fork));assert.equal(fork.started,false);
@@ -129,6 +144,8 @@ test('native Codex + stdio MCP: project selection, empty new history, model, fai
   assert.equal(fromDirectory.state,'started',JSON.stringify(fromDirectory));assert.equal(fromDirectory.cwd,discoveredCwd);
   assert(fromDirectory.projectId && !fromDirectory.projectId.startsWith('directory:'));
   await until(async()=> (await tool('get_thread_status',{hostId:'xdd-server',threadId:fromDirectory.threadId})).structuredContent.state==='completed');
+  const discoveredThread=(await control.request('thread/read',{threadId:fromDirectory.threadId,includeTurns:false})).thread;
+  assert.deepEqual(discoveredThread.environments?.map(({environmentId,cwd})=>({environmentId,cwd})),[{environmentId:'local',cwd:discoveredCwd}]);
   const directoryItems=await control.request('thread/items/list',{threadId:fromDirectory.threadId,limit:100});
   assert.equal(directoryItems.data.filter(x=>x.item.type==='userMessage').length,1);
   assert(!JSON.stringify(directoryItems).includes('DIRECTORY_HISTORY_MUST_NOT_LEAK'));

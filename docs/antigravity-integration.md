@@ -1,6 +1,6 @@
 # Antigravity 集成
 
-## fix234 配置
+## fix264 配置
 
 Android 与 Codex 共用桥接、中继和配对。使用桌面版时，请用运行 Antigravity 的系统账号启动桥接。检测到 `~/.gemini/antigravity` 目录后，桥接默认使用桌面会话。设置 `REMODEX_AGY_ENABLED=0` 可关闭接入。
 
@@ -8,7 +8,7 @@ Android 与 Codex 共用桥接、中继和配对。使用桌面版时，请用�
 
 ## 早期版本接入记录
 
-以下说明记录最初的 CLI 配置和后续版本的变化。fix234 的默认会话来源以上方配置为准。
+以下说明记录最初的 CLI 配置和后续版本的变化。fix264 的默认会话来源以上方配置为准。
 
 后续手机停止桌面任务的开发入口见 [桌面任务停止接入交接](antigravity-desktop-cancel-handoff.md)，包含候选 RPC、Android 无 turnId 路径、停止确认语义和验证部署步骤。
 

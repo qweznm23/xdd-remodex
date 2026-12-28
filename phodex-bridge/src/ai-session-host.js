@@ -222,8 +222,10 @@ function createSessionHost(config, request) {
           const registered = await registerProject(location.project.name, location.project.roots[0].path, mutation);
           record.projectId = registered.project.id;
         }
+        // The worker runs on the selected host, including for SSH. Omit environments
+        // to select that host's default for cwd. [] disables tools on every turn.
         const params = {cwd: record.cwd, projectId: record.projectId, model: record.model,
-          allowProviderModelFallback: false, ephemeral: false, environments: [], historyMode: 'paginated'};
+          allowProviderModelFallback: false, ephemeral: false, historyMode: 'paginated'};
         if (modelContext.modelProvider) params.modelProvider = modelContext.modelProvider;
         const forkParams = {cwd: record.cwd, model: record.model, ...(params.modelProvider ? {modelProvider:params.modelProvider} : {}),
           ephemeral:false, threadId:source?.id, excludeTurns:true};
@@ -238,6 +240,15 @@ function createSessionHost(config, request) {
           throw failure('CREATED_LOCATION_OR_MODEL_MISMATCH', 'Created thread does not match the requested project, cwd or model; no task was sent.');
         if (action === 'create_thread' && (created.thread.forkedFromId || created.thread.parentThreadId || created.thread.turns?.length))
           throw failure('HISTORY_NOT_EMPTY', 'New thread unexpectedly inherited history; no task was sent.');
+        if (action === 'create_thread') {
+          const selected = created.thread.environments;
+          if (!Array.isArray(selected))
+            throw failure('CLIENT_UNSUPPORTED', 'Codex did not report the new thread execution environment; no task was sent.');
+          if (!selected.length)
+            throw failure('NO_EXECUTION_ENVIRONMENT', 'Codex selected no execution environment for this project; no task was sent.');
+          if (selected.length !== 1 || selected[0]?.environmentId !== 'local' || selected[0].cwd !== record.cwd)
+            throw failure('EXECUTION_ENVIRONMENT_MISMATCH', 'Codex did not select a single execution environment on the requested host in the requested directory; no task was sent.');
+        }
         await mutation('thread/name/set', {threadId: record.threadId, name: args.title});
         if (!args.prompt) { record.state = 'created'; save('complete'); return operation(args.requestId); }
       } else {

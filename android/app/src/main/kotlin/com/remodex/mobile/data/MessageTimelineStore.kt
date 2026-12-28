@@ -91,6 +91,9 @@ internal class MessageTimelineStore(
     internal val historyCacheEpochs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     suspend fun retainHistoryWindow(threadId: String?, reading: Boolean, readerId: String? = null) = mutex.withLock {
+        // Foreground activation repeats setActiveThreadId. Only the mounted reader
+        // can release its pinned window until we actually switch conversations.
+        if (!reading && readerId == null && threadId != null && memoryReadingThread == threadId && memoryReaderOwner != null) return@withLock
         memoryPolicyEnabled = true
         if (memoryActiveThread != threadId) memoryReaderOwner = null
         if (readerId != null) memoryReaderOwner = readerId

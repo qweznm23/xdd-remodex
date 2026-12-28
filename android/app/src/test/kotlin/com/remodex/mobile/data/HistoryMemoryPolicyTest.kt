@@ -53,6 +53,16 @@ class HistoryMemoryPolicyTest {
         assertEquals("new message", store.messagesByThread.value.getValue("t").last().text)
     }
 
+    @Test fun reactivatingTheSameThreadCannotUnpinTheMountedHistoryReader() = runTest {
+        val store = MessageTimelineStore(mapOf("t" to (0..999).map { row(it) }))
+        store.retainHistoryWindow("t", true, "screen")
+        store.retainHistoryWindow("t", false)
+        assertEquals(1000, store.messagesByThread.value.getValue("t").size)
+        assertTrue(store.trimmedHistoryThreads.isEmpty())
+        store.retainHistoryWindow("t", false, "screen")
+        assertTrue("t" in store.trimmedHistoryThreads)
+    }
+
     @Test fun leavingReaderReleasesOldRowsWithoutTouchingOtherThreadWork() = runTest {
         val failed = row(0, "failed").copy(deliveryState = CodexMessageDeliveryState.failed)
         val store = MessageTimelineStore(mapOf("t" to (0..999).map { row(it) }, "failed" to listOf(failed)))

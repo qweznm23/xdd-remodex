@@ -44,6 +44,7 @@
     <string name="turn_timeline_show_details">显示详情</string>
     <string name="turn_timeline_hide_details">隐藏详情</string>
     <string name="turn_timeline_load_earlier_messages">加载更早的消息（%1$d）</string>
+    <string name="turn_timeline_continue_history">暂无新增对话，继续加载更早记录</string>
     <string name="turn_timeline_load_older_history">加载更早的历史记录</string>
     <string name="turn_timeline_loading_older_history">正在加载更早历史…</string>
     <string name="turn_timeline_history_start_reached">已到会话开头</string>
@@ -123,6 +124,9 @@
     <string name="turn_message_action_copy_cd">复制消息</string>
     <string name="turn_message_action_fork_cd">分支到新聊天</string>
     <string name="turn_message_select">选择文本</string>
+    <string name="turn_message_original">原始文本</string>
+    <string name="turn_message_select_inline_hint">长按正文，拖动选择</string>
+    <string name="turn_message_select_done">完成</string>
     <string name="turn_message_select_hint">长按文字，拖动两端的手柄选择要复制的内容。</string>
     <string name="turn_message_copied">已复制</string>
     <string name="turn_message_actions">消息操作</string>

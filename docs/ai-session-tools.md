@@ -10,7 +10,7 @@
 | --- | --- |
 | `list_hosts` | 实时读取授权服务目录，逐项探测连接，返回真实主机身份、显示名称、在线状态和 `current` 标记。`activeHostId` 只接受客户端明确选择；未提供时返回未知，不把第一个服务或本机当作当前服务。多个候选无当前选择时返回 `selectionRequired=true`。 |
 | `list_projects` | 合并各主机原生 `project/list` 与分页 `thread/list` 的工作目录，返回 `projectId/nativeProjectId/source/name/hostId/hostName/systemHostname/cwd/isGitRepository`。列表只读，按真实路径去重；未登记目录使用主机绑定的 `directory:` ID，不冒充原生 ID。多根项目每个根一行，项目 ID 相同。离线主机仍在 `hosts` 中并带具体错误；不可访问的目录保留在列表中，`available=false`。 |
-| `create_thread` | 指定 `hostId/projectId/title/prompt/requestId`，可选项目内 `cwd`。原生 `thread/start` 空白新建，再设置标题和 `turn/start`。不会分叉、创建目录、创建 worktree、初始化 Git 或回落到 projectless。 |
+| `create_thread` | 指定 `hostId/projectId/title/prompt/requestId`，可选项目内 `cwd`。原生 `thread/start` 空白新建，核对目标主机上的执行环境和工作目录，再设置标题和 `turn/start`。不会分叉、创建目录、创建 worktree、初始化 Git 或回落到 projectless。 |
 | `fork_thread` | 必须明确 `confirmInheritHistory=true`、`sourceThreadId`，仅同主机同项目分叉。可选 `prompt`，不传则不执行新任务。跨主机/项目分叉明确拒绝。 |
 | `send_message_to_thread` | 向指定主机的已有空闲会话发送后续任务。运行中拒绝，不自动终止/排队，不擅自改模型。 |
 | `get_operation_status` | 用 `hostId/requestId` 查询持久创建或发送回执，包括部分创建、失败阶段、会话 ID 和当前任务状态。 |
@@ -18,6 +18,14 @@
 | `stop_thread` | 对查询到的精确当前 turn 调用 `turn/interrupt`；可提供 `turnId` 防止停错轮次。返回 `stop_requested` 后查询确认，不删除/回退/归档任何文件或会话。 |
 
 全部工具始终一同出现在 `tools/list`，主机断连不会让它们消失。明确区分 `HOST_NOT_CONFIGURED`、`HOST_ID_MISMATCH`、`HOST_DISCONNECTED`、`CLIENT_UNSUPPORTED`、`PERMISSION_DENIED`、`MODEL_CONTEXT_REQUIRED` 与原生拒绝等。保留原始异常类型、消息、RPC 错误码、阶段、堆栈、cause/suppressed；未知 SSH 拒绝保留退出码和有界 stderr，不从泛化错误猜测账号过期或权限原因。
+
+### 独立会话的执行环境
+
+每台主机的 worker 连接该机的 Codex。独立创建时省略 `environments`，让 Codex 按已验证的项目目录选择默认环境。传空数组会禁用执行工具。即使其他 MCP 工具能用，终端和文件编辑仍会报 `No execution environment is selected for this turn`。
+
+首轮启动前检查 `thread.environments`。目前支持目标 worker 所在主机的单一 `local` 环境，工作目录必须与请求一致。SSH 模式中的 `local` 指远端 worker 所在的机器。环境未选择、无法确认或位置不符时，在 `verify_created` 阶段分别返回 `NO_EXECUTION_ENVIRONMENT`、`CLIENT_UNSUPPORTED` 或 `EXECUTION_ENVIRONMENT_MISMATCH`。使用原请求 ID 查询部分创建的会话，避免重复创建。
+
+修复旧会话时，先核对创建回执、主机、项目和目录。只有确认会话空闲、原本需要开发工具且环境为空时，才对该会话通过 `thread/settings/update` 设置正确的执行环境。随后用 `thread/read` 回读所选环境，并用 `environment/status` 核验就绪状态。保留原历史和权限，由用户决定何时继续任务。
 
 ## 主机与项目配置
 

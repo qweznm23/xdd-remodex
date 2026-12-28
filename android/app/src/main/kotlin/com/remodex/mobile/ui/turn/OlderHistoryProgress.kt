@@ -3,6 +3,7 @@ package com.remodex.mobile.ui.turn
 import com.remodex.mobile.core.model.CodexMessage
 import com.remodex.mobile.core.model.CodexMessageKind
 import com.remodex.mobile.core.model.CodexMessageRole
+import com.remodex.mobile.core.model.ConversationMediaType
 import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.core.model.ThreadHistoryPaginationState
 import com.remodex.mobile.core.model.hasConversationContent
@@ -38,7 +39,7 @@ internal suspend fun loadOlderHistoryUntilVisibleProgress(
     timeoutMillis: Long = 45_000,
     minVisibleMessages: Int = 1,
 ) {
-    val revision = pagination()?.initialLoadRevision
+    var revision = pagination()?.initialLoadRevision
     val visited = mutableSetOf<JSONValue>()
     var pages = 0
     val targetVisible = minVisibleMessages.coerceAtLeast(1)
@@ -54,10 +55,26 @@ internal suspend fun loadOlderHistoryUntilVisibleProgress(
             if (!state.requiresHistoryReload && (cursor == null || !visited.add(cursor))) throw IllegalStateException("History load completed without cursor progress stage=older-history-progress pages=$pages")
             loadPage()
             pages++
+            // A trimmed cache must rebuild its own cursor before fetching older
+            // items. Accept that revision only while our original boundary survives.
+            if (state.requiresHistoryReload) {
+                val restored = pagination()
+                if (restored?.initialTurnsLoaded == true && !restored.requiresHistoryReload &&
+                    beforeMessageId != null && messages().any { it.id == beforeMessageId }
+                ) revision = restored.initialLoadRevision
+            }
         }
         true
     }
     if (completed == null) throw TimeoutException("Older history timed out stage=older-history-progress pages=$pages timeoutMs=$timeoutMillis; successfully loaded cursors are retained")
+}
+
+internal fun historyWindowBoundaryId(window: List<CodexMessage>, rows: List<CodexMessage>): String? {
+    val first = window.firstOrNull()?.id ?: return null
+    if (rows.any { it.id == first }) return first
+    val ids = rows.mapTo(hashSetOf()) { it.id }
+    return window.firstOrNull { it.id in ids }?.id
+        ?: throw CancellationException("History refresh replaced the entire reading window")
 }
 
 internal fun olderHistoryBoundary(rows: List<CodexMessage>, beforeMessageId: String?): Int =
@@ -75,19 +92,29 @@ private fun olderConversationIndex(rows: List<CodexMessage>, boundary: Int): Int
 private fun olderVisibleConversationIndicesDesc(rows: List<CodexMessage>, boundary: Int): List<Int> {
     if (boundary <= 0 || rows.isEmpty()) return emptyList()
     val cappedBoundary = boundary.coerceAtMost(rows.size)
-    val laterAssistantTurns = mutableSetOf<String>()
+    // Scan backwards so the existing album wins even if prepending moves its
+    // first image. A tool can separate photos, but a new user input ends the album.
+    var albumTurn: String? = null
+    var nextUnscopedPhoto = false
     val indices = mutableListOf<Int>()
     for (index in rows.lastIndex downTo 0) {
         val row = rows[index]
-        val assistantTurn = row.turnId?.takeIf {
-            it.isNotBlank() && row.role == CodexMessageRole.assistant && row.kind == CodexMessageKind.chat
+        val turn = row.turnId?.trim()?.takeIf { it.isNotEmpty() }
+        if (row.role == CodexMessageRole.user || turn != null && turn != albumTurn ||
+            rows.getOrNull(index + 1)?.threadId != row.threadId
+        ) {
+            albumTurn = null
+            nextUnscopedPhoto = false
         }
-        // Codex folds earlier assistant commentary into the same turn's work card,
-        // whereas Antigravity keeps every assistant chat reply directly visible.
-        val folded = assistantTurn != null && !row.threadId.startsWith("antigravity:") &&
-            !laterAssistantTurns.add(assistantTurn) &&
-            row.attachments.isEmpty() && row.structuredUserInputRequest == null && !row.text.contains("![")
-        if (index < cappedBoundary && !folded && row.hasConversationContent()) indices += index
+        val photos = row.role == CodexMessageRole.assistant && row.kind == CodexMessageKind.chat &&
+            !row.threadId.startsWith("antigravity:") && row.attachments.any { ConversationMediaType.videoSource(it) == null }
+        val onlyPhotos = photos && row.text.isBlank() && row.structuredUserInputRequest == null &&
+            row.attachments.none { ConversationMediaType.videoSource(it) != null }
+        val merged = onlyPhotos && (if (turn == null) nextUnscopedPhoto else turn == albumTurn)
+        if (photos) albumTurn = turn
+        nextUnscopedPhoto = onlyPhotos && turn == null
+        // Assistant commentary is visible, even before the final answer of the same turn.
+        if (index < cappedBoundary && !merged && row.hasConversationContent()) indices += index
     }
     return indices
 }

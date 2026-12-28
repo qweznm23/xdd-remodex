@@ -746,11 +746,20 @@ fun TurnConversationPane(
     var pulledHistoryAtTop by remember(threadId) { mutableStateOf(false) }
     var visibleTailCount by remember(threadId) { mutableIntStateOf(initialRenderTail) }
     var firstRenderedMessageId by remember(threadId) { mutableStateOf<String?>(null) }
-    val visibleMessages = remember(messages, visibleTailCount, firstRenderedMessageId, shouldAutoFollowBottom) {
-        messages.drop(timelineWindowStartIndex(messages, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom))
+    var readerFallbackIds by remember(threadId) { mutableStateOf(emptySet<String>()) }
+    val visibleMessages = remember(messages, visibleTailCount, firstRenderedMessageId, shouldAutoFollowBottom, readerFallbackIds) {
+        messages.drop(timelineWindowStartIndex(messages, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom, readerFallbackIds))
     }
     androidx.compose.runtime.SideEffect {
-        visibleMessages.firstOrNull()?.id?.let { if (firstRenderedMessageId != it) firstRenderedMessageId = it }
+        val first = visibleMessages.firstOrNull()?.id
+        if (shouldAutoFollowBottom) {
+            if (readerFallbackIds.isNotEmpty()) readerFallbackIds = emptySet()
+        } else if (first != null && first !in readerFallbackIds) {
+            // A refresh may replace a provisional first message. Retain only a
+            // few IDs from the old window, never an extra list of message bodies.
+            readerFallbackIds = visibleMessages.take(8).mapTo(linkedSetOf()) { it.id }
+        }
+        if (first != null && firstRenderedMessageId != first) firstRenderedMessageId = first
     }
     val hiddenEarlierCount = (messages.size - visibleMessages.size).coerceAtLeast(0)
     val historyPaginationState = historyPaginationByThread[threadId]
@@ -893,11 +902,9 @@ fun TurnConversationPane(
         if (historyRevision > 0L) {
             val currentRows = repository.messagesByThread.value[threadId].orEmpty()
             val anchorMissing = firstRenderedMessageId != null && currentRows.none { it.id == firstRenderedMessageId }
-            if (anchorMissing) {
+            if (anchorMissing && shouldAutoFollowBottom && !pulledHistoryAtTop) {
                 firstRenderedMessageId = null
                 visibleTailCount = initialRenderTail
-                pulledHistoryAtTop = false
-                shouldAutoFollowBottom = true
             }
         }
     }
@@ -938,8 +945,8 @@ fun TurnConversationPane(
     }
     val seekingContent = !seekFinished && seekConversation && canLoadOlderRemoteHistory && seekFailure == null &&
         presentation.messages.asReversed().none { it.hasConversationContent() }
-    val expectedHistoryWindow = remember(receivedHistory, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom) {
-        receivedHistory.drop(timelineWindowStartIndex(receivedHistory, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom))
+    val expectedHistoryWindow = remember(receivedHistory, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom, readerFallbackIds) {
+        receivedHistory.drop(timelineWindowStartIndex(receivedHistory, firstRenderedMessageId, visibleTailCount, shouldAutoFollowBottom, readerFallbackIds))
     }
     var presentedHistoryRevision by remember(threadId, currentTrustedMacDeviceId) { androidx.compose.runtime.mutableLongStateOf(0L) }
     val historyReadyToPresent = remember(presentedHistoryRevision, historyRevision, receivedHistory, expectedHistoryWindow, messages, visibleMessages, presentation.messages) {
@@ -995,6 +1002,7 @@ fun TurnConversationPane(
         displayedHiddenEarlierCount, hiddenEarlierCount, canLoadOlderRemoteHistory,
         isLoadingOlderHistory, olderHistoryError, ready,
         historyRevision = historyRevision,
+        deviceId = currentTrustedMacDeviceId,
         pulledHistoryAtTop = pulledHistoryAtTop,
         onReadHistory = {
             shouldAutoFollowBottom = false
@@ -1019,10 +1027,25 @@ fun TurnConversationPane(
         historyReady = initialHistoryPhase == HistoryLoadingPhase.Ready,
         seekingContent = seekingContent,
     )
+    val textSelection = com.remodex.mobile.ui.agent.LocalConversationTextSelection.current
+    val selectingText by rememberUpdatedState(textSelection?.threadId == threadId && textSelection.active)
+    fun mayFollowLatest() = !selectingText && allowTimelineFollow(
+        shouldAutoFollowBottom, readingEarlier, readingOlderHistory, pulledHistoryAtTop, isTimelineDragged,
+    )
     LaunchedEffect(threadId, canInitialScrollToBottom, lastTimelineListIndex) {
         if (canInitialScrollToBottom && lastAutoScrollThreadId != threadId) {
+            // The user may already be pulling a short cached page while the first
+            // server presentation arrives. Never reclaim scrolling from that reader.
+            if (!mayFollowLatest()) {
+                lastAutoScrollThreadId = threadId
+                return@LaunchedEffect
+            }
             listState.scrollToItem(lastTimelineListIndex)
             androidx.compose.runtime.withFrameNanos { }
+            if (!mayFollowLatest()) {
+                lastAutoScrollThreadId = threadId
+                return@LaunchedEffect
+            }
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
             val overflow = timelineBottomOverflow(
@@ -1032,8 +1055,6 @@ fun TurnConversationPane(
             if (overflow != null && overflow > 0) {
                 listState.scrollBy(overflow.toFloat())
             }
-            shouldAutoFollowBottom = true
-            pulledHistoryAtTop = false
             lastAutoScrollThreadId = threadId
         }
     }
@@ -1064,7 +1085,7 @@ fun TurnConversationPane(
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
             timelineBottomScroll(
-                following = shouldAutoFollowBottom && !readingEarlier && lastAutoScrollThreadId == threadId,
+                following = mayFollowLatest() && lastAutoScrollThreadId == threadId,
                 dragging = isTimelineDragged,
                 scrolling = listState.isScrollInProgress,
                 canScrollForward = listState.canScrollForward,
@@ -1076,7 +1097,7 @@ fun TurnConversationPane(
                 afterPadding = info.afterContentPadding,
             )
         }.distinctUntilChanged().conflate().collect { target ->
-            if (target == null) return@collect
+            if (target == null || !mayFollowLatest()) return@collect
             if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
                 when (target) {
                     is TimelineBottomScroll.ByPixels -> listState.scrollBy(target.pixels.toFloat())
@@ -1086,16 +1107,14 @@ fun TurnConversationPane(
             }
             var previousFrameNanos = 0L
             while (
-                shouldAutoFollowBottom &&
-                !readingEarlier &&
-                !isTimelineDragged &&
+                mayFollowLatest() &&
                 lastAutoScrollThreadId == threadId &&
                 listState.canScrollForward
             ) {
                 val frameNanos = androidx.compose.runtime.withFrameNanos { it }
                 val dtNanos = if (previousFrameNanos == 0L) 16_666_667L else frameNanos - previousFrameNanos
                 previousFrameNanos = frameNanos
-                if (!shouldAutoFollowBottom || readingEarlier || isTimelineDragged || lastAutoScrollThreadId != threadId) {
+                if (!mayFollowLatest() || lastAutoScrollThreadId != threadId) {
                     break
                 }
                 val info = listState.layoutInfo
@@ -1610,6 +1629,7 @@ fun TurnConversationPane(
                         hiddenEarlierCount = displayedHiddenEarlierCount,
                         showHistoryHeader = historyLoading.showHeader,
                         reachedHistoryStart = historyLoading.reachedStart,
+                        historyWithoutNewRow = historyLoading.withoutNewRow,
                         threadId = threadId,
                         liveMotionReady = lastAutoScrollThreadId == threadId && !isLoadingOlderHistory && !historyLoading.busy,
                         canLoadEarlierMessages = ready || hiddenEarlierCount > 0,

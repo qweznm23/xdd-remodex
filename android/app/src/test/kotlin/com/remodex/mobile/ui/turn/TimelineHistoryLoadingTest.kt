@@ -32,6 +32,14 @@ class TimelineHistoryLoadingTest {
         assertFalse(gate.scroll(10f, false, true, true))
     }
 
+    @Test fun initialAndLiveFollowYieldToHistoryEvenOnAShortPage() {
+        assertTrue(allowTimelineFollow(true, false, false, false, false))
+        assertFalse(allowTimelineFollow(true, false, true, false, false))
+        assertFalse(allowTimelineFollow(true, false, false, true, false))
+        assertFalse(allowTimelineFollow(true, false, false, false, true))
+        assertFalse(allowTimelineFollow(false, false, false, false, false))
+    }
+
     @Test fun readerWindowDoesNotShiftWhenOlderHistoryOrNewLiveMessagesArrive() {
         val initial = (80..99).map(::row)
         assertEquals(0, timelineWindowStartIndex(initial, null, 48, true))
@@ -40,6 +48,24 @@ class TimelineHistoryLoadingTest {
         val streaming = (0..130).map(::row)
         assertEquals(80, timelineWindowStartIndex(streaming, "80", 48, false))
         assertEquals(83, timelineWindowStartIndex(streaming, "80", 48, true))
+        val refreshed = (0..200).filterNot { it == 80 }.map(::row)
+        assertEquals("81", refreshed[timelineWindowStartIndex(refreshed, "80", 48, false, setOf("80", "81"))].id)
+    }
+
+    @Test fun albumOnlyViewportCanBeRecoveredByItsSurvivingImage() {
+        val image = com.remodex.mobile.core.model.CodexImageAttachment(id = "photo", thumbnailBase64JPEG = "", sourceURL = "/p.png")
+        val album = TimelineListItem.Single(row(3).copy(attachments = listOf(image)))
+        val updated = TimelineListItem.Single(row(1).copy(attachments = listOf(image.copy(id = "other"), image)))
+        assertEquals(0 to -12, resolveHistoryAnchor(listOf(updated), album.historyAnchor(-12)))
+    }
+
+    @Test fun prependedPhotoReplacesAlbumKeyButKeepsTheNextVisibleReplyAtItsOwnOffset() {
+        val reply = TimelineListItem.Single(row(4))
+        val album = HistoryViewportAnchor("old-album", listOf("2"), -20,
+            listOf(HistoryViewportAnchor(reply.stableKey, "4", 145)))
+        val items = listOf(TimelineListItem.Single(row(1)), reply)
+        assertEquals(1 to 145, resolveHistoryAnchor(items, album))
+        assertNull(resolveHistoryAnchor(items.take(1), album))
     }
 
     @Test fun viewportAnchorSurvivesPrependingAndARegroupedToolRow() {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,27 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.remodex.mobile.ui.turn.displayUserMessageBody
 import com.remodex.mobile.ui.turn.visibleAssistantText
 import kotlinx.coroutines.launch
+
+// The shell owns the mode, so recycling a timeline row does not end selection.
+// Native handles remain scoped to each rendered body, never the entire LazyColumn.
+internal class ConversationTextSelection(val threadId: String) {
+    var active by mutableStateOf(false)
+        private set
+
+    fun start(message: CodexMessage) {
+        if (eligible(message) && message.actionText().isNotBlank()) active = true
+    }
+
+    fun finish() { active = false }
+
+    fun selects(message: CodexMessage): Boolean = active && eligible(message)
+
+    private fun eligible(message: CodexMessage): Boolean =
+        message.threadId == threadId && message.kind == CodexMessageKind.chat &&
+            message.role != CodexMessageRole.system && !message.isStreaming
+}
+
+internal val LocalConversationTextSelection = compositionLocalOf<ConversationTextSelection?> { null }
 
 internal val LocalQuoteMessageReply = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
@@ -147,8 +170,9 @@ internal fun MessageActionMenu(
     val menu = remember(message.threadId, message.id) { PressContextMenuState() }
     val haptic = LocalHapticFeedback.current
     val actionsLabel = stringResource(R.string.turn_message_actions)
-    var selecting by remember(menu) { mutableStateOf(false) }
-    Box(
+    val selection = LocalConversationTextSelection.current?.takeIf { it.threadId == message.threadId }
+    var showOriginal by remember(menu) { mutableStateOf(false) }
+    val menuModifier = if (selection?.selects(message) == true) Modifier else
         Modifier.pointerInput(menu, haptic) {
             detectTapGestures(onLongPress = { point ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -156,8 +180,8 @@ internal fun MessageActionMenu(
                 menu.open()
                 menu.press = null
             })
-        }.semantics { onLongClick(actionsLabel) { menu.open(); true } },
-    ) {
+        }.semantics { onLongClick(actionsLabel) { menu.open(); true } }
+    Box(menuModifier) {
         content()
         PressContextMenu(menu) {
             val text = remember(message) { message.actionText() }
@@ -180,11 +204,19 @@ internal fun MessageActionMenu(
                     },
                 )
             }
+            if (selection != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.turn_message_select)) },
+                    leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                    enabled = text.isNotBlank(),
+                    onClick = { menu.close(); selection.start(message) },
+                )
+            }
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.turn_message_select)) },
-                leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                text = { Text(stringResource(R.string.turn_message_original)) },
+                leadingIcon = { Icon(Icons.Outlined.Description, null) },
                 enabled = text.isNotBlank(),
-                onClick = { menu.close(); selecting = true },
+                onClick = { menu.close(); showOriginal = true },
             )
             val point = if (canFork) message.forkPoint() else null
             if (point != null) {
@@ -198,22 +230,22 @@ internal fun MessageActionMenu(
         }
     }
     val quoteHandler = LocalQuoteMessageReply.current
-    if (selecting) MessageSelectionSheet(
+    if (showOriginal) MessageOriginalTextSheet(
         text = message.actionText(),
         onQuote = quoteHandler?.let { handler ->
             {
                 val quoted = formatQuotedReply(message.actionText())
                 if (quoted.isNotEmpty()) handler(quoted)
-                selecting = false
+                showOriginal = false
             }
         },
-        onDismiss = { selecting = false },
+        onDismiss = { showOriginal = false },
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageSelectionSheet(
+private fun MessageOriginalTextSheet(
     text: String,
     onQuote: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -225,7 +257,7 @@ private fun MessageSelectionSheet(
         sheetGesturesEnabled = true,
     ) {
         RemodexSheetScaffold(
-            title = stringResource(R.string.turn_message_select),
+            title = stringResource(R.string.turn_message_original),
             subtitle = stringResource(R.string.turn_message_select_hint),
             showHeaderDivider = scrollState.canScrollBackward,
             maxHeightFraction = RemodexSheetDetent.Expandable.maxHeightFraction,

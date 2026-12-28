@@ -38,6 +38,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -105,6 +106,30 @@ fun ConversationHeader(
     var gitMenuExpanded by remember { mutableStateOf(false) }
     val gitMenuCd = stringResource(R.string.cd_git_actions_menu)
     val reading = MaterialTheme.colorScheme.conversationColors().reading
+    val selection = LocalConversationTextSelection.current
+    if (selection != null && selection.threadId == threadId && selection.active) {
+        TopAppBar(
+            modifier = modifier,
+            expandedHeight = 56.dp,
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = reading, scrolledContainerColor = reading),
+            navigationIcon = { HeaderMenuButton(onOpenDrawer) },
+            title = {
+                Text(
+                    stringResource(R.string.turn_message_select_inline_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                )
+            },
+            actions = {
+                TextButton(onClick = selection::finish) {
+                    Text(stringResource(R.string.turn_message_select_done))
+                }
+            },
+        )
+        return
+    }
     TopAppBar(
         modifier = modifier,
         expandedHeight = 56.dp,

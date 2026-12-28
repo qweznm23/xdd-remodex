@@ -97,6 +97,7 @@ internal fun MessageList(
     onLoadEarlierMessages: (() -> Unit)? = null,
     showHistoryHeader: Boolean = onLoadEarlierMessages != null,
     reachedHistoryStart: Boolean = false,
+    historyWithoutNewRow: Boolean = false,
     threadId: String = "",
     waitingForAnswer: Boolean = false,
     liveMotionReady: Boolean = false,
@@ -270,7 +271,9 @@ internal fun MessageList(
                                         }
                                     } else {
                                         Text(
-                                            if (hiddenEarlierCount > 0) {
+                                            if (historyWithoutNewRow) {
+                                                stringResource(R.string.turn_timeline_continue_history)
+                                            } else if (hiddenEarlierCount > 0) {
                                                 stringResource(R.string.turn_timeline_load_earlier_messages, hiddenEarlierCount)
                                             } else {
                                                 stringResource(R.string.turn_timeline_load_older_history)

@@ -118,7 +118,7 @@ class OlderHistoryProgressTest {
         assertFalse(page.canLoadOlder)
     }
 
-    @Test fun onePullTraversesCachedAndRemoteToolRowsAndFoldedAssistantCommentary() = runTest {
+    @Test fun onePullStopsAtVisibleSameTurnAssistantCommentary() = runTest {
         val final = row(300).copy(role = CodexMessageRole.assistant, text = "final response")
         val cachedTools = (201..299).map { row(it).copy(role = CodexMessageRole.system, kind = CodexMessageKind.commandExecution) }
         var rows = cachedTools + final
@@ -141,9 +141,35 @@ class OlderHistoryProgressTest {
                 else -> fail("Pulled farther than the first older conversation row")
             }
         })
-        assertEquals(listOf("tools", "commentary", "dialogue"), requests)
-        assertEquals("row-99", rows[olderHistoryRevealStart(rows, olderHistoryBoundary(rows, final.id))].id)
-        assertEquals("still-older", page.olderCursor?.stringValue)
+        assertEquals(listOf("tools", "commentary"), requests)
+        assertEquals("row-100", rows[olderHistoryRevealStart(rows, olderHistoryBoundary(rows, final.id))].id)
+        assertEquals("dialogue", page.olderCursor?.stringValue)
+    }
+
+    @Test fun sameTurnImagePageExpandsAnExistingAlbumSoTheGestureContinuesToText() = runTest {
+        fun photo(i: Int) = row(i).copy(role = CodexMessageRole.assistant, text = "",
+            attachments = listOf(CodexImageAttachment(id = "$i", thumbnailBase64JPEG = "", sourceURL = "/$i.png")))
+        val newest = photo(90)
+        val activity = row(89).copy(role = CodexMessageRole.system, kind = CodexMessageKind.commandExecution)
+        var rows = listOf(photo(88), activity, newest)
+        assertEquals(0, countOlderVisibleConversationMessages(rows, 2))
+        assertEquals(1, countOlderVisibleConversationMessages(listOf(photo(1), row(2), newest), 1))
+        assertEquals(1, countOlderVisibleConversationMessages(listOf(photo(1).copy(turnId = "other"), newest), 1))
+        var page = state("photos")
+        var calls = 0
+        loadOlderHistoryUntilVisibleProgress(newest.id, { rows }, { page }, {
+            if (++calls == 1) {
+                rows = (58..87).map(::photo) + rows
+                page = state("text")
+            } else {
+                rows = listOf(row(57).copy(role = CodexMessageRole.assistant)) + rows
+                page = state("more")
+            }
+        })
+        assertEquals(2, calls)
+        assertEquals("more", page.olderCursor?.stringValue)
+        assertEquals(1, countOlderVisibleConversationMessages(rows, rows.lastIndex))
+        assertEquals("row-57", com.remodex.mobile.data.groupResponseImageAlbums(rows).first().id)
     }
 
     @Test fun failedPagePreservesOriginalCauseAndCommittedCursorWithoutAutomaticRetry() = runTest {
@@ -186,6 +212,20 @@ class OlderHistoryProgressTest {
         }
         assertEquals(1, calls)
         assertTrue(failure.message!!.contains("stage=older-history-progress"))
+    }
+
+    @Test fun cursorRebuildKeepsThePullAndUnrelatedWindowReplacementCancelsIt() = runTest {
+        var rows = listOf(row(10))
+        var page = ThreadHistoryPaginationState(requiresHistoryReload = true, initialLoadRevision = 3)
+        var calls = 0
+        loadOlderHistoryUntilVisibleProgress("row-10", { rows }, { page }, {
+            calls++
+            rows = listOf(row(9)) + rows
+            page = state("older").copy(initialLoadRevision = 4)
+        })
+        assertEquals(1, calls)
+        assertEquals("row-9", historyWindowBoundaryId(listOf(row(8), row(9)), rows))
+        assertFailsWith<CancellationException> { historyWindowBoundaryId(listOf(row(8)), rows) }
     }
 
     @Test fun callerCancellationAndRefreshSupersessionStopFurtherPages() = runTest {

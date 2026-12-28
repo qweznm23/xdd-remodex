@@ -19,11 +19,32 @@ class MessageActionsTest {
         text = "Answer", createdAt = Instant.EPOCH, turnId = "first-turn",
     )
 
+    @Test fun inlineSelectionIsLimitedToSettledChatBodiesInThisConversation() {
+        val mode = ConversationTextSelection(reply.threadId)
+        val user = reply.copy(role = CodexMessageRole.user, id = "user")
+        val other = reply.copy(threadId = "another")
+        val streaming = reply.copy(isStreaming = true)
+        val tool = reply.copy(role = CodexMessageRole.system, kind = CodexMessageKind.commandExecution)
+        for (invalid in listOf(other, streaming, tool, reply.copy(text = "  "))) {
+            mode.start(invalid)
+            assertTrue(!mode.active)
+        }
+        mode.start(user)
+        assertTrue(mode.selects(user))
+        assertTrue(mode.selects(reply))
+        assertTrue(listOf(other, streaming, tool).none(mode::selects))
+        mode.finish()
+        assertTrue(!mode.selects(reply))
+    }
+
     @Test fun middleChunkCopiesWholeMessageAndTargetsItsOriginalTurn() {
         val longReply = reply.copy(text = "Paragraph with **markdown** and a link.\n\n".repeat(300))
         val chunks = listOf(longReply).toTimelineListItems().filterIsInstance<TimelineListItem.MessageChunk>()
         assertTrue(chunks.size >= 3)
         val source = requireNotNull(chunks[1].actionMessage())
+        val mode = ConversationTextSelection(source.threadId)
+        mode.start(source)
+        assertTrue(chunks.all { mode.selects(it.toRenderMessage()) })
         assertEquals(longReply.text, source.actionText())
         assertEquals("first-turn", source.forkPoint()?.turnId)
         assertEquals(240, source.forkPoint()?.preview?.length)

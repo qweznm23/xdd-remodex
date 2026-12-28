@@ -97,6 +97,8 @@ import com.remodex.mobile.services.GitActionsService
 import com.remodex.mobile.services.WorkspaceTextFileService
 import com.remodex.mobile.ui.LocalCodexRepository
 import com.remodex.mobile.ui.agent.ConversationHeader
+import com.remodex.mobile.ui.agent.ConversationTextSelection
+import com.remodex.mobile.ui.agent.LocalConversationTextSelection
 import com.remodex.mobile.ui.agent.SidebarDrawerContent
 import com.remodex.mobile.ui.home.BridgeUpdateSheet
 import com.remodex.mobile.ui.home.GitActionProgressBannerState
@@ -1050,6 +1052,16 @@ fun MainShell(
         scope.launch { drawerState.moveToSessionDrawer(DrawerValue.Open) }
     }
 
+    val textSelection = remember(linkDevice, activeThreadId, showShellHeader) {
+        activeThreadId?.takeIf { showShellHeader }?.let(::ConversationTextSelection)
+    }
+    BackHandler(enabled = textSelection?.active == true && drawerState.isClosed) {
+        textSelection?.finish()
+    }
+    LaunchedEffect(drawerState, textSelection) {
+        snapshotFlow { drawerState.isOpen }.collectLatest { if (it) textSelection?.finish() }
+    }
+
     val sidebarPaneContent: @Composable (suspend () -> Unit) -> Unit = { closeAction ->
         Column(modifier = Modifier.fillMaxSize()) {
             if (pendingShare != null) {
@@ -1268,6 +1280,7 @@ fun MainShell(
     }
 
     CompositionLocalProvider(
+        LocalConversationTextSelection provides textSelection,
         com.remodex.mobile.ui.turn.LocalOpenLocalhostPreview provides { url -> localhostPreviewUrl = url },
         com.remodex.mobile.ui.turn.LocalConfirmExternalLink provides { url -> pendingExternalLinkUrl = url },
     ) {

@@ -1,5 +1,6 @@
 package com.remodex.mobile.ui.turn
 
+import com.remodex.mobile.ui.agent.LocalConversationTextSelection
 import com.remodex.mobile.ui.theme.chatLayers
 
 import androidx.compose.foundation.BorderStroke
@@ -257,8 +258,9 @@ fun TurnMessageRow(
                                         linkColor = markdownLinkColor,
                                         fitProse = fitProse,
                                         assistantProse = isAssistantChat,
-                                        // The chat menu owns long press. Text selection lives in its own sheet.
-                                        selectable = !isAssistantChat && !fitProse,
+                                        // Only one long-press owner: the menu or native selection.
+                                        selectable = (!isAssistantChat && !fitProse) ||
+                                            LocalConversationTextSelection.current?.selects(message) == true,
                                     )
                                 }
                             } else {
