@@ -6,7 +6,7 @@ import com.remodex.mobile.core.model.CodexMessageKind
 import com.remodex.mobile.core.model.CodexMessageRole
 import com.remodex.mobile.core.model.visibleSummaryParts
 
-/** More than this many identical tool rows in a row → one collapsible group. */
+/** File changes and legacy rows without a turn keep the original threshold. */
 internal const val TIMELINE_TOOL_GROUP_THRESHOLD = 3
 internal const val TIMELINE_ASSISTANT_INLINE_COLLAPSE_CHARS = 24_000
 private const val TIMELINE_ASSISTANT_CHUNK_TARGET_CHARS = 3_200
@@ -109,7 +109,9 @@ internal fun List<CodexMessage>.toTimelineListItems(
                 }
             }
             val run = visibleMessages.subList(i, j + 1).toList()
-            if (run.size >= TIMELINE_TOOL_GROUP_THRESHOLD) {
+            val threshold = if (kind == CodexMessageKind.commandExecution &&
+                !msg.turnId.isNullOrBlank() && !msg.threadId.startsWith("antigravity:")) 2 else TIMELINE_TOOL_GROUP_THRESHOLD
+            if (run.size >= threshold) {
                 when (kind) {
                     CodexMessageKind.commandExecution ->
                         out += TimelineListItem.CommandExecutionGroup(run)

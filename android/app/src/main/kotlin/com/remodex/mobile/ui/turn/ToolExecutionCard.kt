@@ -31,6 +31,7 @@ internal fun ToolExecutionCard(
     ui: ToolExecutionUi,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    activityIcon: ImageVector? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val isRunning = ui.status == ExecutionStatus.Running
@@ -56,7 +57,10 @@ internal fun ToolExecutionCard(
         onClick = openDetails,
         modifier = modifier.semantics { contentDescription = cd },
         leading = {
-            if (isRunning) {
+            if (activityIcon != null) {
+                Icon(activityIcon, null, Modifier.size(18.dp),
+                    tint = if (ui.status == ExecutionStatus.Failed) colors.error else colors.onSurfaceVariant)
+            } else if (isRunning) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(15.dp),
                     strokeWidth = 1.75.dp,
@@ -66,7 +70,9 @@ internal fun ToolExecutionCard(
                 Icon(statusIcon(ui.status), null, Modifier.size(20.dp), tint = accent)
             }
         },
-        trailing = if (expandable) {
+        trailing = if (activityIcon != null && isRunning) {
+            { CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.75.dp, color = accent) }
+        } else if (expandable) {
             {
                 Icon(
                     Icons.Rounded.ChevronRight,

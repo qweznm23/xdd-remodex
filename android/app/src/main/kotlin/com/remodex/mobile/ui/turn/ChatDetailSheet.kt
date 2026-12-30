@@ -32,6 +32,7 @@ internal fun ChatDetailSheet(
     subtitle: String? = null,
     detent: RemodexSheetDetent = RemodexSheetDetent.Compact,
     heightTier: RemodexSheetHeightTier? = null,
+    maxHeightFractionOverride: Float? = null,
     showHeaderDivider: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
     action: (@Composable () -> Unit)? = null,
@@ -69,7 +70,7 @@ internal fun ChatDetailSheet(
                 null
             },
             showHeaderDivider = showHeaderDivider,
-            maxHeightFraction = detent.maxHeightFraction,
+            maxHeightFraction = maxHeightFractionOverride ?: detent.maxHeightFraction,
             fixedHeightFraction = effectiveTier?.heightFraction,
             footer = footer,
             content = content,

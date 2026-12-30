@@ -147,7 +147,6 @@ fun SidebarDrawerContent(
                 activeChatMetadata = activeChatMetadata,
                 onOpenArchivedChats = { openDestination { navController.navigate(AppRoutes.Archived) { launchSingleTop = true } } },
                 onOpenSettings = { openDestination { navController.navigate(AppRoutes.Settings) { launchSingleTop = true } } },
-                onOpenTerminal = { openDestination { navController.navigate(AppRoutes.Terminal) { launchSingleTop = true } } },
                 onOpenPairingScanner = { openDestination(onOpenPairingScanner) },
                 onOpenMyDevices = { openDestination { navController.navigate(AppRoutes.MyDevices) { launchSingleTop = true } } },
                 onOpenNewChatDraft = { source, preferredProjectPath ->

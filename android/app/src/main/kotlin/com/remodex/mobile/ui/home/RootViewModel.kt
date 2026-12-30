@@ -36,6 +36,7 @@ class RootViewModel(
     private val sessionPersistence: SessionPersistence,
     private val onboardingPreferences: OnboardingPreferences,
 ) : ViewModel() {
+    internal val questionSheets = com.remodex.mobile.ui.turn.QuestionSheets(repository, viewModelScope)
     private var lastAutoConnectAttemptMs = 0L
     private var restoredActiveThread = false
     private var autoReconnectJob: Job? = null

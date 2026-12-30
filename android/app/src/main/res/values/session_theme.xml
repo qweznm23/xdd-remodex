@@ -3,4 +3,7 @@
     <string name="session_all_projects">All projects</string>
     <string name="session_no_matching_project">No matching projects</string>
     <string name="session_environment_controls">Environment and permissions</string>
+    <string name="session_time_today">Today</string>
+    <string name="session_time_last_7_days">Last 7 days</string>
+    <string name="session_time_earlier">Earlier</string>
 </resources>

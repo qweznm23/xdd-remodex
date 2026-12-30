@@ -1,5 +1,6 @@
 package com.remodex.mobile.data
 
+import com.remodex.mobile.core.model.CommandActivity
 import com.remodex.mobile.core.model.CodexImageAttachment
 import com.remodex.mobile.core.model.CodexMessage
 import com.remodex.mobile.core.model.CodexMessageDeliveryState
@@ -505,16 +506,32 @@ internal class MessageTimelineStore(
         itemId: String?,
         kind: CodexMessageKind,
         initialText: String,
+        commandActivity: CommandActivity? = null,
     ) {
         val seed = initialText.trim()
         if (seed.isEmpty()) return
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
             val list = map[threadId].orEmpty().toMutableList()
-            // A late AGY command start can race the terminal snapshot for the same step.
-            if (threadId.startsWith("antigravity:") && itemId != null && kind == CodexMessageKind.commandExecution &&
-                list.any { it.itemId == itemId && it.kind == kind && !it.isStreaming &&
-                    it.text.substringBefore('>').trim() in setOf("completed", "failed", "stopped") }) return
+            // Output may precede the start, or a reconnect may replay it after completion.
+            if (itemId != null && kind == CodexMessageKind.commandExecution) {
+                val index = list.indexOfLast { it.itemId == itemId && it.kind == kind && it.turnId == turnId }
+                if (index >= 0) {
+                    val row = list[index]
+                    if (row.hasTerminalCommandPhase()) return
+                    val updated = row.copy(
+                        text = if (row.text == "running> command") seed else row.text,
+                        commandActivity = commandActivity ?: row.commandActivity,
+                        isStreaming = true,
+                    )
+                    if (row != updated) {
+                        list[index] = updated
+                        map[threadId] = list
+                        publishMessages(map)
+                    }
+                    return
+                }
+            }
             val existing =
                 list.any { m ->
                     m.role == CodexMessageRole.system &&
@@ -530,6 +547,7 @@ internal class MessageTimelineStore(
                         role = CodexMessageRole.system,
                         kind = kind,
                         text = seed,
+                        commandActivity = commandActivity,
                         createdAt = Instant.now(),
                         turnId = turnId,
                         itemId = itemId,
@@ -606,6 +624,7 @@ internal class MessageTimelineStore(
         text: String,
         reasoningSummary: Map<Int, String> = emptyMap(),
         summaryFinal: Boolean = false,
+        commandActivity: CommandActivity? = null,
     ) {
         val finalText = text.trim()
         if (finalText.isEmpty() && reasoningSummary.isEmpty()) return
@@ -657,6 +676,7 @@ internal class MessageTimelineStore(
                                 m.reasoningSummary + reasoningSummary
                             },
                         reasoningSummaryFinal = m.reasoningSummaryFinal || summaryFinal,
+                        commandActivity = commandActivity ?: m.commandActivity,
                         isStreaming = false,
                         turnId = turnId ?: m.turnId,
                         itemId = itemId ?: m.itemId,
@@ -694,6 +714,7 @@ internal class MessageTimelineStore(
                         text = finalText,
                         reasoningSummary = reasoningSummary,
                         reasoningSummaryFinal = summaryFinal,
+                        commandActivity = commandActivity,
                         createdAt = Instant.now(),
                         turnId = turnId,
                         itemId = itemId,
@@ -1320,6 +1341,7 @@ internal class MessageTimelineStore(
                     threadId = threadId,
                     role = CodexMessageRole.user,
                     kind = CodexMessageKind.chat,
+                    userMirrorId = id.takeIf { threadId.startsWith("antigravity:") },
                     text = trimmed,
                     createdAt = Instant.now(),
                     deliveryState = CodexMessageDeliveryState.pending,
@@ -1386,7 +1408,7 @@ internal class MessageTimelineStore(
                     m.copy(
                         deliveryState = deliveryState,
                         retryContext = m.retryContext.takeUnless { deliveryState == CodexMessageDeliveryState.confirmed },
-                        turnId = turnId ?: m.turnId,
+                        turnId = if (m.itemId != null && m.threadId.startsWith("antigravity:")) m.turnId else turnId ?: m.turnId,
                     )
             }
             map[threadId] = ConversationQuestionCodec.reconcile(list)
@@ -1576,6 +1598,7 @@ internal class MessageTimelineStore(
         threadId: String,
         turnId: String,
     ) {
+        if (threadId.startsWith("antigravity:") && turnId.startsWith("$threadId:step:")) return
         val resolvedTurnId = turnId.trim().takeIf { it.isNotEmpty() } ?: return
         mutex.withLock {
             val map = _messagesByThread.value.toMutableMap()
@@ -1598,6 +1621,9 @@ internal class MessageTimelineStore(
         threadId: String,
         turnId: String,
     ) {
+        // Native AGY can complete the preceding turn while the next input is
+        // pending. Only the submission receipt or the input item identifies it.
+        if (threadId.startsWith("antigravity:") && turnId.startsWith("$threadId:step:")) return
         val resolvedTurnId = turnId.trim()
         if (resolvedTurnId.isEmpty()) return
         mutex.withLock {
@@ -2043,6 +2069,10 @@ internal class MessageTimelineStore(
         }
 
         if (kind == CodexMessageKind.commandExecution && !turnId.isNullOrBlank()) {
+            if (!itemId.isNullOrBlank()) {
+                val exact = list.indexOfLast { it.kind == kind && it.turnId == turnId && it.itemId == itemId }
+                if (exact >= 0) return exact
+            }
             val incomingCommandKey = normalizedCommandExecutionPreviewKey(finalText)
             if (incomingCommandKey != null) {
                 val commandMatch =
@@ -2050,7 +2080,7 @@ internal class MessageTimelineStore(
                         m.role == CodexMessageRole.system &&
                             m.kind == CodexMessageKind.commandExecution &&
                             m.turnId == turnId &&
-                            !hasDistinctAuthoritativeItemIds(m.itemId, itemId) &&
+                            m.canMatchCommandPreview(itemId, finalText) &&
                             normalizedCommandExecutionPreviewKey(m.text) == incomingCommandKey
                     }
                 if (commandMatch >= 0) return commandMatch
@@ -2075,14 +2105,15 @@ internal class MessageTimelineStore(
         finalText: String,
     ) {
         if (turnId.isNullOrBlank() || keepIndex !in list.indices) return
+        if (list[keepIndex].kind != CodexMessageKind.commandExecution) return
         val keepId = list[keepIndex].id
         val keepItemId = list[keepIndex].itemId
         val commandKey = normalizedCommandExecutionPreviewKey(finalText) ?: return
         list.removeAll { candidate ->
             candidate.id != keepId &&
-                !hasDistinctAuthoritativeItemIds(keepItemId, candidate.itemId) &&
                 candidate.role == CodexMessageRole.system &&
                 candidate.kind == CodexMessageKind.commandExecution &&
+                candidate.canMatchCommandPreview(keepItemId, finalText) &&
                 candidate.turnId == turnId &&
                 normalizedCommandExecutionPreviewKey(candidate.text) == commandKey
         }

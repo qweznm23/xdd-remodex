@@ -11,6 +11,7 @@ const {createAntigravityAccount} = require('./antigravity-account');
 const {diagnostic} = require('./ai-session-rpc');
 const {createHistoryReplay, reconcileHistory} = require('./antigravity-history');
 const {createAntigravityPredictor} = require('./antigravity-prediction');
+const {createAntigravityTokenUsage} = require('./antigravity-token-usage');
 const {
   createNativeCatalogReader, createNativeCanceller, createNativeStepReader, createNativeInteractionResponder,
   createNativeSessionStarter, createNativeMessageSender, createNativeBackgroundTaskController,
@@ -633,6 +634,60 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   let storageRead = false, storageFailure, shuttingDown = false;
   const emit = (method, params, id) => onNotification({method, params, ...(id == null ? {} : {id})});
   const handlesThreadId = id => typeof id === 'string' && id.startsWith(idPrefix);
+  const tokenUsage = new Map();
+  function usageFor(id) {
+    const state = tokenUsage.get(id) || {tracker: createAntigravityTokenUsage(id)};
+    tokenUsage.delete(id);
+    tokenUsage.set(id, state);
+    if (tokenUsage.size > 64) tokenUsage.delete(tokenUsage.keys().next().value);
+    return state;
+  }
+  function publishUsage(id, state, running) {
+    const usage = state.tracker.snapshot(running);
+    if (!usage) return;
+    const key = JSON.stringify(usage);
+    if (key === state.sent) return;
+    state.sent = key;
+    emit('thread/tokenUsage/updated', {threadId: id, usage});
+  }
+  async function readUsage(s) {
+    const id = s.id;
+    const native = nativeStates.get(id);
+    if (!native || !readNativeSteps) return null;
+    const state = usageFor(id);
+    const running = native.type === 'active';
+    const version = [s.nativeUpdatedAt, native.stepCount, native.trajectoryId].join('/');
+    if (state.tracker.complete && (running
+      ? agentStateStreams.get(id)?.usageReady && state.tracker.length >= native.stepCount
+      : state.version === version)) return state.tracker.snapshot(running);
+    const previous = state.tracker;
+    const revision = previous.revision;
+    let result;
+    try {
+      result = await readNativeSteps(s.nativeId, 0);
+    } catch (error) {
+      // The native reader caps each response. A tail can still provide whole recent
+      // turns, but must never be labelled as the conversation total.
+      const offset = Math.max(0, (native.stepCount || 0) - INITIAL_HISTORY_STEP_WINDOW);
+      if (error.code !== 'RESPONSE_LIMIT' || !offset) throw error;
+      onError(error);
+      result = await readNativeSteps(s.nativeId, offset);
+      if (result) result = {...result, stepOffset: result.stepOffset ?? offset};
+    }
+    if (tokenUsage.get(id) !== state || sessions.get(id) !== s) return null;
+    const activeNow = nativeStates.get(id)?.type === 'active';
+    if (state.tracker !== previous || previous.revision !== revision || running !== activeNow) {
+      return state.tracker.snapshot(activeNow);
+    }
+    if (!result) return null;
+    if (!Array.isArray(result.steps)) throw acpError('PROTOCOL_ERROR', 'Missing AGY usage steps', 'thread/contextWindow/read');
+    const tracker = createAntigravityTokenUsage(id);
+    tracker.observe(result.steps, result.stepOffset ?? 0);
+    state.tracker = tracker;
+    const inProgress = activeNow || result.row?.status === 'active';
+    state.version = inProgress ? null : version;
+    return tracker.snapshot(inProgress);
+  }
   function persist(s) {
     try {
       fs.mkdirSync(stateDir, {recursive: true, mode: 0o700});
@@ -925,6 +980,10 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       s.updatedAt = Math.max(s.updatedAt || 0, Date.now());
     }
     if (mirror.started) {
+      const usage = tokenUsage.get(threadId);
+      if (usage?.tracker.snapshot(true)?.turnUsage[mirror.turnId]?.completed === false) {
+        publishUsage(threadId, usage, false);
+      }
       const completedAt = Date.now();
       const startedAt = mirror.startedAtMs || completedAt;
       const durationMs = Math.max(0, completedAt - startedAt);
@@ -935,7 +994,33 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       });
     }
   }
-  function applyDesktopSteps(threadId, steps, baseOffset, fetchOffset, cwd, {daemonStepSet = null} = {}) {
+  // The trajectory, not the separately read catalog, defines the turn boundary.
+  // Use the same identity for history, submit acknowledgements and live events.
+  function nativeUserItem(threadId, index, step, submission) {
+    const nativeId = step.userInput?.clientMessageId?.trim?.();
+    const clientId = nativeId || submission?.clientId;
+    const startedAtMs = parseStepTimestampMs(step.metadata?.createdAt);
+    return {
+      id: `${threadId}:step:${index}:step:${index}:user`,
+      type: 'userMessage',
+      content: submission?.content ?? extractAgyUserInputContent(step.userInput),
+      ...(clientId ? {clientId, clientUserMessageId: clientId} : {}),
+      ...(startedAtMs != null ? {startedAtMs} : {}),
+    };
+  }
+  function applyDesktopSteps(threadId, steps, baseOffset, fetchOffset, cwd, options = {}) {
+    // Several inputs can arrive between two reads. Finish each preceding slice
+    // before opening the next mirror, including replies just before an interrupt.
+    let start = 0;
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i]?.type !== 'CORTEX_STEP_TYPE_USER_INPUT') continue;
+      if (i > start) applyTurnSteps(threadId, steps.slice(start, i), baseOffset, fetchOffset + start, cwd, options);
+      start = i;
+      baseOffset = fetchOffset + i;
+    }
+    if (start < steps.length) applyTurnSteps(threadId, start ? steps.slice(start) : steps, baseOffset, fetchOffset + start, cwd, options);
+  }
+  function applyTurnSteps(threadId, steps, baseOffset, fetchOffset, cwd, {daemonStepSet = null, submission = null} = {}) {
     let mirror = desktopMirrors.get(threadId);
     const turnId = `${threadId}:step:${baseOffset}`;
     const firstStepMs = (() => {
@@ -992,6 +1077,11 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         turn: {id: mirror.turnId, status: 'inProgress', startedAt, startedAtMs: startedAt, items: []},
       });
     }
+    const usage = usageFor(threadId);
+    if (!agentStateStreams.get(threadId)?.usageReady && usage.tracker.observe(steps, fetchOffset)) {
+      usage.version = null;
+      publishUsage(threadId, usage, true);
+    }
     let leadingTerminal = 0;
     let sawNonTerminal = false;
     let pendingPlan = null;
@@ -1021,17 +1111,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         : step.status === 'CORTEX_STEP_STATUS_ERROR' || step.status === 'CORTEX_STEP_STATUS_CANCELED' ? 'failed'
         : 'inProgress';
       if (step.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
-        const itemId = `${mirror.turnId}:step:${idx}:user`;
+        const item = nativeUserItem(threadId, idx, step, submission?.index === idx ? submission : null);
+        const itemId = item.id;
         if (!mirror.items.has(itemId)) {
-          const stepClientId = typeof step.userInput?.clientMessageId === 'string' && step.userInput.clientMessageId.trim()
-            ? step.userInput.clientMessageId.trim()
-            : null;
-          const item = {
-            id: itemId,
-            type: 'userMessage',
-            content: extractAgyUserInputContent(step.userInput),
-            ...(stepClientId ? {clientId: stepClientId} : {}),
-          };
           mirror.items.set(itemId, item);
           emit('item/completed', {threadId, turnId: mirror.turnId, item: {...item}});
         }
@@ -1309,19 +1391,47 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     }
     return baseOffset;
   }
-  function sliceDesktopStepsForRow(row, baseOffset, fetchOffset, steps) {
-    let effectiveBase = baseOffset;
-    let effectiveFetch = fetchOffset;
-    let effectiveSteps = Array.isArray(steps) ? steps : [];
-    if (row && Number.isInteger(row.lastUserInputStepIndex) && row.lastUserInputStepIndex > effectiveBase) {
-      effectiveBase = row.lastUserInputStepIndex;
-      if (effectiveBase > effectiveFetch) {
-        const skip = effectiveBase - effectiveFetch;
-        effectiveSteps = skip < effectiveSteps.length ? effectiveSteps.slice(skip) : [];
-        effectiveFetch = effectiveBase;
+  function desktopCursor(id, state, row = state, checkIdle = false) {
+    if (state?.awaitingInput) return {baseOffset: null, fetchOffset: state.awaitingInput.from};
+    // Once subscribed, consume from our own cursor. The catalog may already
+    // point at a later input or still point at the preceding one.
+    const baseOffset = Math.max(0, desktopMirrors.get(id)?.baseOffset ?? row?.lastUserInputStepIndex ?? state?.lastUserInputStepIndex ?? 0);
+    return {baseOffset, fetchOffset: checkIdle ? baseOffset : computeDesktopFetchOffset(id, baseOffset)};
+  }
+  function desktopBatch(state, cursor, result) {
+    const offset = result.stepOffset ?? cursor.fetchOffset;
+    const steps = result.steps || [];
+    let first = Math.max(0, cursor.fetchOffset - offset);
+    let base = cursor.baseOffset;
+    if (base == null) {
+      // No step from the old turn is part of the newly submitted turn.
+      while (first < steps.length && steps[first]?.type !== 'CORTEX_STEP_TYPE_USER_INPUT') first++;
+      if (first < steps.length) {
+        base = offset + first;
+        delete state.awaitingInput;
       }
     }
-    return {effectiveBase, effectiveFetch, effectiveSteps};
+    if (state) {
+      state.stepCount = Math.max(state.stepCount ?? 0, offset + steps.length);
+      for (let i = steps.length - 1; i >= first; i--) {
+        if (steps[i]?.type !== 'CORTEX_STEP_TYPE_USER_INPUT') continue;
+        state.lastUserInputStepIndex = offset + i;
+        state.lastUserInputTime = steps[i].metadata?.createdAt ?? null;
+        break;
+      }
+    }
+    return {effectiveBase: base, effectiveFetch: offset + first, effectiveSteps: first ? steps.slice(first) : steps};
+  }
+  // An idle snapshot can still describe the previous turn immediately after
+  // submission. Keep the normal reader alive until the owner catches up. This
+  // deadline bounds an unconfirmed submission, never assigns it a step ID.
+  function awaitingNativeInput(id, state, row) {
+    if (!state?.awaitingInput || row?.interrupted) return false;
+    if (Date.now() - state.awaitingInput.since < 15000) return true;
+    onError(acpError('NATIVE_INPUT_UNCONFIRMED', 'Antigravity is idle without the submitted input',
+      'observeSubmission', undefined, {threadId: id, submitted: true, offset: state.awaitingInput.from}));
+    delete state.awaitingInput;
+    return false;
   }
   function isSessionStillRunningFromNative(row, observedSteps, {fetchOffset = 0, cwd = null} = {}) {
     const ns = row?.nativeStatus;
@@ -1389,26 +1499,24 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           const st = nativeStates.get(id);
           if (!s || active.has(id) || st?.type !== 'active') return;
           if (st.stepLimitCooldownUntil && Date.now() < st.stepLimitCooldownUntil) return;
-          const baseOffset = Number.isInteger(st.lastUserInputStepIndex) ? st.lastUserInputStepIndex : 0;
-          const fetchOffset = computeDesktopFetchOffset(id, baseOffset);
+          const cursor = desktopCursor(id, st);
+          const {baseOffset, fetchOffset} = cursor;
           try {
             const readSequence = ++nativeReadSequence;
             const res = await readNativeSteps(s.nativeId, fetchOffset);
             if (!res || active.has(id) || nativeStates.get(id)?.type !== 'active') return;
             st.lastStepErrorSig = null;
             st.stepLimitCooldownUntil = 0;
-            const {effectiveBase, effectiveFetch, effectiveSteps} = sliceDesktopStepsForRow(
-              res.row, baseOffset, fetchOffset, res.steps,
-            );
+            const {effectiveBase, effectiveFetch, effectiveSteps} = desktopBatch(st, cursor, res);
             if (managedLs && !s.pendingModel && effectiveSteps.some(step => step?.userInput)) {
               const model = await inferModelFromNativeSteps(s, effectiveSteps);
               if (model && model !== s.model) persistObservedSession(s, {...s, model});
             }
             const executorIdle = res.row?.status === 'idle' || res.row?.nativeStatus === 'CASCADE_RUN_STATUS_IDLE';
-            const continuing = executorIdle && isSessionStillRunningFromNative(res.row, effectiveSteps, {fetchOffset: effectiveFetch, cwd: s.cwd});
+            const continuing = executorIdle && (awaitingNativeInput(id, st, res.row) ||
+              isSessionStillRunningFromNative(res.row, effectiveSteps, {fetchOffset: effectiveFetch, cwd: s.cwd}));
             if (res.row) {
-              if (Number.isInteger(res.row.lastUserInputStepIndex)) st.lastUserInputStepIndex = res.row.lastUserInputStepIndex;
-              if (Number.isInteger(res.row.stepCount)) st.stepCount = res.row.stepCount;
+              if (Number.isInteger(res.row.stepCount)) st.stepCount = Math.max(st.stepCount, res.row.stepCount);
               st.nativeStatus = res.row.nativeStatus || st.nativeStatus;
               st.hasBackgroundTask = Boolean(res.row.hasBackgroundTask);
               st.backgroundTaskStepIndices = res.row.backgroundTaskStepIndices || [];
@@ -1484,7 +1592,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
               const jumpedOffset = Number.isInteger(st.stepCount) && st.stepCount > fetchOffset + 2
                 ? st.stepCount - 2
                 : null;
-              if (jumpedOffset != null) {
+              if (jumpedOffset != null && baseOffset != null) {
                 const mirror = desktopMirrors.get(id) || {
                   baseOffset, fetchOffset: jumpedOffset, turnId: `${id}:step:${baseOffset}`,
                   started: false, items: new Map(), texts: new Map(),
@@ -1580,6 +1688,15 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
             updateStepPollerCadence();
           }
           if (message?.update) {
+            const delta = message.update.mainTrajectoryUpdate?.stepsUpdate;
+            if (Array.isArray(delta?.indices) && nativeStates.get(id)?.type === 'active') {
+              const usage = usageFor(id);
+              if (usage.tracker.observe(delta.steps, 0, delta.indices, delta.totalLength)) {
+                usage.version = null;
+                publishUsage(id, usage, true);
+              }
+              entry.usageReady = usage.tracker.complete && usage.tracker.length === delta.totalLength;
+            }
             scheduleAgentStatePushRefresh();
           }
         },
@@ -1612,6 +1729,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
   }
   function removeDeletedSession(s) {
     const id = s.id;
+    tokenUsage.delete(id);
     deletedDuringRefresh?.add(id);
     if (summaryIndex) delete summaryIndex[s.nativeId];
     syncDesktopApprovals(id, null);
@@ -1963,11 +2081,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           (effectiveNativeStatus === 'CASCADE_RUN_STATUS_IDLE' && effectiveRowStatus === 'active')
         )) {
           const rowCwd = old?.cwd || row.cwd;
-          const baseOffset = Number.isInteger(row.lastUserInputStepIndex)
-            ? row.lastUserInputStepIndex
-            : (Number.isInteger(priorNativeState?.lastUserInputStepIndex) ? priorNativeState.lastUserInputStepIndex : 0);
           const checkingIdleOverride = effectiveNativeStatus === 'CASCADE_RUN_STATUS_IDLE' && effectiveRowStatus === 'active';
-          const fetchOffset = checkingIdleOverride ? baseOffset : computeDesktopFetchOffset(id, baseOffset);
+          const cursor = desktopCursor(id, priorNativeState, row, checkingIdleOverride);
+          const {fetchOffset} = cursor;
           let tailSteps = [];
           let tailFetchOffset = fetchOffset;
           let tailRow = row;
@@ -1976,7 +2092,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
             const tailRes = await readNativeSteps(row.sessionId, fetchOffset);
             if (tailRes && Array.isArray(tailRes.steps)) {
               tailAvailable = true;
-              const sliced = sliceDesktopStepsForRow(tailRes.row || row, baseOffset, fetchOffset, tailRes.steps);
+              const sliced = desktopBatch(priorNativeState, cursor, tailRes);
               tailSteps = sliced.effectiveSteps;
               tailFetchOffset = sliced.effectiveFetch;
               tailRow = tailRes.row ? {
@@ -1996,7 +2112,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           }
           // Keep polling an existing turn on an unavailable tail. An explicit
           // interruption remains authoritative, including during a read failure.
-          if ((!tailAvailable && !row.interrupted) ||
+          if ((!tailAvailable && !row.interrupted) || awaitingNativeInput(id, priorNativeState, tailRow) ||
               isSessionStillRunningFromNative(tailRow, tailSteps, {fetchOffset: tailFetchOffset, cwd: rowCwd})) {
             effectiveRowStatus = 'active';
             waitingSteps = tailRow?.waitingSteps || waitingSteps;
@@ -2019,9 +2135,10 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           hasBackgroundTask: effectiveHasBgTask,
           backgroundTaskStepIndices: effectiveBgStepIndices,
           runningTasks: syncedRunningTasks,
-          lastUserInputTime: row.lastUserInputTime || null,
-          lastUserInputStepIndex: row.lastUserInputStepIndex ?? null,
-          stepCount: row.stepCount ?? null,
+          awaitingInput: effectiveRowStatus === 'active' ? priorNativeState?.awaitingInput : undefined,
+          lastUserInputTime: desktopMirrors.has(id) ? priorNativeState?.lastUserInputTime : row.lastUserInputTime || null,
+          lastUserInputStepIndex: desktopMirrors.get(id)?.baseOffset ?? row.lastUserInputStepIndex ?? null,
+          stepCount: desktopMirrors.has(id) ? Math.max(priorNativeState?.stepCount ?? 0, row.stepCount ?? 0) : row.stepCount ?? null,
           trajectoryId: row.trajectoryId || null,
           readSequence,
           waitingSteps: effectiveRowStatus === 'active' ? waitingSteps : [],
@@ -2126,22 +2243,13 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       if (step.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
         if (effectiveStartStep == null) effectiveStartStep = stepIdx;
         const turnId = `${threadId}:step:${stepIdx}`;
-        const stepClientId = typeof step.userInput?.clientMessageId === 'string' && step.userInput.clientMessageId.trim()
-          ? step.userInput.clientMessageId.trim()
-          : null;
         current = {
           id: turnId,
           status: 'completed',
           startedAt: stepCreatedAt,
           startedAtMs: stepCreatedAt,
           completedAt: stepCreatedAt,
-          items: [{
-            id: `${turnId}:step:${stepIdx}:user`,
-            type: 'userMessage',
-            content: extractAgyUserInputContent(step.userInput),
-            ...(stepClientId ? {clientId: stepClientId} : {}),
-            ...(stepCreatedAt != null ? {startedAtMs: stepCreatedAt} : {}),
-          }],
+          items: [nativeUserItem(threadId, stepIdx, step)],
         };
         turns.push(current);
         noteStepEnd(current, step);
@@ -2837,29 +2945,58 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     emit('serverRequest/resolved', {requestId: message.id, threadId: p.threadId});
     return true;
   }
-  async function probeSubmittedUserStep(nativeId, {probeStart, priorLastUserStep, initialStepCount, maxAttempts}) {
-    let observedStepCount = initialStepCount;
-    let detectedOffset = null;
-    if (!readNativeSteps) return {stepOffset: detectedOffset, observedStepCount};
-    for (let probe = 0; probe < maxAttempts; probe++) {
-      try {
-        const res = await readNativeSteps(nativeId, probeStart);
-        if (Number.isInteger(res?.row?.stepCount)) {
-          observedStepCount = Math.max(observedStepCount, res.row.stepCount);
-        }
-        if (Number.isInteger(res?.row?.lastUserInputStepIndex) && res.row.lastUserInputStepIndex > priorLastUserStep) {
-          detectedOffset = res.row.lastUserInputStepIndex;
-          break;
-        }
-        const userIdxInSlice = Array.isArray(res?.steps) ? res.steps.findIndex(st => st?.type === 'CORTEX_STEP_TYPE_USER_INPUT') : -1;
-        if (userIdxInSlice >= 0) {
-          detectedOffset = probeStart + userIdxInSlice;
-          break;
-        }
-      } catch {}
-      if (probe + 1 < maxAttempts) await new Promise(r => setTimeout(r, 50));
+  // Submission is an acknowledgement, not an input step. Project the first
+  // available native batch now, or let the regular live reader do it later.
+  async function observeSubmission(s, prior, {clientId, content, steer = false}) {
+    const id = s.id;
+    // Empty trajectories can report zero for both the count and the last
+    // index. Step zero is then the first input, not one we have already read.
+    const from = prior.stepCount === 0 ? 0 : Math.max(0, prior.stepCount ?? 0, (prior.lastUserInputStepIndex ?? -1) + 1);
+    const now = Date.now();
+    s.updatedAt = s.visitedAt = now;
+    s.historyVersion = null;
+    persist(s);
+    const state = {
+      ...prior, type: 'active', nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
+      waitingSteps: [], readSequence: ++nativeReadSequence,
+      ...(!steer && readNativeSteps ? {awaitingInput: {from, since: now}} : {}),
+    };
+    nativeStates.set(id, state);
+    settledIdleSignatures.delete(id);
+    predictor.invalidate(id);
+    if (!steer) {
+      emit('thread/name/updated', {threadId: id, threadName: s.title});
+      emit('thread/status/changed', {threadId: id, status: runtimeStatus(s)});
     }
-    return {stepOffset: detectedOffset, observedStepCount};
+    ensureStepPoller();
+    if (!readNativeSteps) return null;
+    setImmediate(() => { pollDesktopMirrorsOnce().catch(onError); });
+    const cursor = desktopCursor(id, state);
+    let result;
+    try {
+      result = await readNativeSteps(s.nativeId, cursor.fetchOffset);
+    } catch (cause) {
+      // Already submitted. A read failure must not invite a second send.
+      onError(acpError('NATIVE_STEP_READ_FAILED', 'Cannot read submitted Antigravity input',
+        'observeSubmission', cause, {threadId: id, submitted: true, offset: cursor.fetchOffset}));
+      return null;
+    }
+    if (!result?.steps?.length) return null;
+    const {effectiveSteps, effectiveFetch, effectiveBase} = desktopBatch(state, cursor, result);
+    const inputs = [];
+    for (const [i, step] of effectiveSteps.entries()) {
+      if (step?.type === 'CORTEX_STEP_TYPE_USER_INPUT' && effectiveFetch + i >= from)
+        inputs.push({index: effectiveFetch + i, clientId: step.userInput?.clientMessageId});
+    }
+    // Older native owners can omit clientMessageId. Only associate original
+    // upload paths when the acknowledgement identifies an unambiguous input.
+    const match = inputs.find(input => clientId && input.clientId === clientId) ??
+      (inputs.length === 1 && !inputs[0].clientId ? inputs[0] : null);
+    applyDesktopSteps(id, effectiveSteps, effectiveBase, effectiveFetch, s.cwd, {
+      daemonStepSet: collectDaemonStepIndices(result.row, state.runningTasks),
+      submission: match ? {index: match.index, clientId, content} : null,
+    });
+    return match ? `${id}:step:${match.index}` : null;
   }
   // Called within the session's serial queue. Do not publish an optimistic annotation.
   async function annotate(s, patch, options = {}) {
@@ -2900,9 +3037,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     if (sendNativeMessage) {
       const requestedModel = params.model || s.model || null;
       const priorNative = nativeStates.get(id) || {};
-      const priorLastUserStep = Number.isInteger(priorNative.lastUserInputStepIndex) ? priorNative.lastUserInputStepIndex : -1;
-      const priorStepCount = Number.isInteger(priorNative.stepCount) ? priorNative.stepCount : 0;
+      const clientId = params.clientUserMessageId?.trim?.() || null;
       const nativeSent = await sendNativeMessage(s.nativeId, blocks, {
+        ...(clientId ? {clientMessageId: clientId} : {}),
         model: requestedModel,
         fullAccess: s.accessMode === 'full-access',
       });
@@ -2916,8 +3053,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           const text = blocks.filter(b => b.type === 'text').map(b => b.text).join(' ').trim();
           const seed = writeAnnotations ? agyTitleSeed(text) : text.slice(0, 80);
           s.title = seed || 'New chat';
-          if (writeAnnotations && s.createdFromPhone && priorStepCount === 0 &&
-              priorLastUserStep < 0 && HAS_CJK_RE.test(seed)) {
+          if (writeAnnotations && s.createdFromPhone && (priorNative.stepCount ?? 0) === 0 &&
+              (priorNative.lastUserInputStepIndex ?? -1) < 0 && HAS_CJK_RE.test(seed)) {
             // The turn was already accepted. A title error must never invite a duplicate send.
             serial(id, async () => {
               if (!shuttingDown && s.title === seed) await annotate(s, {title: seed}, {onlyUntitled: true});
@@ -2925,61 +3062,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           }
         }
         delete s.createdFromPhone;
-        // Discover the exact step index of the newly submitted USER_INPUT so live streaming and
-        // subsequent history sync share identical turnId/itemId and never replay the previous turn.
-        const fallbackStepOffset = Math.max(priorStepCount, priorLastUserStep + 1);
-        const probeResult = await probeSubmittedUserStep(s.nativeId, {
-          probeStart: Math.max(0, priorStepCount),
-          priorLastUserStep,
-          initialStepCount: Math.max(priorStepCount, fallbackStepOffset + 1),
-          maxAttempts: 5,
-        });
-        const turnStepOffset = probeResult.stepOffset ?? fallbackStepOffset;
-        const observedStepCount = probeResult.observedStepCount;
-        const nowMs = Date.now();
-        const turnId = `${id}:step:${turnStepOffset}`;
-        predictor.invalidate(id, turnId);
-        const userItemId = `${turnId}:step:${turnStepOffset}:user`;
-        const turnClientId = typeof params.clientUserMessageId === 'string' && params.clientUserMessageId.trim()
-          ? params.clientUserMessageId.trim()
-          : null;
-        const userItem = {
-          id: userItemId,
-          type: 'userMessage',
-          content: userContent,
-          startedAtMs: nowMs,
-          ...(turnClientId ? {clientId: turnClientId} : {}),
-        };
-        const mirror = {
-          baseOffset: turnStepOffset,
-          fetchOffset: turnStepOffset + 1,
-          turnId,
-          startedAtMs: nowMs,
-          started: true,
-          items: new Map([[userItemId, userItem]]),
-          texts: new Map(),
-        };
-        desktopMirrors.set(id, mirror);
-        finalizedMirrors.delete(id);
-        s.updatedAt = nowMs;
-        s.visitedAt = nowMs;
-        s.historyVersion = null;
-        persist(s);
-        nativeStates.set(id, {
-          ...priorNative,
-          type: 'active',
-          nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
-          waitingSteps: [], readSequence: ++nativeReadSequence,
-          lastUserInputStepIndex: turnStepOffset,
-          stepCount: Math.max(observedStepCount, turnStepOffset + 1),
-        });
-        emit('thread/name/updated', {threadId: id, threadName: s.title});
-        emit('thread/status/changed', {threadId: id, status: runtimeStatus(s)});
-        emit('turn/started', {threadId: id, turnId, turn: {id: turnId, status: 'inProgress', startedAt: nowMs, startedAtMs: nowMs, items: []}});
-        emit('item/completed', {threadId: id, turnId, item: userItem});
-        ensureStepPoller();
-        setImmediate(() => { pollDesktopMirrorsOnce().catch(onError); });
-        return {turn: {id: turnId, status: 'inProgress'}};
+        const turnId = await observeSubmission(s, priorNative, {clientId, content: userContent});
+        return turnId ? {turn: {id: turnId, status: 'inProgress'}}
+          : {submitted: true, pendingUserInput: true};
       }
       if (nativeOnly) {
         throw acpError('NATIVE_OFFLINE', 'Antigravity language_server is not available to submit turn', method, undefined, {threadId: id, notSubmitted: true});
@@ -3049,8 +3134,6 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     const clientMessageId = typeof params.clientUserMessageId === 'string' && params.clientUserMessageId.trim()
       ? params.clientUserMessageId.trim()
       : null;
-    const priorLastUserStep = Number.isInteger(priorNative.lastUserInputStepIndex) ? priorNative.lastUserInputStepIndex : -1;
-    const priorStepCount = Number.isInteger(priorNative.stepCount) ? priorNative.stepCount : 0;
     const nativeSent = await sendNativeMessage(s.nativeId, blocks, {
       model: requestedModel,
       fullAccess: s.accessMode === 'full-access',
@@ -3064,69 +3147,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
       s.model = params.model;
       s.revision = (s.revision || 0) + 1;
     }
-    const nowMs = Date.now();
-    const {stepOffset: steeredStepOffset, observedStepCount} = await probeSubmittedUserStep(s.nativeId, {
-      probeStart: Math.max(0, priorStepCount, priorLastUserStep + 1),
-      priorLastUserStep,
-      initialStepCount: priorStepCount,
-      maxAttempts: 4,
-    });
-    if (Number.isInteger(steeredStepOffset)) {
-      const existingMirror = desktopMirrors.get(id);
-      if (existingMirror && existingMirror.baseOffset !== steeredStepOffset) {
-        finalizeDesktopMirror(id, 'completed');
-      }
-      const turnId = `${id}:step:${steeredStepOffset}`;
-      const userItemId = `${turnId}:step:${steeredStepOffset}:user`;
-      const userItem = {id: userItemId, type: 'userMessage', content: userContent, startedAtMs: nowMs};
-      const mirror = {
-        baseOffset: steeredStepOffset,
-        fetchOffset: steeredStepOffset + 1,
-        turnId,
-        startedAtMs: nowMs,
-        started: true,
-        items: new Map([[userItemId, userItem]]),
-        texts: new Map(),
-        finalizedItemIds: new Set(),
-        settledStepIndices: new Set([steeredStepOffset]),
-      };
-      desktopMirrors.set(id, mirror);
-      finalizedMirrors.delete(id);
-      s.updatedAt = nowMs;
-      s.visitedAt = nowMs;
-      s.historyVersion = null;
-      persist(s);
-      nativeStates.set(id, {
-        ...priorNative,
-        type: 'active',
-        nativeStatus: 'CASCADE_RUN_STATUS_RUNNING',
-        waitingSteps: [], readSequence: ++nativeReadSequence,
-        lastUserInputStepIndex: steeredStepOffset,
-        stepCount: Math.max(observedStepCount, steeredStepOffset + 1),
-      });
-      predictor.invalidate(id, turnId);
-      emit('turn/started', {threadId: id, turnId, turn: {id: turnId, status: 'inProgress', startedAt: nowMs, startedAtMs: nowMs, items: []}});
-      emit('item/completed', {threadId: id, turnId, item: userItem});
-      ensureStepPoller();
-      setImmediate(() => { pollDesktopMirrorsOnce().catch(onError); });
-      return {turnId, steered: true};
-    }
-    const existingMirror = desktopMirrors.get(id);
-    const activeTurnId = existingMirror?.turnId || nativeTurnId || expectedTurnId || `${id}:step:0`;
-    const pendingItemId = `${activeTurnId}:agy-steer-pending:${clientMessageId || randomUUID()}:user`;
-    const pendingItem = {id: pendingItemId, type: 'userMessage', content: userContent, startedAtMs: nowMs};
-    if (existingMirror?.started) {
-      existingMirror.items.set(pendingItemId, pendingItem);
-    }
-    s.updatedAt = nowMs;
-    s.visitedAt = nowMs;
-    s.historyVersion = null;
-    persist(s);
-    predictor.invalidate(id);
-    emit('item/completed', {threadId: id, turnId: activeTurnId, item: pendingItem});
-    ensureStepPoller();
-    setImmediate(() => { pollDesktopMirrorsOnce().catch(onError); });
-    return {turnId: activeTurnId, steered: true, pendingNextInvocation: true};
+    const turnId = await observeSubmission(s, priorNative, {clientId: clientMessageId, content: userContent, steer: true});
+    return turnId ? {turnId, steered: true}
+      : {turnId: desktopMirrors.get(id)?.turnId || nativeTurnId, steered: true, pendingNextInvocation: true};
   }
   function notifyQueueChanged(id) {
     // Android reconciles its outbox by receipt against thread/queue/list.
@@ -3157,7 +3180,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         persist({...s, queued: remaining});
         s.queued = remaining;
         try {
-          await startTurnForSession(s, {input, model: next.model}, 'turn/start', {echoInput});
+          await startTurnForSession(s, {input, model: next.model, clientUserMessageId: next.clientUserMessageId}, 'turn/start', {echoInput});
         } catch (error) {
           if (error.data?.notSubmitted) {
             s.queued.unshift(next);
@@ -3251,7 +3274,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
         };
         if (liveIdx >= 0) turnRows[liveIdx] = liveHeader;
         else turnRows.push(liveHeader);
-      } else if (isNativeActive) {
+      } else if (isNativeActive && !nativeStates.get(s.id)?.awaitingInput) {
         const stepIdx = nativeStates.get(s.id)?.lastUserInputStepIndex;
         const liveTurnId = Number.isInteger(stepIdx)
           ? `${s.id}:step:${stepIdx}`
@@ -3453,6 +3476,9 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     if (['thread/read', 'thread/resume', 'thread/items/list', 'thread/turns/list', 'turn/start', 'thread/settings/update', 'thread/archive', 'thread/unarchive', 'thread/delete', 'thread/fork', 'thread/revert'].includes(method) && !active.has(id)) {
       await refreshThreadCatalog({force: needsFreshCatalog});
     }
+    if (method === 'thread/contextWindow/read' && !nativeStates.has(id) && !active.has(id)) {
+      await refreshThreadCatalog();
+    }
     if (method === 'composer/prediction/read' && !active.has(id)) {
       await refreshThreadCatalog({force: true});
     } else if (method === 'turn/steer' && !active.has(id)) {
@@ -3467,6 +3493,8 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
     }
     const s = sessions.get(id);
     if (!s) throw acpError('UNKNOWN_SESSION', 'Antigravity session was not found on this host', method);
+    // A large trajectory read must not block turn headers, steering or interrupts.
+    if (method === 'thread/contextWindow/read') return {threadId: id, usage: await readUsage(s)};
     if (method === 'remodex/antigravity/artifacts/read') {
       if (!readNativeArtifacts) {
         throw acpError('UNSUPPORTED_OPERATION', 'Reading Antigravity artifacts requires native language_server support', method, undefined, {threadId: id, notSubmitted: true});
@@ -3891,6 +3919,7 @@ function createAntigravitySource({command = process.env.REMODEX_AGY_BIN, stateDi
           stepIndex: revertToStepIndex,
           conversationOnly: params.conversationOnly === true,
         });
+        tokenUsage.delete(id);
         desktopMirrors.delete(id);
         finalizedMirrors.delete(id);
         settledIdleSignatures.delete(id);

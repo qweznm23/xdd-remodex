@@ -12,8 +12,6 @@ object AppRoutes {
     const val About = "about"
     const val WhatsNew = "whats_new"
     const val TesterHq = "tester_hq"
-    const val Terminal = "terminal"
-    const val TerminalCdHintQuery = "cdHint"
 
     const val NewChatDraftRouteIdArg = "routeId"
     const val NewChatDraftSourceArg = "source"
@@ -35,10 +33,5 @@ object AppRoutes {
         )
         val base = "new_chat_draft/${route.id}/${route.source.name}"
         return if (query.isEmpty()) base else query.joinToString("&", prefix = "$base?")
-    }
-
-    fun terminalRoute(cdHint: String? = null): String {
-        val path = cdHint?.trim()?.takeIf { it.isNotEmpty() } ?: return Terminal
-        return "$Terminal?$TerminalCdHintQuery=${Uri.encode(path)}"
     }
 }

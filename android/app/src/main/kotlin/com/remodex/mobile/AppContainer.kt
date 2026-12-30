@@ -17,9 +17,6 @@ import com.remodex.mobile.data.PetCompanionStore
 import com.remodex.mobile.services.RelayHealthClient
 import com.remodex.mobile.services.SubscriptionService
 import com.remodex.mobile.services.CodexService
-import com.remodex.mobile.terminal.SecureTerminalKeyValueStore
-import com.remodex.mobile.terminal.TerminalProfileRepository
-import com.remodex.mobile.terminal.TerminalTrustedHostRepository
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,12 +113,6 @@ object AppContainer {
     lateinit var betaEngagementRepository: BetaEngagementRepository
         private set
 
-    lateinit var terminalProfileRepository: TerminalProfileRepository
-        private set
-
-    lateinit var terminalTrustedHostRepository: TerminalTrustedHostRepository
-        private set
-
     lateinit var petCompanionStore: PetCompanionStore
         private set
 
@@ -142,9 +133,6 @@ object AppContainer {
         appContext = app
         imagePreviews = com.remodex.mobile.services.WorkspacePreviewCache(java.io.File(app.cacheDir,"workspace-previews"))
         secureStore = SecureStore(app)
-        val terminalStore = SecureTerminalKeyValueStore(secureStore)
-        terminalProfileRepository = TerminalProfileRepository(terminalStore)
-        terminalTrustedHostRepository = TerminalTrustedHostRepository(terminalStore)
         messagePersistence = CodexMessagePersistence(app, secureStore)
         aiChangeSetPersistence = AIChangeSetPersistence(app)
         sessionPersistence = SessionPersistence(secureStore, app)

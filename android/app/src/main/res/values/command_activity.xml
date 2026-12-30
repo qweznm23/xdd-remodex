@@ -1,0 +1,23 @@
+<resources>
+    <plurals name="command_activity_running">
+        <item quantity="one">Running %1$d command</item>
+        <item quantity="other">Running %1$d commands</item>
+    </plurals>
+    <plurals name="command_activity_finished">
+        <item quantity="one">Ran %1$d command</item>
+        <item quantity="other">Ran %1$d commands</item>
+    </plurals>
+    <string name="command_activity_read">Read</string>
+    <string name="command_activity_search">Search</string>
+    <string name="command_activity_list">List files</string>
+    <string name="command_activity_run">Shell</string>
+    <string name="command_activity_progress">%1$d/%2$d finished</string>
+    <string name="command_activity_failed">%1$d failed</string>
+    <string name="command_activity_stopped">%1$d stopped</string>
+    <string name="command_reading">Reading file</string>
+    <string name="command_read">Read file</string>
+    <string name="command_listing">Listing files</string>
+    <string name="command_listed">Listed files</string>
+    <string name="command_searching">Searching</string>
+    <string name="command_searched">Searched</string>
+</resources>

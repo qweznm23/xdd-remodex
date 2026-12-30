@@ -1,5 +1,6 @@
 package com.remodex.mobile.data
 
+import com.remodex.mobile.core.model.CommandActivity
 import com.remodex.mobile.core.model.CodexMessage
 import com.remodex.mobile.core.model.CodexImageAttachment
 import com.remodex.mobile.core.model.CodexMessageKind
@@ -144,6 +145,7 @@ internal object ThreadHistoryDecoder {
                             turnId,
                             itemId,
                             ts,
+                            commandActivity = CommandExecutionEventParser.activity(itemObject),
                         )
                     "imagegeneration", "imagegenerationcall", "imagegenerationend", "imageview" -> {
                         val imageAttachments = decodeGeneratedImageAttachments(itemObject)
@@ -343,6 +345,7 @@ internal object ThreadHistoryDecoder {
         structuredUserInputRequest: com.remodex.mobile.core.model.CodexStructuredUserInputRequest? = null,
         reasoningSummary: Map<Int, String> = emptyMap(),
         clientUserMessageId: String? = null,
+        commandActivity: CommandActivity? = null,
     ) {
         val t = sanitizeTextForKind(kind, text)
         if (t.isEmpty() && attachments.isEmpty() && kind != CodexMessageKind.plan && subagentAction == null && structuredUserInputRequest == null) return
@@ -355,6 +358,7 @@ internal object ThreadHistoryDecoder {
                 text = t,
                 reasoningSummary = reasoningSummary,
                 userMirrorId = clientUserMessageId,
+                commandActivity = commandActivity,
                 createdAt = createdAt,
                 turnId = turnId,
                 itemId = itemId,
@@ -917,7 +921,9 @@ internal object ThreadHistoryDecoder {
                 status.contains("fail", ignoreCase = true) || status.contains("error", ignoreCase = true) ->
                     "failed"
                 status.contains("cancel", ignoreCase = true) ||
-                    status.contains("abort", ignoreCase = true) -> "stopped"
+                    status.contains("abort", ignoreCase = true) ||
+                    status.equals("declined", ignoreCase = true) ||
+                    status.equals("interrupted", ignoreCase = true) -> "stopped"
                 status.contains("complete", ignoreCase = true) ||
                     status.contains("success", ignoreCase = true) -> "completed"
                 else -> "running"

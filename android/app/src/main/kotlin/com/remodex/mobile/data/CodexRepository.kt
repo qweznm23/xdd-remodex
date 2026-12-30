@@ -333,7 +333,18 @@ interface CodexRepository {
         draft: String,
     ) = Unit
 
-    suspend fun clearComposerDraft(threadId: String) = saveComposerDraft(threadId, "")
+    suspend fun loadComposerDraftAttachments(threadId: String): List<com.remodex.mobile.core.model.PersistedComposerAttachment> =
+        emptyList()
+
+    suspend fun saveComposerDraftAttachments(
+        threadId: String,
+        attachments: List<com.remodex.mobile.core.model.PersistedComposerAttachment>,
+    ) = Unit
+
+    suspend fun clearComposerDraft(threadId: String) {
+        saveComposerDraft(threadId, "")
+        saveComposerDraftAttachments(threadId, emptyList())
+    }
 
     /**
      * Creates a thread via `thread/start` (parity with iOS `startThreadImpl`).

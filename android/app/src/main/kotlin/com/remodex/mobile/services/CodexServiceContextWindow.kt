@@ -110,11 +110,16 @@ private fun CodexService.applyContextWindowUsageRefreshSuccess(
     revision: Long,
 ) {
     synchronized(contextWindowUsageStateLock) {
-        if (contextWindowUsageRevisionByThread[tid] != revision) return
+        if (contextWindowUsageLoadingRevisionByThread[tid] != revision) return
+        val liveArrived = contextWindowUsageRevisionByThread[tid] != revision
         _contextWindowUsageErrorByThread.value =
             _contextWindowUsageErrorByThread.value.filterKeys { it != tid }
         val prev = _contextWindowUsageByThread.value[tid]
-        val next = prev?.mergeUpdate(usage) ?: usage
+        // AGY can reuse a step index after revert. An authoritative full trajectory
+        // replaces the old counters unless a newer notification overtook this read.
+        val next = if (tid.startsWith("antigravity:") && !liveArrived && usage.sessionTokens != null) {
+            usage
+        } else prev?.mergeHistory(usage, liveArrived) ?: usage
         _contextWindowUsageByThread.value = _contextWindowUsageByThread.value + (tid to next)
     }
 }
@@ -125,7 +130,8 @@ private fun CodexService.applyContextWindowUsageRefreshError(
     revision: Long,
 ) {
     synchronized(contextWindowUsageStateLock) {
-        if (contextWindowUsageRevisionByThread[tid] != revision) return
+        if (contextWindowUsageLoadingRevisionByThread[tid] != revision ||
+            contextWindowUsageRevisionByThread[tid] != revision) return
         _contextWindowUsageErrorByThread.value =
             _contextWindowUsageErrorByThread.value + (tid to message)
     }

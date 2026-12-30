@@ -591,15 +591,6 @@ fun TurnConversationPane(
         }
     }
 
-    // Re-read the final rollout boundary even if the live watcher went idle during a long tool call.
-    LaunchedEffect(threadId, ready, connectionState, activeTurnId) {
-        if (!threadId.startsWith("antigravity:") && ready && connectionState is ConnectionState.Connected &&
-            (activeTurnId == null || repository.contextWindowUsageByThread.value[threadId] == null)
-        ) {
-            repository.refreshContextWindowUsage(threadId)
-        }
-    }
-
     LaunchedEffect(threadId, ready, connectionState, activeThread?.cwd) {
         if (!ready || connectionState !is ConnectionState.Connected) {
             availableSkills = emptyList()
@@ -659,7 +650,9 @@ fun TurnConversationPane(
         loadedDraftKey = null
         lastError = null
         draft = runCatching { repository.loadComposerDraft(threadId) }.getOrDefault("")
-        composerAttachments = emptyList()
+        composerAttachments = runCatching { repository.loadComposerDraftAttachments(threadId) }
+            .getOrDefault(emptyList())
+            .toTurnComposerAttachments()
         mentionChips = emptyList()
         val device = currentTrustedMacDeviceId
         if (device != null) {
@@ -667,10 +660,16 @@ fun TurnConversationPane(
                 val saved = withContext(Dispatchers.IO) { recoveryStore.read(device, threadId) }
                 if (saved != null) {
                     val previousText = draft
+                    val previousAttachments = composerAttachments
                     restoreUnsentDraft(saved)
                     if (!saved.transferred && previousText.isNotEmpty()) draft = previousText
+                    if (!saved.transferred && previousAttachments.isNotEmpty()) composerAttachments = previousAttachments
                     if (saved.transferred) {
                         repository.saveComposerDraft(threadId, draft)
+                        repository.saveComposerDraftAttachments(
+                            threadId,
+                            composerAttachments.toPersistedComposerAttachments(),
+                        )
                         withContext(Dispatchers.IO) { recoveryStore.clearIfUnchanged(device, threadId, saved) }
                     } else {
                         missingDraft = saved
@@ -690,6 +689,16 @@ fun TurnConversationPane(
         val draftKey = "${currentTrustedMacDeviceId.orEmpty()}|$threadId"
         if (loadedDraftKey == draftKey) {
             runCatching { repository.saveComposerDraft(threadId, draft) }
+        }
+    }
+
+    val persistedReadyAttachments = remember(composerAttachments) {
+        composerAttachments.toPersistedComposerAttachments()
+    }
+    LaunchedEffect(threadId, currentTrustedMacDeviceId, persistedReadyAttachments, loadedDraftKey) {
+        val draftKey = "${currentTrustedMacDeviceId.orEmpty()}|$threadId"
+        if (loadedDraftKey == draftKey) {
+            runCatching { repository.saveComposerDraftAttachments(threadId, persistedReadyAttachments) }
         }
     }
 
@@ -908,8 +917,11 @@ fun TurnConversationPane(
             }
         }
     }
-    val activityTimings = com.remodex.mobile.ui.agent.rememberActivityTimings(
-        repository, currentTrustedMacDeviceId, threadId, ready, activeTurnId, presentation.messages, historyRevision,
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val (activityTimings, displayTurnId) = com.remodex.mobile.ui.agent.rememberConversationActivity(
+        repository, currentTrustedMacDeviceId, threadId, ready && connectionState is ConnectionState.Connected,
+        activeTurnId, presentation.messages, historyRevision, running = isThreadRunning,
+        visible = conversationVisible && lifecycle.isAtLeast(Lifecycle.State.STARTED),
     )
     val receivedHistory = remember(threadId, currentTrustedMacDeviceId, historyRevision) {
         repository.messagesByThread.value[threadId].orEmpty()
@@ -1546,7 +1558,6 @@ fun TurnConversationPane(
     if (predictionDetailsOpen && prediction != null) {
         ComposerPredictionSheet(prediction.text, { predictionDetailsOpen = false }, fillPrediction, canFillPrediction)
     }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val showPrediction = prediction != null && !prediction.collapsedByTyping && canFillPrediction &&
         !predictionDismissed && conversationVisible && LocalConversationVisible.current &&
         lifecycle.isAtLeast(Lifecycle.State.RESUMED) && presentation.messages.isNotEmpty() && lastAutoScrollThreadId == threadId
@@ -2067,9 +2078,7 @@ fun TurnConversationPane(
                 val activeStatusLabel = presentation.statusText?.let { status ->
                     status.filename?.let { stringResource(status.resource, it) } ?: stringResource(status.resource)
                 }
-                val activeTurnTokens = if (!threadId.startsWith("antigravity:")) {
-                    contextUsageByThread[threadId]?.turnUsage?.get(activeTurnId)?.tokens
-                } else null
+                val activeTurnTokens = contextUsageByThread[threadId]?.turnUsage?.get(displayTurnId)?.tokens
                 val trayInBottomView = !showJumpToLatest(
                     ready = lastAutoScrollThreadId == threadId,
                     following = shouldAutoFollowBottom,
@@ -2116,8 +2125,9 @@ fun TurnConversationPane(
                     waitingForAnswer = waitingForAnswer,
                     statusLabel = activeStatusLabel,
                     activeSteps = emptyList(),
-                    startedAtMs = activityTimings[activeTurnId]?.start,
+                    startedAtMs = activityTimings[displayTurnId]?.start,
                     tokens = activeTurnTokens,
+                    turnId = displayTurnId,
                     onJumpToLatest = jumpToLatestFromTray,
                     onStopTurn = { stopActiveTurn() },
                     threadId = threadId,
@@ -2134,8 +2144,9 @@ fun TurnConversationPane(
                                 waitingForAnswer = waitingForAnswer,
                                 statusLabel = activeStatusLabel,
                                 activeSteps = presentation.activeAntigravitySteps,
-                                startedAtMs = activityTimings[activeTurnId]?.start,
+                                startedAtMs = activityTimings[displayTurnId]?.start,
                                 tokens = activeTurnTokens,
+                                turnId = displayTurnId,
                                 onJumpToLatest = jumpToLatestFromTray,
                                 onStopTurn = { stopActiveTurn() },
                                 threadId = threadId,

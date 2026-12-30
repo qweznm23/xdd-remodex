@@ -1,0 +1,21 @@
+<resources>
+    <plurals name="command_activity_running">
+        <item quantity="other">正在执行 %1$d 条命令</item>
+    </plurals>
+    <plurals name="command_activity_finished">
+        <item quantity="other">已执行 %1$d 条命令</item>
+    </plurals>
+    <string name="command_activity_read">读取文件</string>
+    <string name="command_activity_search">搜索</string>
+    <string name="command_activity_list">列目录</string>
+    <string name="command_activity_run">运行</string>
+    <string name="command_activity_progress">已结束 %1$d/%2$d</string>
+    <string name="command_activity_failed">%1$d 条失败</string>
+    <string name="command_activity_stopped">%1$d 条停止</string>
+    <string name="command_reading">正在读取文件</string>
+    <string name="command_read">已读取文件</string>
+    <string name="command_listing">正在列出目录</string>
+    <string name="command_listed">已列出目录</string>
+    <string name="command_searching">正在搜索</string>
+    <string name="command_searched">已搜索</string>
+</resources>

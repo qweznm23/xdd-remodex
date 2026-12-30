@@ -6,7 +6,7 @@
 
 const { readLatestContextWindowUsage } = require("./rollout-watch");
 
-function handleThreadContextRequest(rawMessage, sendResponse, parsedMessage = null) {
+function handleThreadContextRequest(rawMessage, sendResponse, parsedMessage = null, seedUsage = null) {
   let parsed = parsedMessage;
   if (!parsed) {
     try {
@@ -24,7 +24,7 @@ function handleThreadContextRequest(rawMessage, sendResponse, parsedMessage = nu
   const id = parsed.id;
   const params = parsed.params || {};
 
-  handleThreadContextRead(params)
+  handleThreadContextRead(params, seedUsage)
     .then((result) => {
       sendResponse(JSON.stringify({ id, result }));
     })
@@ -47,7 +47,7 @@ function handleThreadContextRequest(rawMessage, sendResponse, parsedMessage = nu
 }
 
 // Reads the newest rollout-backed usage snapshot and returns it in the app-facing shape.
-async function handleThreadContextRead(params) {
+async function handleThreadContextRead(params, seedUsage) {
   const threadId = readString(params.threadId) || readString(params.thread_id);
   if (!threadId) {
     throw threadContextError("missing_thread_id", "thread/contextWindow/read requires a threadId.");
@@ -59,6 +59,7 @@ async function handleThreadContextRead(params) {
     turnId,
   });
 
+  seedUsage?.(threadId, result);
   return {
     threadId,
     usage: result?.usage ?? null,

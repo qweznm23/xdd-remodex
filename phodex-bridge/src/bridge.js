@@ -27,7 +27,6 @@ const { createAntigravityRuntime, AGY_PINNED_SECTION_ID } = require("./antigravi
 const { diagnostic: antigravityDiagnostic } = require("./ai-session-rpc");
 const { createRelayWatchdog } = require("./relay-watchdog");
 const {
-  createThreadRolloutActivityWatcher,
   findRecentRolloutFileForContextRead,
   resolveSessionsRoot,
 } = require("./rollout-watch");
@@ -36,6 +35,7 @@ const { rememberActiveThread } = require("./session-state");
 const { handleDesktopRequest } = require("./desktop-handler");
 const { readDaemonConfig, writeDaemonConfig, resolveRemodexStateDir } = require("./daemon-state");
 const { handleGitRequest } = require("./git-handler");
+const { createLiveTurnUsage } = require("./live-turn-usage");
 const { handleThreadContextRequest } = require("./thread-context-handler");
 const { handleWorkspaceRequest, workspaceImageResponseFits, inlineUploadedTurnImages, downloadErrorDiagnostic } = require("./workspace-handler");
 const { workspaceUploadRoot, isCompletedUploadPath } = require("./workspace-upload");
@@ -1089,8 +1089,7 @@ function startBridge({
       },
     })
     : null;
-  let contextUsageWatcher = null;
-  let watchedContextUsageKey = null;
+  const liveTurnUsage = createLiveTurnUsage();
 
   const codex = createCodexTransport({
     endpoint: config.codexEndpoint,
@@ -1108,6 +1107,7 @@ function startBridge({
   function disconnectForRuntimeRestart() {
     restartingRuntime = true;
     codexConnectionGeneration++;
+    liveTurnUsage.clear();
     codexLaunchState = "starting";
     clearReconnectTimer();
     socket?.terminate();
@@ -1306,7 +1306,7 @@ function startBridge({
     clearReconnectTimer();
     clearRelayWatchdog();
     bridgeStatusPublisher.stopHeartbeat();
-    stopContextUsageWatcher();
+    liveTurnUsage.clear();
     activityStore.dispose();
     rolloutLiveMirror?.stopAll();
     desktopIpcActionFollower?.stopAll();
@@ -1465,7 +1465,6 @@ function startBridge({
       if (socket === nextSocket) {
         socket = null;
       }
-      stopContextUsageWatcher();
       // Relay reconnects are transport-only: keep local live observers running
       // so their output can enter secure replay and catch up on the next resume.
       scheduleRelayReconnect(code);
@@ -1510,6 +1509,7 @@ function startBridge({
     }
     if (["thread/closed", "thread/archived", "thread/deleted"].includes(parsedMessage?.method)) {
       observedAccessByThread.delete(parsedMessage.params?.threadId);
+      liveTurnUsage.forget(parsedMessage.params?.threadId);
       desktopIpcActionFollower?.releaseLocallyAcquiredThread(parsedMessage.params?.threadId);
     }
     if (parsedMessage?.id != null) {
@@ -1531,7 +1531,11 @@ function startBridge({
     desktopIpcLiveOwner?.observeOutbound(message, parsedMessage);
     observeAppServerActivity(parsedMessage);
     rememberThreadFromMessage("codex", message, parsedMessage);
+    // Preserve native total/last details. Existing phones read the derived
+    // per-turn counter from a separate bridge "usage" notification.
+    const turnUsage = liveTurnUsage.observe(parsedMessage);
     queueApplicationMessageWithOpenCodeList(message, parsedMessage);
+    if (turnUsage) sendApplicationResponse(JSON.stringify(turnUsage), turnUsage);
   });
 
   codex.onClose(() => {
@@ -1723,7 +1727,7 @@ function startBridge({
       forwardInboundRequestToCodex(rawMessage);
       return;
     }
-    if (handleThreadContextRequest(rawMessage, sendApplicationResponse, parsedMessage)) {
+    if (handleThreadContextRequest(rawMessage, sendApplicationResponse, parsedMessage, liveTurnUsage.seed)) {
       return;
     }
     if (handleWorkspaceRequest(rawMessage, sendApplicationResponse)) {
@@ -2686,78 +2690,9 @@ function startBridge({
   }
 
   function rememberThreadFromMessage(source, rawMessage, parsedMessage = null) {
-    const context = extractBridgeMessageContext(rawMessage, parsedMessage);
-    if (!context.threadId) {
-      return;
-    }
-
-    rememberActiveThread(context.threadId, source);
-    if (shouldStartContextUsageWatcher(context)) {
-      ensureContextUsageWatcher(context);
-    }
-  }
-
-  // Mirrors CodexMonitor's persisted token_count fallback so the phone keeps
-  // receiving context-window usage even when the runtime omits live thread usage.
-  function ensureContextUsageWatcher({ threadId, turnId }) {
-    const normalizedThreadId = readString(threadId);
-    const normalizedTurnId = readString(turnId);
-    if (!normalizedThreadId) {
-      return;
-    }
-
-    const nextWatcherKey = `${normalizedThreadId}|${normalizedTurnId || "pending-turn"}`;
-    if (watchedContextUsageKey === nextWatcherKey && contextUsageWatcher) {
-      return;
-    }
-
-    stopContextUsageWatcher();
-    watchedContextUsageKey = nextWatcherKey;
-    contextUsageWatcher = createThreadRolloutActivityWatcher({
-      threadId: normalizedThreadId,
-      turnId: normalizedTurnId,
-      onUsage: ({ threadId: usageThreadId, usage }) => {
-        sendContextUsageNotification(usageThreadId, usage);
-      },
-      onIdle: () => {
-        if (watchedContextUsageKey === nextWatcherKey) {
-          stopContextUsageWatcher();
-        }
-      },
-      onTimeout: () => {
-        if (watchedContextUsageKey === nextWatcherKey) {
-          stopContextUsageWatcher();
-        }
-      },
-      onError: () => {
-        if (watchedContextUsageKey === nextWatcherKey) {
-          stopContextUsageWatcher();
-        }
-      },
-    });
-  }
-
-  function stopContextUsageWatcher() {
-    if (contextUsageWatcher) {
-      contextUsageWatcher.stop();
-    }
-
-    contextUsageWatcher = null;
-    watchedContextUsageKey = null;
-  }
-
-  function sendContextUsageNotification(threadId, usage) {
-    if (!threadId || !usage) {
-      return;
-    }
-
-    sendApplicationResponse(JSON.stringify({
-      method: "thread/tokenUsage/updated",
-      params: {
-        threadId,
-        usage,
-      },
-    }));
+    const parsed = parsedMessage ?? parseBridgeJSON(rawMessage);
+    const threadId = extractThreadId(parsed?.method, parsed?.params);
+    if (threadId) rememberActiveThread(threadId, source);
   }
 
   // The spawned/shared Codex app-server stays warm across phone reconnects.
@@ -3423,33 +3358,6 @@ function readTurnStartModel(params) {
     || normalizeNonEmptyString(params?.collaboration_mode?.settings?.model).toLowerCase();
 }
 
-function extractBridgeMessageContext(rawMessage, parsedMessage = null) {
-  const parsed = parsedMessage ?? parseBridgeJSON(rawMessage);
-  if (!parsed) {
-    return { method: "", threadId: null, turnId: null };
-  }
-
-  const method = parsed?.method;
-  const params = parsed?.params;
-  const threadId = extractThreadId(method, params);
-  const turnId = extractTurnId(method, params);
-
-  return {
-    method: typeof method === "string" ? method : "",
-    threadId,
-    turnId,
-  };
-}
-
-function shouldStartContextUsageWatcher(context) {
-  if (!context?.threadId) {
-    return false;
-  }
-
-  return context.method === "turn/start"
-    || context.method === "turn/started";
-}
-
 function extractThreadId(method, params) {
   if (method === "turn/start" || method === "turn/started") {
     return (
@@ -3476,21 +3384,6 @@ function extractThreadId(method, params) {
       || readString(params?.thread_id)
       || readString(params?.turn?.threadId)
       || readString(params?.turn?.thread_id)
-    );
-  }
-
-  return null;
-}
-
-function extractTurnId(method, params) {
-  if (method === "turn/started" || method === "turn/completed") {
-    return (
-      readString(params?.turnId)
-      || readString(params?.turn_id)
-      || readString(params?.id)
-      || readString(params?.turn?.id)
-      || readString(params?.turn?.turnId)
-      || readString(params?.turn?.turn_id)
     );
   }
 

@@ -1,6 +1,9 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -8,10 +11,13 @@ import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,10 +25,9 @@ import com.remodex.mobile.R
 import com.remodex.mobile.core.model.*
 import com.remodex.mobile.data.ConversationQuestionCodec
 import com.remodex.mobile.ui.LocalCodexRepository
-import com.remodex.mobile.ui.shell.StructuredInputDialog
 
 @Composable
-private fun currentConversationQuestions(threadId: String): List<CodexStructuredUserInputRequest> {
+internal fun currentConversationQuestions(threadId: String): List<CodexStructuredUserInputRequest> {
     val repository = LocalCodexRepository.current
     val pending by repository.pendingStructuredInputRequests.collectAsStateWithLifecycle()
     val indexed by repository.conversationQuestionsByThread.collectAsStateWithLifecycle()
@@ -37,7 +42,7 @@ private fun currentConversationQuestions(threadId: String): List<CodexStructured
 internal fun WaitingQuestionAction(threadId: String) {
     val pending by LocalCodexRepository.current.pendingStructuredInputRequests.collectAsStateWithLifecycle()
     val request = pending.values.firstOrNull { it.threadId == threadId }
-    var open by rememberSaveable(threadId, request?.id) { mutableStateOf(false) }
+    val sheets = LocalQuestionSheets.current
     if (request == null) {
         // A status can arrive before the form, or outlast the local reply.
         // Never substitute an unrelated asynchronous or historical question.
@@ -45,43 +50,11 @@ internal fun WaitingQuestionAction(threadId: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
         return
     }
-    TextButton(onClick = { open = true }) {
+    TextButton(onClick = { sheets.open(threadId, ConversationQuestionCodec.fromPending(request)) }) {
         Icon(Icons.Outlined.QuestionAnswer, null, Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(stringResource(R.string.activity_waiting_answer))
         Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
-    }
-    if (open) ConversationQuestionDialog(threadId, true, { open = false }, selected = ConversationQuestionCodec.fromPending(request))
-}
-
-/** Shared direct-to-form entry for the conversation, inline row and sidebar. */
-@Composable
-internal fun ConversationQuestionDialog(threadId: String, open: Boolean, onDismiss: () -> Unit,
-    selected: CodexStructuredUserInputRequest? = null, allowHistorical: Boolean = false) {
-    val repository = LocalCodexRepository.current
-    val requests = currentConversationQuestions(threadId)
-    val indexed by repository.conversationQuestionsByThread.collectAsStateWithLifecycle()
-    val openedRequest = remember(threadId, open, selected?.identity) {
-        if (open) selected ?: requests.firstOrNull() else null
-    }
-    val live = requests.firstOrNull {
-        openedRequest != null && it.identity == openedRequest.identity && it.questions == openedRequest.questions
-    }
-    val request = live ?: if (allowHistorical) indexed[threadId].orEmpty().firstOrNull {
-        it.canReplyFromHistory && openedRequest != null && it.identity == openedRequest.identity && it.questions == openedRequest.questions
-    } else null
-    val historical = live == null
-    val stateHolder = rememberSaveableStateHolder()
-    LaunchedEffect(open, request?.identity) { if (open && request == null) onDismiss() }
-    if (!open || request == null) return
-    val formKey = "$threadId:${request.identity}"
-    stateHolder.SaveableStateProvider(formKey) {
-        StructuredInputDialog(
-            request = ConversationQuestionCodec.asPending(threadId, request.copy(questions = request.questions.filter { it.id !in request.answers })),
-            onSubmit = { repository.answerConversationQuestions(threadId, request, it, allowHistorical = historical); stateHolder.removeState(formKey); onDismiss() },
-            onSkip = if (historical) null else ({ repository.skipConversationQuestions(threadId, request); stateHolder.removeState(formKey); onDismiss() }),
-            onDismiss = onDismiss,
-        )
     }
 }
 
@@ -91,7 +64,7 @@ internal fun ConversationQuestionCard(threadId: String, request: CodexStructured
     val requests = currentConversationQuestions(threadId)
     val active = requests.any { it.identity == request.identity && it.questions == request.questions }
     var expanded by rememberSaveable(threadId, request.identity) { mutableStateOf(false) }
-    var open by rememberSaveable(threadId, request.identity) { mutableStateOf(false) }
+    val sheets = LocalQuestionSheets.current
     val label = when {
         active -> R.string.questions_answer
         ConversationQuestionCodec.isSkipped(request) -> R.string.questions_skipped
@@ -107,7 +80,7 @@ internal fun ConversationQuestionCard(threadId: String, request: CodexStructured
             }
         }
         TextButton(
-            onClick = { if (active || request.canReplyFromHistory) open = true else expanded = !expanded },
+            onClick = { if (active || request.canReplyFromHistory) sheets.open(threadId, request, historical = !active) else expanded = !expanded },
             colors = ButtonDefaults.textButtonColors(
                 contentColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             ),
@@ -128,32 +101,49 @@ internal fun ConversationQuestionCard(threadId: String, request: CodexStructured
             }
         }
     }
-    ConversationQuestionDialog(threadId, open, { open = false }, selected = request, allowHistorical = true)
 }
 
 @Composable
 internal fun ConversationQuestionAction(threadId: String?, fallback: @Composable () -> Unit) {
     if (threadId == null) { fallback(); return }
     val requests = currentConversationQuestions(threadId)
-    var open by rememberSaveable(threadId) { mutableStateOf(false) }
+    val sheets = LocalQuestionSheets.current
     if (requests.isEmpty()) {
         fallback()
     } else {
         val count = requests.sumOf { request -> request.questions.count { it.id !in request.answers } }
         val label = stringResource(R.string.questions_action)
         val description = if (count > 1) "$label · " + stringResource(R.string.questions_count, count) else label
-        IconButton(onClick = { open = true }) {
+        IconButton(onClick = { sheets.open(threadId, requests.first()) }) {
             BadgedBox(badge = { if (count > 1) Badge { Text(count.toString()) } else Badge() }) {
                 Icon(Icons.Outlined.QuestionAnswer, description)
             }
         }
     }
-    ConversationQuestionDialog(threadId, open, { open = false })
 }
 
 @Composable
 internal fun QuestionReplyIndicator(onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
-        Icon(Icons.Outlined.QuestionAnswer, stringResource(R.string.questions_action), Modifier.size(16.dp))
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val tint = if (isDark) Color(0xFFFFB74D) else Color(0xFFD97706)
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(tint.copy(alpha = if (isDark) 0.20f else 0.14f))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.questions_action),
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.QuestionAnswer,
+            contentDescription = stringResource(R.string.questions_action),
+            tint = tint,
+            modifier = Modifier.size(12.5.dp),
+        )
     }
 }

@@ -1,6 +1,7 @@
 package com.remodex.mobile.data
 
 import com.remodex.mobile.core.model.CodexMessageKind
+import com.remodex.mobile.core.model.CommandActivity
 import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.core.model.PendingApprovalDecision
@@ -275,6 +276,40 @@ class IncomingEventRouterCommandExecutionTest {
         event("item/started", "inProgress")
         assertEquals("completed> ./gradlew test", row().text)
         assertEquals(false, row().isStreaming)
+    }
+
+    @Test
+    fun desktopCommandStartsBeforeOutputAndReconcilesAggregateByItem() = runTest {
+        val timeline = MessageTimelineStore()
+        val details = CommandExecutionDetailsStore()
+        val router = newRouter(timeline, details, "turn")
+        val scope = mapOf("threadId" to JSONValue.Str("thread"), "turnId" to JSONValue.Str("turn"))
+        fun item(id: String, status: String, output: String = "") {
+            val event = if (status == "inProgress") "item/started" else "item/completed"
+            val actions = if (status == "inProgress") listOf(JSONValue.Obj(mapOf("type" to JSONValue.Str("read")))) else emptyList()
+            router.dispatchNotification(event, JSONValue.Obj(scope + ("item" to JSONValue.Obj(mapOf(
+                "type" to JSONValue.Str("commandExecution"), "status" to JSONValue.Str(status),
+                "id" to JSONValue.Str(id), "command" to JSONValue.Str("cat a"),
+                "commandActions" to JSONValue.Arr(actions), "aggregatedOutput" to JSONValue.Str(output),
+            )))))
+        }
+        fun rows() = timeline.messagesByThread.value.getValue("thread")
+        repeat(5) { item("id-$it", "inProgress") }
+        assertEquals(5, rows().count { it.isStreaming })
+        val ids = rows().map { it.id }
+        router.dispatchNotification("item/commandExecution/outputDelta", JSONValue.Obj(scope + mapOf(
+            "itemId" to JSONValue.Str("id-0"), "delta" to JSONValue.Str("sample\n"),
+        )))
+        assertEquals("cat a", details.detailsByItemId.value.getValue("id-0").fullCommand)
+        repeat(4) { item("id-$it", "completed", "sample\nend\n") }
+        assertEquals(1, rows().count { it.isStreaming })
+        item("id-4", "declined")
+        item("id-0", "inProgress", "stale")
+        assertEquals(ids, rows().map { it.id })
+        assertTrue(rows().none { it.isStreaming })
+        assertTrue(rows().all { it.commandActivity == CommandActivity.Read })
+        assertEquals("stopped> cat a", rows().last().text)
+        assertEquals("sample\nend\n", details.detailsByItemId.value.getValue("id-0").outputTail)
     }
 
     private fun newRouter(

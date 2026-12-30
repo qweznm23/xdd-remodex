@@ -68,6 +68,84 @@ test("Unix daemon bridge preserves initialize failure for waiting accounts and r
   assert.equal(fakeCodex.sent.filter(message => message.method === "initialize").length, 2);
 });
 
+function trackSessionReads(t) {
+  const sessionsRoot = require("../src/rollout-watch").resolveSessionsRoot();
+  const reads = [];
+  for (const name of ["existsSync", "readdirSync", "statSync", "openSync", "readFileSync"]) {
+    const original = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      if (typeof args[0] === "string" && (args[0] === sessionsRoot || args[0].startsWith(sessionsRoot + path.sep))) {
+        reads.push({ name, path: args[0] });
+      }
+      return original(...args);
+    });
+  }
+  return reads;
+}
+
+test("phone history read seeds live usage and native updates need no further rollout reads", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "remodex-usage-"));
+  const previousHome = process.env.CODEX_HOME;
+  const relayServer = new WebSocket.Server({ port: 0 });
+  let socket, bridge;
+  t.after(() => {
+    bridge?.stop();
+    socket?.close();
+    relayServer.close();
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  process.env.CODEX_HOME = home;
+  const sessions = path.join(home, "sessions");
+  fs.mkdirSync(sessions);
+  const threadId = "usage-fixture";
+  const count = (total, last) => ({ type: "token_count", info: {
+    total_token_usage: { total_tokens: total }, last_token_usage: { total_tokens: last }, model_context_window: 5000,
+  } });
+  const events = [count(1000, 1000), { type: "task_started", turn_id: "live" }, count(1200, 200)];
+  fs.writeFileSync(path.join(sessions, "rollout-2026-12-28-usage-fixture.jsonl"),
+    events.map(payload => JSON.stringify({ type: "event_msg", payload }) + "\n").join(""));
+  await new Promise(resolve => relayServer.once("listening", resolve));
+  const replies = [];
+  relayServer.on("connection", value => {
+    socket = value;
+    value.on("message", data => replies.push(JSON.parse(data.toString())));
+  });
+  const fake = createFakeCodexTransport();
+  t.mock.method(require("../src/session-state"), "rememberActiveThread", () => {});
+  const { startBridge } = loadBridgeWithTestDoubles({ createCodexTransportImpl: () => fake });
+  bridge = startBridge({ printPairingQr: false, config: {
+    relayUrl: `ws://127.0.0.1:${relayServer.address().port}`, pushServiceUrl: "", pushPreviewMaxChars: 160,
+    refreshEnabled: false, refreshDebounceMs: 1, keepMacAwakeEnabled: false,
+    codexEndpoint: "ws://test", refreshCommand: "", codexBundleId: "", codexAppPath: "",
+  }});
+  await waitFor(() => socket?.readyState === WebSocket.OPEN);
+  socket.send(JSON.stringify({ id: "hello", method: "initialize", params: { clientInfo: { name: "codexmobile_android" } } }));
+  await waitForMessage(replies, reply => reply.id === "hello");
+  const reads = trackSessionReads(t);
+  socket.send(JSON.stringify({ id: "read", method: "thread/contextWindow/read", params: { threadId, turnId: "live" } }));
+  const { result } = await waitForMessage(replies, r => r.id === "read");
+  assert.deepEqual(result.usage.turnUsage.live, { tokens: 200, completed: false });
+  assert.equal(result.activeTurn, undefined);
+  assert.ok(reads.length > 0);
+  reads.length = 0;
+  const push = (turnId, total, last) => fake.emitMessage({ method: "thread/tokenUsage/updated", params: {
+    threadId, turnId, tokenUsage: { total: { totalTokens: total }, last: { totalTokens: last }, modelContextWindow: 5000 },
+  } });
+  push("live", 1420, 50);
+  await waitForMessage(replies, r => r.params?.tokenUsage?.total?.totalTokens === 1420);
+  const live = await waitForMessage(replies, r => r.params?.usage?.turnUsage?.live);
+  assert.deepEqual(live.params.usage.turnUsage.live, { tokens: 420, completed: false });
+  fake.emitMessage({ method: "turn/completed", params: { threadId, turn: { id: "live", status: "completed", items: [] } } });
+  await waitForMessage(replies, r => r.params?.usage?.turnUsage?.live?.completed);
+  fake.emitMessage({ method: "turn/started", params: { threadId, turn: { id: "next", status: "inProgress", items: [] } } });
+  push("next", 1480, 60);
+  const next = await waitForMessage(replies, r => r.params?.usage?.turnUsage?.next);
+  assert.equal(next.params.usage.turnUsage.next.tokens, 60);
+  assert.deepEqual(reads, []);
+});
+
 test("bridge forwards official item pages, live events, and native unsupported errors without local indexing", async t => {
   const relayServer = new WebSocket.Server({ port: 0 });
   await new Promise(resolve => relayServer.once("listening", resolve));
@@ -92,17 +170,7 @@ test("bridge forwards official item pages, live events, and native unsupported e
   await waitFor(() => socket?.readyState === WebSocket.OPEN);
   socket.send(JSON.stringify({ id: "hello", method: "initialize", params: { clientInfo: { name: "codexmobile_android" } } }));
   await waitForMessage(replies, reply => reply.id === "hello");
-  const sessionsRoot = require("../src/rollout-watch").resolveSessionsRoot();
-  const sessionFileAccess = [];
-  for (const name of ["existsSync", "readdirSync", "statSync", "openSync", "readFileSync"]) {
-    const original = fs[name];
-    t.mock.method(fs, name, (...args) => {
-      if (typeof args[0] === "string" && (args[0] === sessionsRoot || args[0].startsWith(sessionsRoot + path.sep))) {
-        sessionFileAccess.push({ name, path: args[0] });
-      }
-      return original(...args);
-    });
-  }
+  const sessionFileAccess = trackSessionReads(t);
   socket.send(JSON.stringify({id:"page",method:"thread/items/list",params:{threadId:"thread",limit:30,sortDirection:"desc"}}));
   await waitFor(() => requests.length === 1);
   fake.emitMessage({method:"item/agentMessage/delta",params:{threadId:"thread",turnId:"t",itemId:"live",delta:"now"}});

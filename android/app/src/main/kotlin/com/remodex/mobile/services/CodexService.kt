@@ -866,6 +866,27 @@ class CodexService(
         )
     }
 
+    override suspend fun loadComposerDraftAttachments(
+        threadId: String,
+    ): List<com.remodex.mobile.core.model.PersistedComposerAttachment> =
+        withContext(Dispatchers.IO) {
+            macScopedSessionStore.loadComposerDraftAttachments(
+                macDeviceId = resolvedMacScopedPersistenceDeviceId(),
+                threadId = threadId,
+            )
+        }
+
+    override suspend fun saveComposerDraftAttachments(
+        threadId: String,
+        attachments: List<com.remodex.mobile.core.model.PersistedComposerAttachment>,
+    ) = withContext(Dispatchers.IO) {
+        macScopedSessionStore.saveComposerDraftAttachments(
+            macDeviceId = resolvedMacScopedPersistenceDeviceId(),
+            threadId = threadId,
+            attachments = attachments,
+        )
+    }
+
     override suspend fun clearComposerDraft(threadId: String) =
         withContext(Dispatchers.IO) {
             macScopedSessionStore.clearComposerDraft(

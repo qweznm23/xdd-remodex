@@ -151,6 +151,13 @@ internal fun SessionInfoOverview(
                     }
                 }
             }
+            snapshot?.sessionTokens?.let { total ->
+                Text(
+                    text = stringResource(R.string.session_info_total_tokens, total),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         }
     } else {
         Column(

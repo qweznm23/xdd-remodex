@@ -49,6 +49,9 @@ function createTurnTokenTracker() {
   }
   return {
     observe,
+    activeTurn() {
+      return current && Number.isSafeInteger(current.base) ? { id: current.id, base: current.base } : null;
+    },
     snapshot() {
       if (!latest || !turns.size) return latest;
       return { ...latest, turnUsage: Object.fromEntries(turns) };

@@ -1,5 +1,6 @@
 package com.remodex.mobile.data
 
+import com.remodex.mobile.core.model.CommandActivity
 import com.remodex.mobile.core.model.JSONValue
 
 internal data class CommandExecutionEventState(
@@ -14,6 +15,21 @@ internal data class CommandExecutionEventState(
 )
 
 internal object CommandExecutionEventParser {
+    fun activity(item: Map<String, JSONValue>): CommandActivity? {
+        val actions = (item["commandActions"] ?: item["command_actions"] ?: item["parsed_cmd"])?.arrayValue
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        // Multiple reads in a pipeline still belong to one command, never inflate the count.
+        val types = actions.map { action ->
+            when (action.objectValue?.get("type")?.stringValue) {
+                "read" -> CommandActivity.Read
+                "listFiles", "list_files" -> CommandActivity.ListFiles
+                "search" -> CommandActivity.Search
+                else -> CommandActivity.Run
+            }
+        }
+        return types.distinct().singleOrNull() ?: CommandActivity.Run
+    }
+
     fun parse(
         params: Map<String, JSONValue>?,
         eventObject: Map<String, JSONValue>?,
@@ -170,7 +186,7 @@ internal object CommandExecutionEventParser {
         if (status != null) {
             when {
                 "fail" in status || "error" in status -> return "failed"
-                "cancel" in status || "abort" in status || "interrupt" in status -> return "stopped"
+                "cancel" in status || "abort" in status || "interrupt" in status || "declined" in status -> return "stopped"
                 "complete" in status || "success" in status || "done" in status -> return "completed"
             }
         }

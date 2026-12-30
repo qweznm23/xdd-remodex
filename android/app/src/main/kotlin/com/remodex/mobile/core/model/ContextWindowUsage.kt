@@ -17,7 +17,18 @@ data class ContextWindowUsage(
         val Zero = ContextWindowUsage(tokensUsed = 0, tokenLimit = 0)
     }
 
-    // The runtime, rollout watcher and older bridges may supply only one of the two metrics.
+    // A native push can overtake a history read without carrying any per-turn data.
+    // Keep live metrics, but still merge the missing history and monotonic turn counters.
+    internal fun mergeHistory(history: ContextWindowUsage, liveArrived: Boolean): ContextWindowUsage {
+        if (!liveArrived) return mergeUpdate(history)
+        return mergeUpdate(history.copy(
+            tokensUsed = if (tokenLimit > 0) tokensUsed else history.tokensUsed,
+            tokenLimit = if (tokenLimit > 0) tokenLimit else history.tokenLimit,
+            sessionTokens = sessionTokens ?: history.sessionTokens,
+        ))
+    }
+
+    // The runtime, rollout and older bridges may supply only one of the two metrics.
     fun mergeUpdate(update: ContextWindowUsage): ContextWindowUsage {
         val stale = sessionTokens != null && update.sessionTokens != null && update.sessionTokens < sessionTokens
         val window = if (!stale && update.tokenLimit > 0) update else this

@@ -315,6 +315,7 @@ test("readLatestContextWindowUsage returns null when no rollout matches the requ
 
   const result = readLatestContextWindowUsage({ threadId: "missing-thread" });
   assert.equal(result, null);
+  assert.equal(readLatestContextWindowUsage({ threadId: "missing-thread", turnId: "turn-b" }), null);
 });
 
 test("context lookup reuses the candidate-list walk within its TTL", (t) => {

@@ -80,6 +80,7 @@ internal suspend fun CodexService.startTurnInternal(
             val params =
                 buildTurnStartRequestParams(
                     threadId = threadId,
+                    pendingId = pendingId,
                     userText = trimmed,
                     attachments = readyAttachments,
                     skillMentions = skillMentions,
@@ -290,10 +291,11 @@ internal suspend fun CodexService.steerTurnInternal(
         while (true) {
             val params =
                 JSONValue.Obj(
-                    mapOf(
-                        "threadId" to JSONValue.Str(tid),
-                        "expectedTurnId" to JSONValue.Str(turnId),
-                        "input" to
+                    buildMap {
+                        put("threadId", JSONValue.Str(tid))
+                        put("expectedTurnId", JSONValue.Str(turnId))
+                        if (isAntigravity) put("clientUserMessageId", JSONValue.Str(pendingId))
+                        put("input",
                             JSONValue.Arr(
                                 makeTurnInputPayload(
                                     userText = trimmed,
@@ -305,15 +307,23 @@ internal suspend fun CodexService.steerTurnInternal(
                                     includeStructuredMentionItems = includeStructuredMentionItems,
                                 ),
                             ),
-                    ),
+                        )
+                    },
                 )
             try {
-                sendRequestImpl("turn/steer", params)
+                val response = sendRequestImpl("turn/steer", params)
+                // AGY consumes a steer as a new native turn, possibly after the
+                // current command completes. Never bind it to the preceding turn.
+                val acceptedTurn = when {
+                    !isAntigravity -> turnId
+                    response.result?.objectValue?.get("pendingNextInvocation")?.boolValue == true -> null
+                    else -> extractTurnIdFromRpcResult(response.result)
+                }
                 messageTimelineStore.markUserMessageOutcome(
                     threadId = tid,
                     messageId = pendingId,
-                    deliveryState = CodexMessageDeliveryState.confirmed,
-                    turnId = turnId,
+                    deliveryState = if (acceptedTurn == null) CodexMessageDeliveryState.pending else CodexMessageDeliveryState.confirmed,
+                    turnId = acceptedTurn,
                 )
                 bumpThreadActivityAfterTurn(tid)
                 return
@@ -364,6 +374,7 @@ suspend fun CodexService.steerTurnForRepository(
 
 private fun CodexService.buildTurnStartRequestParams(
     threadId: String,
+    pendingId: String,
     userText: String,
     attachments: List<CodexImageAttachment>,
     skillMentions: List<CodexTurnSkillMention>,
@@ -377,6 +388,7 @@ private fun CodexService.buildTurnStartRequestParams(
 ): JSONValue.Obj {
     val params = linkedMapOf<String, JSONValue>()
     params["threadId"] = JSONValue.Str(threadId)
+    if (threadId.startsWith("antigravity:")) params["clientUserMessageId"] = JSONValue.Str(pendingId)
     params["input"] =
         JSONValue.Arr(
             makeTurnInputPayload(

@@ -3,6 +3,7 @@ package com.remodex.mobile.ui.sidebar
 import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.CodexThreadSyncState
 import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Parity with [SidebarThreadGrouping.swift](../../../../../../../../CodexMobile/CodexMobile/Views/Sidebar/SidebarThreadGrouping.swift).
@@ -229,5 +230,144 @@ internal fun sidebarHomeGroups(
         section(SidebarThreadGroupKind.Pinned, pinned)
         section(if (useActivity) SidebarThreadGroupKind.Updated else SidebarThreadGroupKind.Recent, history)
         section(SidebarThreadGroupKind.Updated, updated)
+    }
+}
+
+internal const val SIDEBAR_RECENT_PROJECTS_LIMIT = 3
+internal const val SIDEBAR_PROJECT_SPLIT_THRESHOLD = 4
+
+internal data class SidebarProjectDirectorySections(
+    val recent: List<SidebarThreadGroup>,
+    val remaining: List<SidebarThreadGroup>,
+    val duplicateLabels: Set<String>,
+)
+
+internal fun parentDirectoryLabel(projectPath: String?): String? {
+    val normalized = projectPath?.replace('\\', '/')?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+    val parent = normalized.substringBeforeLast('/', missingDelimiterValue = "")
+    return parent.substringAfterLast('/', missingDelimiterValue = parent).takeIf { it.isNotBlank() }
+}
+
+/**
+ * Splits the project directory into a concise "Recent" tier (running projects first, then most recently active)
+ * and a deduplicated alphabetical "All projects" tier once the project list grows beyond [SIDEBAR_PROJECT_SPLIT_THRESHOLD].
+ */
+internal fun partitionSidebarProjectsForDirectory(
+    groups: List<SidebarThreadGroup>,
+    workingThreadIds: Set<String> = emptySet(),
+    recentLimit: Int = SIDEBAR_RECENT_PROJECTS_LIMIT,
+    splitThreshold: Int = SIDEBAR_PROJECT_SPLIT_THRESHOLD,
+): SidebarProjectDirectorySections {
+    val duplicateLabels = groups
+        .asSequence()
+        .filter { it.kind == SidebarThreadGroupKind.Project }
+        .groupingBy { it.label.lowercase() }
+        .eachCount()
+        .filterValues { it > 1 }
+        .keys
+
+    fun hasRunning(group: SidebarThreadGroup): Boolean =
+        workingThreadIds.isNotEmpty() && group.threads.any { it.id in workingThreadIds }
+
+    val activityComparator = Comparator<SidebarThreadGroup> { lhs, rhs ->
+        val lhsChats = lhs.kind == SidebarThreadGroupKind.Chats
+        val rhsChats = rhs.kind == SidebarThreadGroupKind.Chats
+        if (lhsChats != rhsChats) return@Comparator if (lhsChats) 1 else -1
+        val lhsRunning = hasRunning(lhs)
+        val rhsRunning = hasRunning(rhs)
+        if (lhsRunning != rhsRunning) return@Comparator if (lhsRunning) -1 else 1
+        val byDate = rhs.sortDate.compareTo(lhs.sortDate)
+        if (byDate != 0) return@Comparator byDate
+        val byName = lhs.label.compareTo(rhs.label, ignoreCase = true)
+        if (byName != 0) byName else lhs.id.compareTo(rhs.id)
+    }
+
+    if (groups.size <= splitThreshold) {
+        return SidebarProjectDirectorySections(
+            recent = emptyList(),
+            remaining = groups.sortedWith(activityComparator),
+            duplicateLabels = duplicateLabels,
+        )
+    }
+
+    val projectOnly = groups.filter { it.kind == SidebarThreadGroupKind.Project }
+    val recentProjects = projectOnly
+        .sortedWith(activityComparator)
+        .take(recentLimit.coerceAtLeast(1))
+    val recentIds = recentProjects.mapTo(hashSetOf()) { it.id }
+    val remaining = groups.filterNot { it.id in recentIds }
+    return SidebarProjectDirectorySections(
+        recent = recentProjects,
+        remaining = remaining,
+        duplicateLabels = duplicateLabels,
+    )
+}
+
+internal enum class SidebarProjectDetailSectionKind {
+    Working,
+    Pinned,
+    Today,
+    Last7Days,
+    Earlier,
+}
+
+internal data class SidebarProjectDetailSection(
+    val id: String,
+    val kind: SidebarProjectDetailSectionKind,
+    val threads: List<CodexThread>,
+)
+
+/**
+ * Organizes threads inside a single project detail view into lightweight status & recency sections
+ * (Working -> Pinned -> Today -> Last 7 days -> Earlier) so long histories stay scannable.
+ */
+internal fun groupProjectDetailThreads(
+    threads: List<CodexThread>,
+    pinnedIds: List<String>,
+    workingIds: Set<String>,
+    now: Instant = Instant.now(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): List<SidebarProjectDetailSection> {
+    if (threads.isEmpty()) return emptyList()
+    val byId = threads.associateBy { it.id }
+    val working = SidebarThreadGrouping.sortThreadsByRecentActivity(
+        threads.filter { it.id in workingIds },
+    )
+    val workingSet = working.mapTo(hashSetOf()) { it.id }
+    val pinned = pinnedIds.distinct()
+        .filterNot { it in workingSet }
+        .mapNotNull { byId[it] }
+    val claimed = workingSet + pinned.map { it.id }
+    val rest = SidebarThreadGrouping.sortThreadsByRecentActivity(
+        threads.filterNot { it.id in claimed },
+    )
+
+    val todayStart = now.atZone(zoneId).toLocalDate().atStartOfDay(zoneId).toInstant()
+    val last7DaysStart = now.atZone(zoneId).toLocalDate().minusDays(6).atStartOfDay(zoneId).toInstant()
+
+    val today = mutableListOf<CodexThread>()
+    val last7Days = mutableListOf<CodexThread>()
+    val earlier = mutableListOf<CodexThread>()
+
+    rest.forEach { thread ->
+        val ref = thread.updatedAt ?: thread.createdAt
+        when {
+            ref != null && !ref.isBefore(todayStart) -> today += thread
+            ref != null && !ref.isBefore(last7DaysStart) -> last7Days += thread
+            else -> earlier += thread
+        }
+    }
+
+    return buildList {
+        fun addIfNotEmpty(kind: SidebarProjectDetailSectionKind, list: List<CodexThread>) {
+            if (list.isNotEmpty()) {
+                add(SidebarProjectDetailSection(id = "proj-detail/${kind.name}", kind = kind, threads = list))
+            }
+        }
+        addIfNotEmpty(SidebarProjectDetailSectionKind.Working, working)
+        addIfNotEmpty(SidebarProjectDetailSectionKind.Pinned, pinned)
+        addIfNotEmpty(SidebarProjectDetailSectionKind.Today, today)
+        addIfNotEmpty(SidebarProjectDetailSectionKind.Last7Days, last7Days)
+        addIfNotEmpty(SidebarProjectDetailSectionKind.Earlier, earlier)
     }
 }

@@ -1,7 +1,7 @@
 # Remodex Android 组件迁移清单（现行总表）
 
 > 本文件只维护**当前有效**的组件落点、M3E 约定、基线索引与分卷目录，**不在文末追加批次流水**。
-> 新增 Android UI / 组件 / 验收批次请写入当前活跃卷：[history/fix258-fix275.md](history/fix258-fix275.md)（单卷超过约 30 KB 或 150 行，或超出区间时封卷新开，并更新下方索引表）。
+> 新增 Android UI / 组件 / 验收批次请写入当前活跃卷：[history/fix276-fix295.md](history/fix276-fix295.md)（单卷超过约 30 KB 或 150 行，或超出区间时封卷新开，并更新下方索引表）。
 
 ## 现行组件状态总表（截至 fix252）
 
@@ -37,4 +37,5 @@
 | [history/fix220-fix234.md](history/fix220-fix234.md) | `fix220`–`fix234`（2026-12-12 ~ 12-21） | 权限跟随服务端、归档删除、授权详情审计、Markdown 预览、按轮 Token、消息复制与分支 | 已封卷 |
 | [history/fix235-fix244.md](history/fix235-fix244.md) | `fix235`–`fix244`（2026-12-22 ~ 12-23） | 底部弹框统一与三档位高度、`commonmark`/LaTeX/全链路着色、Batch E–G、侧栏手势与速度同步 | 已封卷 |
 | [history/fix245-fix270.md](history/fix245-fix270.md) | `fix245`–`fix257`（2026-12-23） | 双引擎模型选择器与一体胶囊滑块、无框思考行、融合托盘、编辑撤销防死锁 | 已封卷 |
-| [history/fix258-fix275.md](history/fix258-fix275.md) | `fix258`–`fix275`（2026-12-24 起） | 全界面额度归属消歧（Codex / AGY 池 / 周期 / 禁用态） | **当前活跃卷** |
+| [history/fix258-fix275.md](history/fix258-fix275.md) | `fix258`–`fix275`（2026-12-24 ~ 12-29） | 额度消歧与跑道胶囊、模型滑块与半屏快捷卡、新建会话重构、侧栏重设计、跨应用分享附件持久化 | 已封卷 |
+| [history/fix276-fix295.md](history/fix276-fix295.md) | `fix276`–`fix295`（2026-12-29 起） | 会话侧栏搜索收回、滑块纯绘制去拖影与项目列表无框通透化 | **当前活跃卷** |

@@ -14,8 +14,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -48,9 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,10 +69,10 @@ import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.CodexPlanStep
 import com.remodex.mobile.core.model.CodexPlanStepStatus
-import com.remodex.mobile.core.model.formatTokenCount
 import com.remodex.mobile.ui.theme.composerToolColor
 import com.remodex.mobile.ui.theme.conversationColors
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * Single anchored live status & Step Plan Tray directly above the composer.
@@ -114,6 +122,7 @@ internal fun ActiveTaskProgressBar(
     activeSteps: List<CodexPlanStep>,
     startedAtMs: Long?,
     tokens: Long? = null,
+    turnId: String? = null,
     onJumpToLatest: () -> Unit,
     onStopTurn: () -> Unit,
     modifier: Modifier = Modifier,
@@ -133,7 +142,7 @@ internal fun ActiveTaskProgressBar(
 
     // Keep the running turn's start timestamp sticky across transient timing refreshes or exit animation
     // so elapsed time never blinks out and pops back in abruptly.
-    var cachedStartMs by remember(threadId) { mutableStateOf<Long?>(null) }
+    var cachedStartMs by remember(threadId, turnId) { mutableStateOf<Long?>(null) }
     var wasRunning by remember(threadId) { mutableStateOf(isThreadRunning) }
     if (isThreadRunning && !wasRunning) {
         cachedStartMs = startedAtMs
@@ -195,18 +204,17 @@ internal fun ActiveTaskProgressBar(
             !statusLabel.isNullOrBlank() -> statusLabel
             else -> stringResource(R.string.active_task_bar_running)
         }
-        val tokenLabel = tokens?.takeIf { it > 0L }?.let { formatTokenCount(it) }
-        val liveMetaText = buildList {
-            if (summary != null && !trayExpanded) add(summary.progressLabel)
-            tokenLabel?.let { add(it) }
-            elapsedMs?.let { add(formatActiveTaskElapsed(it)) }
-        }.joinToString(" · ")
-
+        val liveMeta = TaskMeta(
+            progress = summary?.progressLabel?.takeUnless { trayExpanded },
+            tokens = tokens?.takeIf { it > 0L },
+            elapsed = elapsedMs?.let { formatActiveTaskElapsed(it) },
+            turnId = turnId,
+        )
         var renderedPrimaryText by remember(threadId) { mutableStateOf(livePrimaryText) }
-        var renderedMetaText by remember(threadId) { mutableStateOf(liveMetaText) }
+        var renderedMeta by remember(threadId) { mutableStateOf(liveMeta) }
         if (isThreadRunning) {
             renderedPrimaryText = livePrimaryText
-            renderedMetaText = liveMetaText
+            renderedMeta = liveMeta
         }
 
         val chevronRotation by animateFloatAsState(
@@ -251,32 +259,31 @@ internal fun ActiveTaskProgressBar(
                         modifier = Modifier.size(if (embedded) 16.dp else 14.dp),
                     )
                     Spacer(Modifier.width(if (embedded) 10.dp else 8.dp))
-                    Text(
-                        text = renderedPrimaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (embedded) FontWeight.Medium else FontWeight.Normal,
-                        color = if (embedded) colors.onSurface else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    // Keep the jump and expand buttons outside the flexible area. Long counts
+                    // can move below the status instead of squeezing it or hiding an action.
+                    FlowRow(
                         modifier = Modifier.weight(1f),
-                    )
-                    // Keep spacing inside each AnimatedVisibility block (no Arrangement.spacedBy on Row)
-                    // so metaText glides horizontally frame-by-frame with zero pop or vanish.
-                    AnimatedVisibility(
-                        visible = renderedMetaText.isNotEmpty(),
-                        enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
-                        exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180), shrinkTowards = Alignment.End),
+                        horizontalArrangement = Arrangement.End,
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = renderedMetaText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.onSurfaceVariant.copy(alpha = if (embedded) 1f else 0.85f),
+                            text = renderedPrimaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (embedded) FontWeight.Medium else FontWeight.Normal,
+                            color = if (embedded) colors.onSurface else colors.onSurfaceVariant,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(start = 8.dp),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).widthIn(min = 72.dp),
                         )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = renderedMeta.hasContent,
+                            enter = fadeIn(tween(180)) + expandHorizontally(tween(200), expandFrom = Alignment.End),
+                            exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180), shrinkTowards = Alignment.End),
+                        ) {
+                            key(threadId, renderedMeta.turnId) {
+                                TaskMetaLabel(renderedMeta, embedded)
+                            }
+                        }
                     }
                     AnimatedVisibility(
                         visible = showInlineJump,
@@ -353,5 +360,61 @@ internal fun ActiveTaskProgressBar(
         // Embedded mode sits inside the unified composer shell (for Step Plan Tray);
         // non-embedded mode is a lightweight frameless status line directly over the reading background.
         trayContent()
+    }
+}
+
+private data class TaskMeta(val progress: String?, val tokens: Long?, val elapsed: String?, val turnId: String?) {
+    val hasContent get() = progress != null || tokens != null || elapsed != null
+}
+
+internal fun formatTurnTokenDigits(tokens: Long, locale: Locale): String = String.format(locale, "%,d", tokens)
+
+@Composable
+private fun TaskMetaLabel(meta: TaskMeta, embedded: Boolean) {
+    val style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    val color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (embedded) 1f else 0.85f)
+    FlowRow(
+        modifier = Modifier.padding(start = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        meta.progress?.let { Text(it, style = style, color = color) }
+        meta.tokens?.let { TurnTokenCounter(it, style) }
+        meta.elapsed?.let { elapsed ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(
+                    painter = painterResource(LucideR.drawable.lucide_ic_clock),
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(elapsed, style = style, color = color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnTokenCounter(tokens: Long, style: TextStyle) {
+    val locale = LocalConfiguration.current.locales[0]
+    val digits = remember(tokens, locale) { formatTurnTokenDigits(tokens, locale) }
+    val description = stringResource(R.string.turn_tokens_exact, tokens)
+    val color = MaterialTheme.colorScheme.onSurface
+    Row(Modifier.clearAndSetSemantics { contentDescription = description }) {
+        val initialLength = remember(locale) { digits.length }
+        // Anchor places at the units digit. A carry from 999 to 1,000 must
+        // roll all three nines upward even though their next glyph is zero.
+        digits.forEachIndexed { index, glyph ->
+            val place = digits.lastIndex - index
+            key(locale, place) {
+                val added = place >= initialLength
+                if (glyph.isDigit() || added) {
+                    RollingText(glyph.toString(), tokens, style, color, rollInOnEntry = added)
+                } else {
+                    Text(glyph.toString(), style = style, color = color)
+                }
+            }
+        }
     }
 }

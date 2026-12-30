@@ -39,6 +39,10 @@ enum class CodexMessageKind {
     pendingApproval,
 }
 
+/** One execution may contain several parsed actions. Keep one category per item. */
+@Serializable
+enum class CommandActivity { Read, Search, ListFiles, Run }
+
 @Serializable
 data class CodexMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -68,6 +72,7 @@ data class CodexMessage(
     /** In-process presentation time, never part of history or the wire format. */
     @kotlinx.serialization.Transient val localSendNanos: Long? = null,
     val retryContext: LocalSendContext? = null,
+    val commandActivity: CommandActivity? = null,
 )
 
 /** Local composer fields not recoverable from the rendered message. Never part of turn/start. */

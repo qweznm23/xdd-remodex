@@ -206,9 +206,13 @@ internal suspend fun CodexService.resetBridgeSession(preservePresentationState: 
     }
     pendingRpc.clear()
     clearAccountQuota()
-    _contextWindowUsageByThread.value = emptyMap()
-    _contextWindowUsageLoadingThreads.value = emptySet()
-    _contextWindowUsageErrorByThread.value = emptyMap()
+    synchronized(contextWindowUsageStateLock) {
+        // Invalidate pending reads but keep revision numbers unique across reconnects.
+        contextWindowUsageLoadingRevisionByThread.clear()
+        _contextWindowUsageByThread.value = emptyMap()
+        _contextWindowUsageLoadingThreads.value = emptySet()
+        _contextWindowUsageErrorByThread.value = emptyMap()
+    }
 }
 
 internal fun CodexService.scheduleWireDrop(message: String, generation: Long = connectionGeneration, relayCloseCode: Int? = null) {

@@ -144,16 +144,19 @@ internal fun TurnComposerBar(
     modifier: Modifier = Modifier,
 ) {
     var modelSheetOpen by remember { mutableStateOf(false) }
-    ComposerModelSheetHost(
-        expanded = modelSheetOpen,
-        onDismiss = { modelSheetOpen = false },
+    val runtimeController = rememberOptimisticRuntimeController(
         runtimeControls = runtimeControls,
-        antigravityAccount = antigravityAccount,
-        codexRateLimitBuckets = codexRateLimitBuckets,
         onRefreshModels = onRefreshModels,
         onSelectModel = onSelectModel,
         onSelectReasoningEffort = onSelectReasoningEffort,
         onSelectServiceTier = onSelectServiceTier,
+    )
+    ComposerModelSheetHost(
+        expanded = modelSheetOpen,
+        onDismiss = { modelSheetOpen = false },
+        controller = runtimeController,
+        antigravityAccount = antigravityAccount,
+        codexRateLimitBuckets = codexRateLimitBuckets,
     )
     val textInteractionSource = remember { MutableInteractionSource() }
     val actions = remember(model) { TurnComposerToolbarActionsBuilder.build(model, voiceUiEnabled = false) }
@@ -398,12 +401,15 @@ internal fun TurnComposerBar(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 UnifiedComposerModelRuntimeChip(
-                                    runtimeControls = runtimeControls,
+                                    runtimeControls = runtimeController.effectiveRuntime,
                                     enabled = auxiliaryActionsEnabled,
                                     onOpenModelPicker = {
                                         modelSheetOpen = true
                                         onOpenModelPicker()
                                     },
+                                    onQuickSelectModel = runtimeController.selectModel,
+                                    onQuickSelectEffort = runtimeController.selectEffort,
+                                    onQuickSelectTier = runtimeController.selectTier,
                                     modifier = Modifier.weight(1f, fill = false).widthIn(max = 228.dp),
                                 )
                                 if (isPlanModeEnabled) {

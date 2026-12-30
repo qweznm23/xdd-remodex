@@ -16,6 +16,37 @@ import kotlinx.serialization.json.Json
 
 class MessageTimelineStoreTest {
     @Test
+    fun agySubmissionsBindByIdAcrossHistoryLiveAndLateAcknowledgement() = runTest {
+        val thread = "antigravity:desktop:input"
+        val store = MessageTimelineStore()
+        val first = store.appendPendingUserMessage(thread, "continue")
+        val second = store.appendPendingUserMessage(thread, "continue")
+        store.confirmLatestPendingUserMessage(thread, "$thread:step:0")
+        store.attachLatestTurnlessUserMessageToTurn(thread, "$thread:step:0")
+        assertEquals(listOf(null, null), store.messagesByThread.value.getValue(thread).map { it.turnId })
+        fun native(index: Int, request: String) = CodexMessage(
+            threadId = thread, role = CodexMessageRole.user, text = "continue",
+            turnId = "$thread:step:$index", itemId = "$thread:step:$index:step:$index:user",
+            userMirrorId = request, createdAt = Instant.ofEpochSecond(index.toLong()),
+        )
+        val page = listOf(native(4, first), native(6, second))
+        val pending = store.messagesByThread.value.getValue(thread)
+        val restored = HistoryMessageMerge.mergeRecentPage(pending, page)
+        assertEquals(listOf(first, second), restored.map { it.id })
+        assertEquals(page.map { it.itemId }, restored.map { it.itemId })
+        for (row in page.reversed()) {
+            store.appendMirroredUser(thread, row.turnId, row.text, itemId = row.itemId, mirrorId = row.userMirrorId)
+        }
+        store.markUserMessageOutcome(thread, second, CodexMessageDeliveryState.pending, null)
+        store.markUserMessageOutcome(thread, first, CodexMessageDeliveryState.confirmed, "$thread:step:0")
+        val live = store.messagesByThread.value.getValue(thread)
+        assertEquals(listOf(first, second), live.map { it.id })
+        assertEquals(page.map { it.turnId }, live.map { it.turnId })
+        assertEquals(page.map { it.itemId }, live.map { it.itemId })
+        assertEquals(listOf(first, second), HistoryMessageMerge.mergeRecentPage(live, page).map { it.id })
+    }
+
+    @Test
     fun sendAnimationSurvivesConfirmationButIsNeverRestoredFromHistory() = runTest {
         val store = MessageTimelineStore()
         val id = store.appendPendingUserMessage("thread", "hello")

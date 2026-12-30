@@ -13,9 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.CloseFullscreen
@@ -231,17 +229,22 @@ fun WorkspaceTextFilePreviewDialog(
     val transferStatus: @Composable (WorkspaceFileInfo) -> Unit = { file ->
         if (downloading) {
             LinearProgressIndicator(progress = { (downloadedBytes.toFloat() / file.byteLength.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-            Text(stringResource(R.string.file_download_progress, downloadedBytes / 1048576.0, file.byteLength / 1048576.0))
+            FilePreviewStatus(stringResource(R.string.file_download_progress, downloadedBytes / 1048576.0, file.byteLength / 1048576.0)) {
+                TextButton(onClick = { cancelled = true; downloadJob?.cancel() }) {
+                    Text(stringResource(R.string.app_update_cancel))
+                }
+            }
             Text(stringResource(R.string.file_download_keep_open), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { cancelled = true; downloadJob?.cancel() }) { Text(stringResource(R.string.app_update_cancel)) }
         } else if (savedUri != null) {
-            Text(stringResource(if (Build.VERSION.SDK_INT >= 29) R.string.file_download_saved else R.string.file_download_saved_selected))
-            Button(onClick = {
-                if (file.mimeType == "application/vnd.android.package-archive" && !context.packageManager.canRequestPackageInstalls()) {
-                    try { installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))) }
-                    catch (error: Exception) { fail("install_permission", error) }
-                } else openSaved()
-            }) { Text(stringResource(R.string.file_download_open)) }
+            val message = if (Build.VERSION.SDK_INT >= 29) R.string.file_download_saved else R.string.file_download_saved_selected
+            FilePreviewStatus(stringResource(message)) {
+                Button(onClick = {
+                    if (file.mimeType == "application/vnd.android.package-archive" && !context.packageManager.canRequestPackageInstalls()) {
+                        try { installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))) }
+                        catch (error: Exception) { fail("install_permission", error) }
+                    } else openSaved()
+                }) { Text(stringResource(R.string.file_download_open)) }
+            }
         } else {
             if (file.previewKind == "none" && pdfCacheFile == null) Text(stringResource(
                 if (!request.downloadOnly && file.mimeType == "application/zip") R.string.zip_bridge_update else R.string.file_download_no_preview))
@@ -250,8 +253,7 @@ fun WorkspaceTextFilePreviewDialog(
     }
     val previewError: @Composable () -> Unit = {
         errorMessage?.let { error ->
-            Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.heightIn(max = 130.dp).verticalScroll(rememberScrollState()))
-            TextButton(enabled = !downloading, onClick = { autoDownload = true; reloadKey++ }) { Text(stringResource(R.string.workspace_text_preview_retry)) }
+            FilePreviewError(error, enabled = !downloading) { autoDownload = true; reloadKey++ }
         }
     }
 
@@ -266,8 +268,10 @@ fun WorkspaceTextFilePreviewDialog(
     if (!request.downloadOnly && (file?.previewKind == "image" || (file == null && imageLink))) {
         ImagePreviewDialog(file?.fileName ?: request.path.substringAfterLast('/'), onDismiss, actions = { file?.let { fileActions(it) } }) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                file?.let { transferStatus(it) }
-                previewError()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                    file?.let { transferStatus(it) }
+                    previewError()
+                }
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (loading) CircularProgressIndicator()
                     image?.let { bytes ->
@@ -449,10 +453,12 @@ fun WorkspaceTextFilePreviewDialog(
                                 finally { textPageLoading = false }
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(enabled = !textPageLoading && pageIndex > 0, onClick = { loadPage(pageStarts[pageIndex - 1], pageIndex - 1) }) { Text(stringResource(R.string.file_preview_previous_page)) }
-                            TextButton(enabled = !textPageLoading && textOffset < currentFile.byteLength, onClick = { loadPage(textOffset, pageIndex + 1) }) { Text(stringResource(R.string.file_preview_next_page)) }
-                        }
+                        FilePageActions(
+                            canGoBack = !textPageLoading && pageIndex > 0,
+                            canGoForward = !textPageLoading && textOffset < currentFile.byteLength,
+                            onPrevious = { loadPage(pageStarts[pageIndex - 1], pageIndex - 1) },
+                            onNext = { loadPage(textOffset, pageIndex + 1) },
+                        )
                     }
                     Surface(Modifier.fillMaxWidth().weight(1f, fill = false), shape = MaterialTheme.shapes.medium) {
                         key(request, currentFile?.revision, pageIndex) {

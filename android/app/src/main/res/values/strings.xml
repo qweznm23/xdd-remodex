@@ -480,9 +480,9 @@
     <string name="new_chat_draft_prompt">What would you like to work on?</string>
     <string name="new_chat_draft_quick_chat_hint">Quick Chat starts without a project folder until you send.</string>
     <string name="new_chat_draft_change_project">Change project</string>
-    <string name="new_chat_draft_open_terminal">Open Terminal Here</string>
+    <string name="new_chat_origin_active_session">Current chat</string>
+    <string name="new_chat_origin_recent">Recent</string>
     <string name="new_chat_draft_git_status">Git Status</string>
-    <string name="new_chat_draft_terminal_cd_hint">After connecting, run: cd %1$s</string>
     <string name="terminal_windows_guide_title">Connect to Windows with SSH</string>
     <string name="terminal_windows_guide_intro">Use this on the Windows PC you want Remodex to open terminals on.</string>
     <string name="terminal_windows_guide_step_1_title">Install and start SSH</string>
@@ -693,7 +693,10 @@
     <string name="questions_close">Close</string>
     <string name="questions_send_failed">Could not send. Your entries are kept; try again.</string>
     <string name="questions_error_details">Error details</string>
-    <string name="questions_skip">Decline to answer</string>
+    <string name="questions_skip">Skip all</string>
+    <string name="questions_omit">Skip</string>
+    <string name="questions_restore">Undo skip</string>
+    <string name="questions_omit_notice">Sending will skip %1$d unanswered question(s).</string>
     <string name="questions_skipped">Declined to answer</string>
     <string name="questions_input_hint">Type your answer…</string>
     <string name="questions_action">Reply needed</string>

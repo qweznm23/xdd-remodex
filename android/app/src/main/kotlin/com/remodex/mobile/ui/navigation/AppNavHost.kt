@@ -30,7 +30,6 @@ import com.remodex.mobile.ui.beta.TesterHqScreen
 import com.remodex.mobile.ui.mydevices.MyDevicesScreen
 import com.remodex.mobile.ui.settings.rememberSettingsProfiles
 import com.remodex.mobile.ui.settings.SettingsScreen
-import com.remodex.mobile.terminal.TerminalRoute
 
 @Composable
 fun AppNavHost(
@@ -123,9 +122,6 @@ fun AppNavHost(
                         .savedStateHandle["draftKeyboardThread"] = threadId
                     navController.popBackStack(AppRoutes.Home, inclusive = false)
                 },
-                onOpenTerminal = { cdPath ->
-                    navController.navigate(AppRoutes.terminalRoute(cdPath))
-                },
             )
         }
         composable(AppRoutes.Settings) {
@@ -165,22 +161,6 @@ fun AppNavHost(
         composable(AppRoutes.TesterHq) {
             TesterHqScreen(
                 repository = AppContainer.betaEngagementRepository,
-                onNavigateBack = { navController.popBackStack() },
-            )
-        }
-        composable(
-            route = "${AppRoutes.Terminal}?${AppRoutes.TerminalCdHintQuery}={${AppRoutes.TerminalCdHintQuery}}",
-            arguments =
-                listOf(
-                    navArgument(AppRoutes.TerminalCdHintQuery) {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                ),
-        ) { entry ->
-            TerminalRoute(
-                cdHint = entry.arguments?.getString(AppRoutes.TerminalCdHintQuery),
                 onNavigateBack = { navController.popBackStack() },
             )
         }

@@ -26,7 +26,9 @@ internal object HistoryMessageMerge {
                 val current = out[index]
                 // Reuse existing snapshot reconciliation, scoped to this single stable item.
                 out[index] = merge(listOf(current), listOf(row)).first().let {
-                    if (current.isStreaming && !it.isAssistantMessageComplete) it.copy(isStreaming = true) else it
+                    if (current.isStreaming && !it.isAssistantMessageComplete &&
+                        !(it.kind == CodexMessageKind.commandExecution && it.hasTerminalCommandPhase())
+                    ) it.copy(isStreaming = true) else it
                 }
             } else {
                 val following = incoming.drop(position + 1).firstNotNullOfOrNull { next ->
@@ -222,13 +224,16 @@ internal object HistoryMessageMerge {
                 !m.turnId.isNullOrBlank()
             ) {
                 val incomingCommandKey = normalizedCommandExecutionPreviewKey(m.text)
+                val exact = if (m.itemId.isNullOrBlank()) -1 else merged.indexOfLast {
+                    it.kind == m.kind && it.turnId == m.turnId && it.itemId == m.itemId
+                }
                 val commandIndexByPreview =
-                    incomingCommandKey?.let { key ->
+                    if (exact >= 0) exact else incomingCommandKey?.let { key ->
                         merged.indexOfLast { existingMessage ->
                             existingMessage.role == CodexMessageRole.system &&
                                 existingMessage.kind == CodexMessageKind.commandExecution &&
                                 existingMessage.turnId == m.turnId &&
-                                !hasDistinctAuthoritativeItemIds(existingMessage.itemId, m.itemId) &&
+                                existingMessage.canMatchCommandPreview(m.itemId, m.text) &&
                                 normalizedCommandExecutionPreviewKey(existingMessage.text) == key
                         }
                     } ?: -1
@@ -454,6 +459,13 @@ internal object HistoryMessageMerge {
         if (existing.role != CodexMessageRole.user || incoming.role != CodexMessageRole.user) return false
         if (existing.isRpcAnswerReceipt || incoming.isRpcAnswerReceipt) return existing.id == incoming.id
         if (existing.kind != CodexMessageKind.chat || incoming.kind != CodexMessageKind.chat) return false
+        // AGY echoes the submission UUID even when it normalizes text or rewrites
+        // uploaded paths. Bind the local row only, never two distinct native steps.
+        if (existing.threadId.startsWith("antigravity:") && existing.threadId == incoming.threadId &&
+            existing.userMirrorId != null && existing.userMirrorId == incoming.userMirrorId &&
+            ((existing.itemId == null && existing.id == existing.userMirrorId && incoming.itemId != null) ||
+                (incoming.itemId == null && incoming.id == incoming.userMirrorId && existing.itemId != null))
+        ) return true
         if (!isUserChatMergeEligible(existing, incoming)) return false
         if (!compatibleUserText(existing, incoming)) return false
         return UserChatAttachmentMatcher.compatible(existing.attachments, incoming.attachments, sameTurn = true)
@@ -599,7 +611,11 @@ internal object HistoryMessageMerge {
             reasoningSummary = existing.reasoningSummary + incoming.reasoningSummary.mapValues { (index, value) ->
                 existing.reasoningSummary[index]?.takeIf { it.startsWith(value) } ?: value
             },
-            text = mergeSnapshot(existing.text, incoming.text),
+            commandActivity = incoming.commandActivity ?: existing.commandActivity,
+            text = if (existing.kind == CodexMessageKind.commandExecution &&
+                incoming.text.startsWith("running>") && existing.hasTerminalCommandPhase()) {
+                existing.text
+            } else mergeSnapshot(existing.text, incoming.text),
             turnId = incoming.turnId ?: existing.turnId,
             itemId = incoming.itemId ?: existing.itemId,
             isStreaming = false,
@@ -746,17 +762,11 @@ internal object HistoryMessageMerge {
         if (hasDistinctAuthoritativeItemIds(existing.itemId, incoming.itemId)) return false
         val existingItem = existing.itemId?.trim()?.takeIf { it.isNotEmpty() }
         val incomingItem = incoming.itemId?.trim()?.takeIf { it.isNotEmpty() }
-        return existing.isStreaming ||
-            incoming.isStreaming ||
-            existingItem == null ||
+        return existingItem == null ||
             incomingItem == null ||
             isSyntheticTurnScopedItemId(existingItem) ||
             isSyntheticTurnScopedItemId(incomingItem)
     }
-
-    private fun isSyntheticTurnScopedItemId(itemId: String?): Boolean =
-        itemId?.startsWith("turn:", ignoreCase = true) == true &&
-            itemId.contains("|kind:", ignoreCase = true)
 
     private fun normalizedCommandExecutionPreviewKey(text: String): String? {
         val trimmed = text.trim()
@@ -911,6 +921,20 @@ private data class AntigravityStepCoord(
 ) : Comparable<AntigravityStepCoord> {
     override fun compareTo(other: AntigravityStepCoord): Int =
         compareValuesBy(this, other, { it.turnStep }, { it.itemStep }, { it.subRank })
+}
+
+private fun isSyntheticTurnScopedItemId(itemId: String?): Boolean =
+    itemId?.startsWith("turn:", ignoreCase = true) == true && itemId.contains("|kind:", ignoreCase = true)
+
+internal fun CodexMessage.hasTerminalCommandPhase(): Boolean =
+    text.startsWith("completed>") || text.startsWith("failed>") || text.startsWith("stopped>")
+
+internal fun CodexMessage.canMatchCommandPreview(incomingId: String?, incomingText: String): Boolean {
+    if (hasDistinctAuthoritativeItemIds(itemId, incomingId)) return false
+    if (itemId == incomingId || itemId.isNullOrBlank() || incomingId.isNullOrBlank() ||
+        isSyntheticTurnScopedItemId(itemId) || isSyntheticTurnScopedItemId(incomingId)) return true
+    // Older mirrors stored an unfinished placeholder as a non-streaming completed item.
+    return !isStreaming && text.startsWith("running>") && !incomingText.startsWith("running>")
 }
 
 /** Prevents distinct deterministic AGY step-scoped IDs within one turn from overwriting or deleting each other. */

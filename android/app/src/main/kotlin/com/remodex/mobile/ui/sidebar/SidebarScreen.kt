@@ -7,10 +7,12 @@ import com.remodex.mobile.ui.shared.observeMenuPress
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 import android.util.Log
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Surface
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,23 +22,38 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import com.remodex.mobile.ui.theme.composerToolColor
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -46,15 +63,12 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.MarkChatUnread
-import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
 import com.remodex.mobile.ui.shared.DialogConfirmButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,7 +125,6 @@ fun SidebarScreen(
     activeChatMetadata: SidebarActiveChatMetadata? = null,
     onOpenArchivedChats: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenTerminal: () -> Unit = {},
     onOpenPairingScanner: () -> Unit = {},
     onOpenMyDevices: () -> Unit = {},
     onOpenNewChatDraft: (NewChatDraftSource, String?) -> Unit = { _, _ -> },
@@ -119,6 +132,8 @@ fun SidebarScreen(
     modifier: Modifier = Modifier,
     dotAnimationsEnabled: Boolean = true,
     drawerOpen: Boolean = true,
+    initialTab: SidebarListTab = SidebarListTab.Home,
+    initialProjectId: String? = null,
     onCloseDrawer: (() -> Unit)? = null,
 ) {
     val threads by repository.threads.collectAsStateWithLifecycle()
@@ -134,14 +149,26 @@ fun SidebarScreen(
     val activityState by repository.sidebarActivity.collectAsStateWithLifecycle()
     val activity = activityState.takeIf { it.deviceId == pinDeviceId }
     val recentIds = activity?.recentThreadIds.orEmpty()
-    var listTab by rememberSaveable(pinDeviceId) { mutableStateOf(SidebarListTab.Home) }
-    var projectId by rememberSaveable(pinDeviceId) { mutableStateOf<String?>(null) }
+    var listTab by rememberSaveable(pinDeviceId, initialTab) { mutableStateOf(initialTab) }
+    var projectId by rememberSaveable(pinDeviceId, initialProjectId) { mutableStateOf(initialProjectId) }
     val homeList = rememberLazyListState()
     val projectList = rememberLazyListState()
     val detailList = androidx.compose.runtime.key(projectId) { rememberLazyListState() }
     var searching by rememberSaveable(pinDeviceId) { mutableStateOf(false) }
     var query by rememberSaveable(pinDeviceId) { mutableStateOf("") }
-    fun closeSearch() { query = ""; searching = false }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun closeSearch() {
+        query = ""
+        searching = false
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    LaunchedEffect(drawerOpen) {
+        if (!drawerOpen && searching && query.isEmpty()) {
+            closeSearch()
+        }
+    }
     val inProject = listTab == SidebarListTab.Projects && projectId != null
     // Register on opening so the overlay handles Back before the page underneath.
     if (drawerOpen) {
@@ -171,9 +198,7 @@ fun SidebarScreen(
         }
     }
     val scope = rememberCoroutineScope()
-    var questionDialogThreadId by remember(pinDeviceId) { mutableStateOf<String?>(null) }
-    com.remodex.mobile.ui.turn.ConversationQuestionDialog(questionDialogThreadId.orEmpty(), questionDialogThreadId != null,
-        onDismiss = { questionDialogThreadId = null })
+    val questionSheets = com.remodex.mobile.ui.turn.LocalQuestionSheets.current
     val context = LocalContext.current
     val sidebarColors = rememberSidebarColorPalette()
     val pinnedIds = activity?.pinnedThreadIds.orEmpty()
@@ -301,8 +326,49 @@ fun SidebarScreen(
         }
     }
     val home = !searching && !filterNeedsYou && listTab == SidebarListTab.Home
-    val collapsibleGroupIds = remember(home, visibleGroups) {
-        if (home) visibleGroups.mapTo(mutableSetOf()) { it.id } else emptySet()
+    val projectDirectorySections = remember(directory, visibleGroups, workingIds) {
+        if (directory) {
+            partitionSidebarProjectsForDirectory(
+                groups = visibleGroups,
+                workingThreadIds = workingIds,
+            )
+        } else {
+            SidebarProjectDirectorySections(emptyList(), emptyList(), emptySet())
+        }
+    }
+    val projectDetailSections = remember(inProject, visibleGroups, pinnedIds, workingIds) {
+        if (inProject) {
+            val detailThreads = visibleGroups.flatMap { it.visibleThreads }
+            groupProjectDetailThreads(
+                threads = detailThreads,
+                pinnedIds = pinnedIds,
+                workingIds = workingIds,
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val showProjectDetailHeaders = remember(inProject, projectDetailSections) {
+        if (!inProject || projectDetailSections.isEmpty()) {
+            false
+        } else if (projectDetailSections.size > 1) {
+            true
+        } else {
+            val only = projectDetailSections.single()
+            only.kind == SidebarProjectDetailSectionKind.Working ||
+                only.kind == SidebarProjectDetailSectionKind.Pinned ||
+                only.threads.size > 4
+        }
+    }
+    val collapsibleGroupIds = remember(home, directory, inProject, visibleGroups, projectDirectorySections, projectDetailSections, showProjectDetailHeaders) {
+        when {
+            home -> visibleGroups.mapTo(mutableSetOf()) { it.id }
+            directory && projectDirectorySections.recent.isNotEmpty() ->
+                setOf(PROJECT_SECTION_RECENT_ID, PROJECT_SECTION_ALL_ID)
+            inProject && showProjectDetailHeaders ->
+                projectDetailSections.mapTo(mutableSetOf()) { it.id }
+            else -> emptySet()
+        }
     }
 
     fun openNewChatDraft(
@@ -389,13 +455,6 @@ fun SidebarScreen(
         }
     }
 
-    val indexEntries = remember(directory, projects) {
-        if (directory) projectIndexEntries(projects) else emptyList()
-    }
-    val showIndex by remember(listState, indexEntries) {
-        derivedStateOf { indexEntries.size > 1 && (listState.canScrollBackward || listState.canScrollForward) }
-    }
-    var projectIndexOpen by rememberSaveable(pinDeviceId) { mutableStateOf(false) }
     val allCollapsed = collapsibleGroupIds.isNotEmpty() && collapsedGroupIds.containsAll(collapsibleGroupIds)
     fun toggleGroups() {
         collapsedGroupIds = if (allCollapsed) collapsedGroupIds - collapsibleGroupIds else collapsedGroupIds + collapsibleGroupIds
@@ -431,24 +490,68 @@ fun SidebarScreen(
                 .padding(horizontal = 12.dp),
     ) {
         if (searching) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SidebarSearchField(query, { query = it; searchResults.requestScrollToItem(0) }, modifier = Modifier.weight(1f), focusOnOpen = true)
-                IconButton(onClick = ::closeSearch) {
-                    Icon(Icons.Filled.Close, stringResource(android.R.string.cancel))
-                }
-            }
-        } else key(drawerOpen) {
-            // Dispose the anchored popup as soon as its drawer leaves the screen.
+            SidebarSearchField(
+                query = query,
+                onQueryChange = { updated ->
+                    query = updated
+                    searchResults.requestScrollToItem(0)
+                },
+                focusOnOpen = true,
+                showCancel = true,
+                onCancel = ::closeSearch,
+                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+            )
+        } else {
             SidebarBrandHeader(
                 colors = sidebarColors,
+                drawerOpen = drawerOpen,
                 navigation = {
-                    if (inProject) Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { projectId = null }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.drawer_back_projects))
+                    if (inProject) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            RemodexCircleIconButton(
+                                onClick = { projectId = null },
+                                contentDescription = stringResource(R.string.drawer_back_projects),
+                                size = 36.dp,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp),
+                                    tint = sidebarColors.primaryText,
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = selectedProject?.let {
+                                        if (it.kind == SidebarThreadGroupKind.Chats) stringResource(R.string.sidebar_tab_chats) else it.label
+                                    }.orEmpty(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = sidebarColors.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                selectedProject?.projectPath?.takeIf { it.isNotBlank() }?.let { path ->
+                                    Text(
+                                        text = path,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = sidebarColors.mutedText.copy(alpha = 0.80f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.MiddleEllipsis,
+                                    )
+                                }
+                            }
                         }
-                        Text(selectedProject?.let { if (it.kind == SidebarThreadGroupKind.Chats) stringResource(R.string.sidebar_tab_chats) else it.label }.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    } else SidebarListTabRow(listTab, onSelected = { listTab = it })
+                    } else {
+                        SidebarListTabRow(
+                            selected = listTab,
+                            onSelected = { listTab = it },
+                            modifier = Modifier.widthIn(max = 160.dp),
+                        )
+                    }
                 },
                 onMoreMenu =
                     SidebarMoreMenuCallbacks(
@@ -457,68 +560,54 @@ fun SidebarScreen(
                         onOpenConnections = onOpenMyDevices,
                         toggleGroups = if (collapsibleGroupIds.isEmpty()) null else ::toggleGroups,
                         allCollapsed = allCollapsed,
-                        openIndex = if (indexEntries.size > 1) { { projectIndexOpen = true } } else null,
                     ),
                 onOpenSettings = onOpenSettings,
-                onSearch = { searchResults.requestScrollToItem(0); searching = true },
+                onSearch = {
+                    searchResults.requestScrollToItem(0)
+                    searching = true
+                },
             )
         }
+
         val hasStatusChips = needsYouIds.isNotEmpty() || liveWorkingIds.isNotEmpty() || liveUnreadIds.isNotEmpty() || statusFilter != SidebarStatusFilter.None
         if (!searching && hasStatusChips) {
-            androidx.compose.foundation.layout.Row(
+            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val amberDot = if (isDark) Color(0xFFFFB74D) else Color(0xFFD97706)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(top = 2.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (needsYouIds.isNotEmpty() || statusFilter == SidebarStatusFilter.NeedsYou) {
-                    FilterChip(
+                    SidebarStatusPill(
                         selected = statusFilter == SidebarStatusFilter.NeedsYou,
+                        label = stringResource(R.string.sidebar_filter_needs_you, needsYouIds.size),
+                        dotColor = amberDot,
                         onClick = {
                             statusFilter = if (statusFilter == SidebarStatusFilter.NeedsYou) SidebarStatusFilter.None else SidebarStatusFilter.NeedsYou
-                        },
-                        label = {
-                            Text(
-                                stringResource(R.string.sidebar_filter_needs_you, needsYouIds.size),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.NotificationsActive,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
                         },
                     )
                 }
                 if (liveWorkingIds.isNotEmpty() || statusFilter == SidebarStatusFilter.Working) {
-                    FilterChip(
+                    SidebarStatusPill(
                         selected = statusFilter == SidebarStatusFilter.Working,
+                        label = stringResource(R.string.sidebar_filter_working, liveWorkingIds.size),
+                        dotColor = sidebarColors.green,
                         onClick = {
                             statusFilter = if (statusFilter == SidebarStatusFilter.Working) SidebarStatusFilter.None else SidebarStatusFilter.Working
-                        },
-                        label = {
-                            Text(
-                                stringResource(R.string.sidebar_filter_working, liveWorkingIds.size),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
                         },
                     )
                 }
                 if (liveUnreadIds.isNotEmpty() || statusFilter == SidebarStatusFilter.Unread) {
-                    FilterChip(
+                    SidebarStatusPill(
                         selected = statusFilter == SidebarStatusFilter.Unread,
+                        label = stringResource(R.string.sidebar_filter_unread, liveUnreadIds.size),
+                        dotColor = sidebarColors.unread,
                         onClick = {
                             statusFilter = if (statusFilter == SidebarStatusFilter.Unread) SidebarStatusFilter.None else SidebarStatusFilter.Unread
-                        },
-                        label = {
-                            Text(
-                                stringResource(R.string.sidebar_filter_unread, liveUnreadIds.size),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
                         },
                     )
                 }
@@ -531,39 +620,59 @@ fun SidebarScreen(
                 count > 0 -> stringResource(R.string.drawer_matches, count)
                 else -> stringResource(R.string.drawer_no_matches)
             }
-            Text(summary, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.labelMedium, color = sidebarColors.secondaryText)
+            Text(
+                text = summary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = sidebarColors.secondaryText,
+            )
         } else if (filterNeedsYou && visibleGroups.isEmpty()) {
-            Text(stringResource(R.string.sidebar_filter_needs_you_empty), Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodyMedium, color = sidebarColors.secondaryText)
+            SidebarEmptyHintCard(stringResource(R.string.sidebar_filter_needs_you_empty), sidebarColors)
         } else if (ready && visibleGroups.isEmpty()) {
-            Text(stringResource(R.string.drawer_empty), Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodyMedium, color = sidebarColors.secondaryText)
+            SidebarEmptyHintCard(stringResource(R.string.drawer_empty), sidebarColors)
         }
-        if (refreshing) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (refreshing) {
+            androidx.compose.material3.LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp)
+                    .clip(CircleShape),
+            )
+        }
         refreshFailure?.let { error ->
-            Text(stringResource(R.string.drawer_refresh_failed, error), color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = ::refreshList) { Text(stringResource(R.string.workspace_text_preview_retry)) }
+            SidebarInlineErrorBanner(
+                message = stringResource(R.string.drawer_refresh_failed, error),
+                actionLabel = stringResource(R.string.workspace_text_preview_retry),
+                onAction = ::refreshList,
+            )
         }
         readError?.let { error ->
-            Text(stringResource(R.string.sidebar_mark_read_failed, error), color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            SidebarInlineErrorBanner(
+                message = stringResource(R.string.sidebar_mark_read_failed, error),
+            )
         }
         pinError?.let { error ->
-            Text(stringResource(R.string.sidebar_pin_failed, error), color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            TextButton(onClick = { scope.launch { try { repository.refreshThreads(); pinError = null } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { pinError = failure.message; Log.e("RemodexSidebarPins", "operation=pin-refresh", failure) } } }, enabled = !pinBusy) { Text(stringResource(R.string.workspace_text_preview_retry)) }
+            SidebarInlineErrorBanner(
+                message = stringResource(R.string.sidebar_pin_failed, error),
+                actionLabel = stringResource(R.string.workspace_text_preview_retry),
+                actionEnabled = !pinBusy,
+                onAction = {
+                    scope.launch {
+                        try {
+                            repository.refreshThreads()
+                            pinError = null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            pinError = failure.message
+                            Log.e("RemodexSidebarPins", "operation=pin-refresh", failure)
+                        }
+                    }
+                },
+            )
         }
         worktreeChatError?.let { err ->
-            Text(
-                text = err,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.heightIn(max = 40.dp),
-            )
+            SidebarInlineErrorBanner(message = err)
         }
         Box(
             modifier =
@@ -574,24 +683,327 @@ fun SidebarScreen(
             SidebarRunAnimation(enabled = animateRunningRows) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(end = if (showIndex) 44.dp else 0.dp)
+                modifier = Modifier.fillMaxSize()
                     .singleOwnerPageEntry(if (inProject) 2 else listTab.ordinal) { from, to -> to < from },
                 flingBehavior = rememberSessionFling(),
-                contentPadding = PaddingValues(bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(
+                    when {
+                        inProject -> 2.dp
+                        directory -> 1.dp
+                        else -> 0.dp
+                    },
+                ),
             ) {
-                visibleGroups.forEach { group ->
-                if (home || directory) item(key = "hdr-${group.id}", contentType = "section-header") {
+                if (directory) {
+                    fun emitProjectRow(sectionPrefix: String, group: SidebarThreadGroup) {
+                        item(key = "$sectionPrefix-${group.id}", contentType = "project-row") {
+                            val isCurrentProject = activeId != null && group.threads.any { it.id == activeId }
+                            val hasRunning = group.threads.any { it.id in workingIds }
+                            val hasUnread = group.threads.any { it.id in liveUnreadIds }
+                            val disambiguationParent =
+                                if (group.kind == SidebarThreadGroupKind.Project &&
+                                    group.label.lowercase() in projectDirectorySections.duplicateLabels
+                                ) {
+                                    parentDirectoryLabel(group.projectPath)
+                                } else {
+                                    null
+                                }
+                            RepoHeader(
+                                group = group,
+                                modifier = Modifier.fillMaxWidth(),
+                                worktreeChatBusy = worktreeChatBusy,
+                                colors = sidebarColors,
+                                directory = true,
+                                selectedProject = isCurrentProject,
+                                hasRunningThread = hasRunning,
+                                hasUnreadThread = hasUnread,
+                                disambiguationParent = disambiguationParent,
+                                collapsed = false,
+                                onToggleCollapse = { projectId = group.id },
+                                onNewChatInProject =
+                                    if (group.kind == SidebarThreadGroupKind.Project && group.projectPath != null) {
+                                        {
+                                            openNewChatDraft(
+                                                NewChatDraftSource.folderChat,
+                                                preferredProjectPath = group.projectPath,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onNewWorktreeInProject =
+                                    if (
+                                        FeatureFlags.gitIntegrationEnabled &&
+                                        group.kind == SidebarThreadGroupKind.Project &&
+                                        group.projectPath != null &&
+                                        ready &&
+                                        bridgeConnected
+                                    ) {
+                                        {
+                                            worktreeChatError = null
+                                            worktreeSheetBasePath = group.projectPath
+                                            showWorktreeSheet = true
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onArchiveProjectGroup =
+                                    if (group.kind == SidebarThreadGroupKind.Project && ready && pinDeviceId != null) {
+                                        {
+                                            archiveGroupTarget = group
+                                            archiveGroupError = null
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onDeleteLocalGroup =
+                                    if (group.kind == SidebarThreadGroupKind.Project) {
+                                        {
+                                            deleteLocalGroupTarget = group
+                                            deleteLocalGroupError = null
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onOpenArchivedChats = null,
+                            )
+                        }
+                    }
+
+                    if (projectDirectorySections.recent.isNotEmpty()) {
+                        val recentCollapsed = PROJECT_SECTION_RECENT_ID in collapsedGroupIds
+                        item(key = "hdr-$PROJECT_SECTION_RECENT_ID", contentType = "section-header") {
+                            SidebarSectionHeaderRow(
+                                icon = Icons.Outlined.History,
+                                label = stringResource(R.string.session_recent),
+                                count = projectDirectorySections.recent.size,
+                                collapsed = recentCollapsed,
+                                colors = sidebarColors,
+                                onToggle = {
+                                    collapsedGroupIds = if (recentCollapsed) {
+                                        collapsedGroupIds - PROJECT_SECTION_RECENT_ID
+                                    } else {
+                                        collapsedGroupIds + PROJECT_SECTION_RECENT_ID
+                                    }
+                                },
+                            )
+                        }
+                        if (!recentCollapsed) {
+                            projectDirectorySections.recent.forEach { group ->
+                                emitProjectRow("proj-recent", group)
+                            }
+                        }
+
+                        if (projectDirectorySections.remaining.isNotEmpty()) {
+                            val allCollapsedSection = PROJECT_SECTION_ALL_ID in collapsedGroupIds
+                            item(key = "hdr-$PROJECT_SECTION_ALL_ID", contentType = "section-header") {
+                                SidebarSectionHeaderRow(
+                                    icon = Icons.Outlined.Folder,
+                                    label = stringResource(R.string.session_all_projects),
+                                    count = projectDirectorySections.remaining.size,
+                                    collapsed = allCollapsedSection,
+                                    colors = sidebarColors,
+                                    onToggle = {
+                                        collapsedGroupIds = if (allCollapsedSection) {
+                                            collapsedGroupIds - PROJECT_SECTION_ALL_ID
+                                        } else {
+                                            collapsedGroupIds + PROJECT_SECTION_ALL_ID
+                                        }
+                                    },
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                            if (!allCollapsedSection) {
+                                projectDirectorySections.remaining.forEach { group ->
+                                    emitProjectRow("proj-all", group)
+                                }
+                            }
+                        }
+                    } else {
+                        projectDirectorySections.remaining.forEach { group ->
+                            emitProjectRow("proj-flat", group)
+                        }
+                    }
+                } else if (inProject) {
+                    projectDetailSections.forEachIndexed { sectionIndex, section ->
+                        val isCollapsed = showProjectDetailHeaders && section.id in collapsedGroupIds
+                        if (showProjectDetailHeaders) {
+                            item(key = "hdr-${section.id}", contentType = "section-header") {
+                                val (sectionIcon, sectionLabelRes) = when (section.kind) {
+                                    SidebarProjectDetailSectionKind.Working -> Icons.Outlined.Bolt to R.string.drawer_working
+                                    SidebarProjectDetailSectionKind.Pinned -> Icons.Outlined.PushPin to R.string.session_pinned
+                                    SidebarProjectDetailSectionKind.Today -> Icons.Outlined.History to R.string.session_time_today
+                                    SidebarProjectDetailSectionKind.Last7Days -> Icons.Outlined.History to R.string.session_time_last_7_days
+                                    SidebarProjectDetailSectionKind.Earlier -> Icons.Outlined.History to R.string.session_time_earlier
+                                }
+                                SidebarSectionHeaderRow(
+                                    icon = sectionIcon,
+                                    label = stringResource(sectionLabelRes),
+                                    count = section.threads.size,
+                                    collapsed = isCollapsed,
+                                    colors = sidebarColors,
+                                    onToggle = {
+                                        collapsedGroupIds = if (isCollapsed) {
+                                            collapsedGroupIds - section.id
+                                        } else {
+                                            collapsedGroupIds + section.id
+                                        }
+                                    },
+                                    modifier = Modifier.padding(top = if (sectionIndex > 0) 8.dp else 0.dp),
+                                )
+                            }
+                        }
+                        if (isCollapsed) return@forEachIndexed
+                        items(
+                            items = section.threads,
+                            key = { "${section.id}/thread/${it.id}" },
+                            contentType = { "thread" },
+                        ) { thread ->
+                            val isActive = thread.id == activeId
+                            val isRunning =
+                                runningTurnByThread.containsKey(thread.id) ||
+                                    protectedRunningFallback.contains(thread.id)
+                            val onSelectThread = {
+                                val receipt = activity?.threads?.get(thread.id)
+                                val device = pinDeviceId
+                                readError = null
+                                if (ready && device != null && receipt?.unread == true) scope.launch {
+                                    try { repository.markThreadRead(thread.id, device, receipt.revision) }
+                                    catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (failure: Exception) {
+                                        Log.e("RemodexSidebarActivity", "operation=mark-read stage=row-selection thread=${thread.id} revision=${receipt.revision}", failure)
+                                        readError = context.getString(threadActionError(failure))
+                                    }
+                                }
+                                scope.launch {
+                                    repository.setActiveThreadId(thread.id)
+                                    onThreadSelected()
+                                }
+                                Unit
+                            }
+                            val onRenameThread = {
+                                renameTarget = thread
+                                renameError = null
+                            }
+                            val onDeleteThread = {
+                                deleteLocalTarget = thread
+                                deleteLocalError = null
+                            }
+                            val receipt = activity?.threads?.get(thread.id)
+                            val isUnread = receipt?.unread == true
+                            val canToggleRead = ready && pinDeviceId != null && receipt != null
+                            val onToggleReadState = {
+                                val device = pinDeviceId
+                                val currentReceipt = activity?.threads?.get(thread.id)
+                                if (ready && device != null && currentReceipt != null) {
+                                    readError = null
+                                    val markUnread = !currentReceipt.unread
+                                    scope.launch {
+                                        try {
+                                            if (markUnread) {
+                                                repository.markThreadUnread(thread.id, device, currentReceipt.revision)
+                                            } else {
+                                                repository.markThreadRead(thread.id, device, currentReceipt.revision)
+                                            }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            Log.e(
+                                                "RemodexSidebarActivity",
+                                                "operation=${if (markUnread) "mark-unread" else "mark-read"} stage=long-press-menu thread=${thread.id} revision=${currentReceipt.revision}",
+                                                failure,
+                                            )
+                                            readError = context.getString(threadActionError(failure))
+                                        }
+                                    }
+                                }
+                            }
+                            val menu = remember(pinDeviceId, thread.id) { PressContextMenuState() }
+                            Box(Modifier.observeMenuPress(menu)) {
+                                SidebarThreadRow(
+                                    thread = thread,
+                                    selected = isActive,
+                                    projectLabel = null,
+                                    isRunning = isRunning,
+                                    isUnread = isUnread,
+                                    needsAnswer = thread.id in questionIds || thread.id == pendingApproval?.threadId,
+                                    hasQuestions = thread.id in questionThreads,
+                                    onAnswerRequest = {
+                                        if (thread.id == pendingApproval?.threadId) {
+                                            onSelectThread()
+                                        } else {
+                                            questionSheets.open(thread.id)
+                                        }
+                                    },
+                                    activeMetadata = activeChatMetadata,
+                                    colors = sidebarColors,
+                                    onSelect = onSelectThread,
+                                    onActionsRequest = menu::open,
+                                )
+                                PressContextMenu(menu) {
+                                    if (canToggleRead) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(if (isUnread) R.string.sidebar_mark_read else R.string.sidebar_mark_unread)) },
+                                            leadingIcon = { Icon(if (isUnread) Icons.Outlined.MarkChatRead else Icons.Outlined.MarkChatUnread, null) },
+                                            onClick = { menu.close(); onToggleReadState() },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(if (thread.id in pinnedIds) R.string.sidebar_unpin_thread else R.string.sidebar_pin_thread)) },
+                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                        enabled = pinsLoaded && !pinBusy,
+                                        onClick = { menu.close(); togglePin(thread) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sidebar_thread_rename)) },
+                                        enabled = ready && pinDeviceId != null,
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                        onClick = { menu.close(); onRenameThread() },
+                                    )
+                                    val canChange = ready && pinDeviceId != null && !isRunning
+                                    if (thread.supportsHostActions) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.thread_archive)) },
+                                            leadingIcon = { Icon(Icons.Outlined.Archive, null) },
+                                            enabled = canChange,
+                                            onClick = { menu.close(); hostAction = PendingThreadAction(thread, ThreadHostAction.Archive) },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sidebar_thread_delete_local)) },
+                                        leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, null) },
+                                        onClick = { menu.close(); onDeleteThread() },
+                                    )
+                                    if (thread.supportsHostActions) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.thread_delete_permanently)) },
+                                            leadingIcon = { Icon(Icons.Outlined.DeleteForever, null) },
+                                            colors = androidx.compose.material3.MenuDefaults.itemColors(
+                                                textColor = MaterialTheme.colorScheme.error,
+                                                leadingIconColor = MaterialTheme.colorScheme.error,
+                                            ),
+                                            enabled = canChange,
+                                            onClick = { menu.close(); hostAction = PendingThreadAction(thread, ThreadHostAction.Delete) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else visibleGroups.forEachIndexed { groupIndex, group ->
+                if (home) item(key = "hdr-${group.id}", contentType = "section-header") {
                     val isCollapsed = group.id in collapsedGroupIds
                         RepoHeader(
                             group = group,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier.padding(
+                                top = if (groupIndex > 0) 8.dp else 0.dp,
+                            ),
                             worktreeChatBusy = worktreeChatBusy,
                             colors = sidebarColors,
-                            directory = directory,
+                            directory = false,
                             collapsed = isCollapsed,
                             onToggleCollapse = {
-                            if (directory) projectId = group.id else {
                             // Reopening a section starts with its compact preview again.
                             expandedGroupIds = expandedGroupIds - group.id
                             collapsedGroupIds =
@@ -600,57 +1012,15 @@ fun SidebarScreen(
                                 } else {
                                     collapsedGroupIds + group.id
                                 }
-                            }
                         },
-                        onNewChatInProject =
-                            if (group.kind == SidebarThreadGroupKind.Project && group.projectPath != null) {
-                                {
-                                    openNewChatDraft(
-                                        NewChatDraftSource.folderChat,
-                                        preferredProjectPath = group.projectPath,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onNewWorktreeInProject =
-                                if (
-                                    FeatureFlags.gitIntegrationEnabled &&
-                                    group.kind == SidebarThreadGroupKind.Project &&
-                                    group.projectPath != null &&
-                                    ready &&
-                                    bridgeConnected
-                                ) {
-                                    {
-                                        worktreeChatError = null
-                                        worktreeSheetBasePath = group.projectPath
-                                        showWorktreeSheet = true
-                                    }
-                                } else {
-                                    null
-                                },
-                            onArchiveProjectGroup =
-                                if (group.kind == SidebarThreadGroupKind.Project && ready && pinDeviceId != null) {
-                                    {
-                                    archiveGroupTarget = group
-                                    archiveGroupError = null
-                                }
-                            } else {
-                                null
-                            },
-                        onDeleteLocalGroup =
-                            if (group.kind == SidebarThreadGroupKind.Project) {
-                                {
-                                    deleteLocalGroupTarget = group
-                                    deleteLocalGroupError = null
-                                }
-                            } else {
-                                null
-                            },
+                        onNewChatInProject = null,
+                        onNewWorktreeInProject = null,
+                        onArchiveProjectGroup = null,
+                        onDeleteLocalGroup = null,
                         onOpenArchivedChats = null,
                     )
                 }
-                if (directory || (home && group.id in collapsedGroupIds)) return@forEach
+                if (home && group.id in collapsedGroupIds) return@forEachIndexed
                 items(
                     items = group.visibleThreads,
                     key = { "${group.id}/thread/${it.id}" },
@@ -733,7 +1103,7 @@ fun SidebarScreen(
                                 if (thread.id == pendingApproval?.threadId) {
                                     onSelectThread()
                                 } else {
-                                    questionDialogThreadId = thread.id
+                                    questionSheets.open(thread.id)
                                 }
                             },
                             activeMetadata = activeChatMetadata,
@@ -814,32 +1184,29 @@ fun SidebarScreen(
             }
             }
             }
-            if (showIndex) {
-                ProjectIndex(indexEntries, listState, sidebarColors, Modifier.align(Alignment.CenterEnd),
-                    openPicker = { projectIndexOpen = true })
-            }
-            if (projectIndexOpen) ProjectIndexPicker(indexEntries, onDismiss = { projectIndexOpen = false }) { entry ->
-                projectId = entry.id
-                projectIndexOpen = false
-            }
         }
         if (!searching) {
-            SidebarQuotaFooterBar(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-            )
-            SidebarFloatingActionBar(
-                terminalEnabled = true,
-                chatEnabled = ready && !worktreeChatBusy,
-                onTerminal = onOpenTerminal,
-                onChat = {
-                    val target = sidebarFloatingChatDraftTarget(selectedProject?.projectPath.takeIf { inProject })
-                    openNewChatDraft(
-                        target.source,
-                        preferredProjectPath = target.preferredProjectPath,
-                    )
-                },
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = SidebarFloatingBarBottomPadding),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = SidebarFloatingBarBottomPadding),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                SidebarQuotaFooterBar(
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SidebarFloatingActionBar(
+                    chatEnabled = ready && !worktreeChatBusy,
+                    onChat = {
+                        val target = sidebarFloatingChatDraftTarget(selectedProject?.projectPath.takeIf { inProject })
+                        openNewChatDraft(
+                            target.source,
+                            preferredProjectPath = target.preferredProjectPath,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         ThreadRenameDialog(
             visible = renameTarget != null,
@@ -1197,6 +1564,177 @@ internal fun sidebarFloatingChatDraftTarget(selectedProjectPath: String?): Sideb
     )
 
 @Composable
+private fun SidebarStatusPill(
+    selected: Boolean,
+    label: String,
+    dotColor: Color,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) colors.onSurface else colors.composerToolColor(),
+        contentColor = if (selected) colors.surface else colors.onSurface,
+        border = if (selected) null else BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.semantics { this.selected = selected },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarEmptyHintCard(
+    text: String,
+    colors: SidebarColorPalette,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.selectedRow.copy(alpha = 0.55f),
+        border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.42f)),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.secondaryText,
+        )
+    }
+}
+
+@Composable
+private fun SidebarInlineErrorBanner(
+    message: String,
+    actionLabel: String? = null,
+    actionEnabled: Boolean = true,
+    onAction: (() -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        shape = RoundedCornerShape(11.dp),
+        color = scheme.errorContainer,
+        contentColor = scheme.onErrorContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = message,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (actionLabel != null && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    enabled = actionEnabled,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onErrorContainer,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val PROJECT_SECTION_RECENT_ID = "__proj_recent__"
+private const val PROJECT_SECTION_ALL_ID = "__proj_all__"
+
+@Composable
+private fun SidebarSectionHeaderRow(
+    icon: ImageVector,
+    label: String,
+    count: Int,
+    collapsed: Boolean,
+    colors: SidebarColorPalette,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val disclosure = stringResource(if (collapsed) R.string.sidebar_state_collapsed else R.string.sidebar_state_expanded)
+    val headerShape = RoundedCornerShape(9.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 34.dp)
+            .clip(headerShape)
+            .semantics { stateDescription = disclosure }
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.mutedText.copy(alpha = 0.78f),
+            modifier = Modifier.size(13.5.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = colors.mutedText.copy(alpha = 0.78f),
+        )
+        val angle by androidx.compose.animation.core.animateFloatAsState(
+            if (collapsed) -90f else 0f,
+            androidx.compose.animation.core.tween(
+                220,
+                easing = androidx.compose.animation.core.CubicBezierEasing(.215f, .61f, .355f, 1f),
+            ),
+            label = "section disclosure",
+        )
+        Icon(
+            imageVector = Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = colors.mutedText.copy(alpha = 0.78f),
+            modifier = Modifier.size(16.dp).rotate(angle),
+        )
+    }
+}
+
+@Composable
 private fun RepoHeader(
     group: SidebarThreadGroup,
     modifier: Modifier,
@@ -1208,6 +1746,10 @@ private fun RepoHeader(
     onDeleteLocalGroup: (() -> Unit)? = null,
     onOpenArchivedChats: (() -> Unit)? = null,
     directory: Boolean,
+    selectedProject: Boolean = false,
+    hasRunningThread: Boolean = false,
+    hasUnreadThread: Boolean = false,
+    disambiguationParent: String? = null,
     collapsed: Boolean = false,
     onToggleCollapse: (() -> Unit)? = null,
 ) {
@@ -1221,64 +1763,211 @@ private fun RepoHeader(
     val disclosure = stringResource(if (collapsed) R.string.sidebar_state_collapsed else R.string.sidebar_state_expanded)
 
     Box(if (hasMenuActions) modifier.observeMenuPress(menu) else modifier) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+        if (directory) {
+            val rowShape = RoundedCornerShape(12.dp)
+            val relativeTime = remember(group.sortDate) {
+                group.sortDate.takeIf { it != java.time.Instant.EPOCH }?.let {
+                    SidebarRelativeTimeFormatter.compactRelativeTime(start = it, end = java.time.Instant.now())
+                }
+            }
+            val chatCountText = pluralStringResource(R.plurals.sidebar_chat_count, group.totalCount, group.totalCount)
             Row(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = if (directory) 60.dp else 48.dp)
-                        .then(if (canCollapse) Modifier.semantics { stateDescription = disclosure } else Modifier)
-                        .combinedClickable(
-                            onClick = { if (onOpenArchivedChats != null) onOpenArchivedChats() else onToggleCollapse?.invoke() },
-                            onLongClickLabel = stringResource(R.string.sidebar_project_actions_cd),
-                            onLongClick = if (hasMenuActions && !worktreeChatBusy) menu::open else null,
-                        ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 1.dp)
+                    .clip(rowShape)
+                    .background(if (selectedProject) colors.selectedRow else Color.Transparent, rowShape)
+                    .then(
+                        if (selectedProject) {
+                            Modifier.border(BorderStroke(0.75.dp, colors.border.copy(alpha = 0.68f)), rowShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClick = { if (onOpenArchivedChats != null) onOpenArchivedChats() else onToggleCollapse?.invoke() },
+                        onLongClickLabel = stringResource(R.string.sidebar_project_actions_cd),
+                        onLongClick = if (hasMenuActions && !worktreeChatBusy) menu::open else null,
+                    )
+                    .semantics { this.selected = selectedProject }
+                    .padding(horizontal = 10.dp, vertical = 8.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (directory) Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(group.leadingIcon(), null, Modifier.size(18.dp)) }
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = group.leadingIcon(),
+                        contentDescription = null,
+                        tint = if (selectedProject) colors.primaryText.copy(alpha = 0.90f) else colors.secondaryText,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
-                Column(Modifier.weight(1f)) {
-                    val label = when {
-                        directory && group.kind == SidebarThreadGroupKind.Chats -> stringResource(R.string.sidebar_tab_chats)
-                        directory -> group.label
-                        group.kind == SidebarThreadGroupKind.Pinned -> stringResource(R.string.session_pinned)
-                        group.kind == SidebarThreadGroupKind.Working -> stringResource(R.string.drawer_working)
-                        group.kind == SidebarThreadGroupKind.Updated -> stringResource(R.string.drawer_updated)
-                        else -> stringResource(R.string.session_recent)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val label = if (group.kind == SidebarThreadGroupKind.Chats) {
+                        stringResource(R.string.sidebar_tab_chats)
+                    } else {
+                        group.label
                     }
-                    Text(label, style = if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
-                        color = if (directory) colors.primaryText else colors.secondaryText,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (directory && group.projectPath != null) {
-                        Text(group.projectPath, style = MaterialTheme.typography.labelSmall, color = colors.mutedText,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selectedProject || hasUnreadThread) FontWeight.SemiBold else FontWeight.Medium,
+                        color = colors.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (hasRunningThread) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.green),
+                            )
+                            Text(
+                                text = stringResource(R.string.drawer_working),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.green,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedText.copy(alpha = 0.55f),
+                            )
+                        } else if (hasUnreadThread) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.unread),
+                            )
+                            Text(
+                                text = stringResource(R.string.sidebar_unread_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.unread,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedText.copy(alpha = 0.55f),
+                            )
+                        }
+                        val metaSummary = listOfNotNull(
+                            disambiguationParent,
+                            chatCountText,
+                            relativeTime,
+                        ).joinToString(" · ")
+                        Text(
+                            text = metaSummary,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.mutedText.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                Text(group.totalCount.toString(), style = MaterialTheme.typography.labelMedium, color = colors.mutedText)
-                if (directory) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = colors.mutedText)
+                if (worktreeChatBusy) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else if (onNewChatInProject != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.sidebar_new_chat_in_project),
+                                onClick = onNewChatInProject,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(LucideR.drawable.lucide_ic_plus),
+                            contentDescription = stringResource(R.string.sidebar_new_chat_in_project),
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            val headerShape = RoundedCornerShape(9.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 34.dp)
+                    .clip(headerShape)
+                    .then(if (canCollapse) Modifier.semantics { stateDescription = disclosure } else Modifier)
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClick = { if (onOpenArchivedChats != null) onOpenArchivedChats() else onToggleCollapse?.invoke() },
+                        onLongClickLabel = stringResource(R.string.sidebar_project_actions_cd),
+                        onLongClick = if (hasMenuActions && !worktreeChatBusy) menu::open else null,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = group.leadingIcon(),
+                    contentDescription = null,
+                    tint = colors.mutedText.copy(alpha = 0.78f),
+                    modifier = Modifier.size(13.5.dp),
+                )
+                val label = when (group.kind) {
+                    SidebarThreadGroupKind.Pinned -> stringResource(R.string.session_pinned)
+                    SidebarThreadGroupKind.Working -> stringResource(R.string.drawer_working)
+                    SidebarThreadGroupKind.Updated -> stringResource(R.string.drawer_updated)
+                    else -> stringResource(R.string.session_recent)
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = group.totalCount.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.mutedText.copy(alpha = 0.78f),
+                )
                 if (canCollapse) {
                     val angle by androidx.compose.animation.core.animateFloatAsState(
-                        if (collapsed) -90f else 0f, androidx.compose.animation.core.tween(250,
-                            easing = androidx.compose.animation.core.CubicBezierEasing(.215f, .61f, .355f, 1f)), label = "project disclosure")
+                        if (collapsed) -90f else 0f,
+                        androidx.compose.animation.core.tween(
+                            220,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(.215f, .61f, .355f, 1f),
+                        ),
+                        label = "project disclosure",
+                    )
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = colors.mutedText,
-                        modifier = Modifier.size(18.dp).rotate(angle),
+                        tint = colors.mutedText.copy(alpha = 0.78f),
+                        modifier = Modifier.size(16.dp).rotate(angle),
                     )
                 }
             }
-            if (worktreeChatBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
         }
+
         if (hasMenuActions) {
             PressContextMenu(menu) {
                 onNewChatInProject?.let { action ->
@@ -1353,19 +2042,46 @@ private fun ShowAllRow(
     hiddenCount: Int,
     onClick: () -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth().padding(start = 18.dp)) {
-        TextButton(onClick = onClick) {
-            Text(if (expanded) stringResource(R.string.sidebar_group_show_less)
-                else stringResource(R.string.sidebar_group_show_more, hiddenCount))
-            if (!expanded) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp))
-        }
+    val colors = rememberSidebarColorPalette()
+    val angle by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(180),
+        label = "ShowMoreChevron",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 34.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = if (expanded) {
+                stringResource(R.string.sidebar_group_show_less)
+            } else {
+                stringResource(R.string.sidebar_group_show_more, hiddenCount)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = colors.secondaryText,
+        )
+        Icon(
+            imageVector = Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = colors.mutedText,
+            modifier = Modifier.size(16.dp).rotate(angle),
+        )
     }
 }
 
 private fun SidebarThreadGroup.leadingIcon(): ImageVector =
     when (kind) {
         SidebarThreadGroupKind.Pinned -> Icons.Outlined.PushPin
-        SidebarThreadGroupKind.Recent, SidebarThreadGroupKind.Updated, SidebarThreadGroupKind.Working -> Icons.Outlined.History
+        SidebarThreadGroupKind.Working -> Icons.Outlined.Bolt
+        SidebarThreadGroupKind.Recent, SidebarThreadGroupKind.Updated -> Icons.Outlined.History
         SidebarThreadGroupKind.Archived -> Icons.Outlined.Archive
         SidebarThreadGroupKind.Chats -> Icons.Outlined.ChatBubbleOutline
         SidebarThreadGroupKind.Project -> {

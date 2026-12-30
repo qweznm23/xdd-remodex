@@ -478,10 +478,10 @@
     <string name="new_chat_draft_title">新建会话</string>
     <string name="new_chat_draft_prompt">你想处理什么任务？</string>
     <string name="new_chat_draft_quick_chat_hint">快速聊天在发送消息前不会关联项目文件夹。</string>
-    <string name="new_chat_draft_change_project">更换项目</string>
-    <string name="new_chat_draft_open_terminal">在此处打开终端</string>
+    <string name="new_chat_draft_change_project">浏览</string>
+    <string name="new_chat_origin_active_session">当前会话</string>
+    <string name="new_chat_origin_recent">最近使用</string>
     <string name="new_chat_draft_git_status">Git 状态</string>
-    <string name="new_chat_draft_terminal_cd_hint">连接后运行：cd %1$s</string>
     <string name="terminal_windows_guide_title">通过 SSH 连接 Windows</string>
     <string name="terminal_windows_guide_intro">请在需要通过 Remodex 打开终端的 Windows 电脑上完成以下操作。</string>
     <string name="terminal_windows_guide_step_1_title">安装并启动 SSH</string>
@@ -692,7 +692,10 @@
     <string name="questions_close">关闭</string>
     <string name="questions_send_failed">发送失败，已保留填写内容，请重新发送。</string>
     <string name="questions_error_details">错误详情</string>
-    <string name="questions_skip">本次不回答</string>
+    <string name="questions_skip">全部跳过</string>
+    <string name="questions_omit">暂不回答</string>
+    <string name="questions_restore">恢复作答</string>
+    <string name="questions_omit_notice">发送时将跳过 %1$d 道未回答的问题</string>
     <string name="questions_skipped">本次未作答</string>
     <string name="questions_input_hint">输入你的回答…</string>
     <string name="questions_action">待你回复</string>

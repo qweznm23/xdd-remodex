@@ -2,6 +2,38 @@ package com.remodex.mobile.ui.turn
 
 import com.remodex.mobile.core.model.CodexFileAttachment
 import com.remodex.mobile.core.model.CodexImageAttachment
+import com.remodex.mobile.core.model.PersistedComposerAttachment
+
+internal fun List<TurnComposerAttachment>.toPersistedComposerAttachments(): List<PersistedComposerAttachment> =
+    mapNotNull { slot ->
+        when (val state = slot.state) {
+            is TurnComposerAttachmentState.ReadyImage ->
+                PersistedComposerAttachment(id = slot.id, image = state.attachment)
+            is TurnComposerAttachmentState.ReadyFile ->
+                PersistedComposerAttachment(id = slot.id, file = state.attachment)
+            TurnComposerAttachmentState.Loading,
+            is TurnComposerAttachmentState.Uploading,
+            is TurnComposerAttachmentState.Failed,
+            -> null
+        }
+    }
+
+internal fun List<PersistedComposerAttachment>.toTurnComposerAttachments(
+    maxCount: Int = MAX_COMPOSER_ATTACHMENTS,
+): List<TurnComposerAttachment> =
+    mapNotNull { entry ->
+        when {
+            entry.image != null -> TurnComposerAttachment(
+                id = entry.id,
+                state = TurnComposerAttachmentState.ReadyImage(entry.image),
+            )
+            entry.file != null -> TurnComposerAttachment(
+                id = entry.id,
+                state = TurnComposerAttachmentState.ReadyFile(entry.file),
+            )
+            else -> null
+        }
+    }.distinctBy { it.id }.take(maxCount.coerceAtLeast(0))
 
 internal fun List<TurnComposerAttachment>.withLoadingAttachment(attachmentId: String): List<TurnComposerAttachment> =
     this + TurnComposerAttachment(attachmentId, TurnComposerAttachmentState.Loading)

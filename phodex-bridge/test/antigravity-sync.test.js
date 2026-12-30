@@ -425,6 +425,89 @@ test('AGY publishes only durable queue changes and preserves the receipt if noti
   assert.equal(errors[0].cause, offline);
 });
 
+test('AGY input steps are authoritative through delayed submission, stale catalog and identical consecutive prompts', async t => {
+  const id = 'antigravity:desktop:same-id';
+  const done = (type, data) => ({type: 'CORTEX_STEP_TYPE_' + type, status: 'CORTEX_STEP_STATUS_DONE', ...data});
+  const input = clientMessageId => done('USER_INPUT', {userInput: {clientMessageId, items: [{text: 'continue'}]}});
+  const reply = response => done('PLANNER_RESPONSE', {plannerResponse: {response}});
+  const steps = [input('old'), reply('old reply')];
+  let last = 0, status = 'idle', reads = 0;
+  const row = () => ({...session('same-id'), status, stepCount: steps.length, lastUserInputStepIndex: last});
+  const calls = [];
+  const {runtime, read, events} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 15,
+    readNativeCatalog: async () => ({sessions: [row()]}),
+    readNativeSteps: async (_, offset) => {
+      reads++;
+      return {row: row(), stepOffset: offset, steps: steps.slice(offset)};
+    },
+    sendNativeMessage: async (_, blocks, opts) => {
+      calls.push(opts.clientMessageId);
+      return {submitted: true};
+    },
+  });
+  await runtime.refreshThreadCatalog();
+  const userEvents = () => events.filter(e => e.params?.item?.type === 'userMessage');
+  const params = clientUserMessageId => ({clientUserMessageId, input: [{type: 'text', text: 'continue'}]});
+  const receipt = await read(id, 'turn/start', params('first'));
+  assert.deepEqual(receipt, {submitted: true, pendingUserInput: true});
+  await runtime.refreshThreadCatalog({force: true}); // idle snapshot still describes old turn
+  assert.equal(userEvents().length, 0);
+  assert.ok(!events.some(e => e.method === 'turn/started'));
+  status = 'active';
+  steps.push(done('SYSTEM_MESSAGE'), reply('before interrupt'), input('first'));
+  await waitCondition(() => userEvents().length > 0);
+  await runtime.refreshThreadCatalog({force: true});
+  const turn = index => `${id}:step:${index}`;
+  const second = await read(id, 'turn/steer', {...params('second'), expectedTurnId: turn(4)});
+  assert.equal(second.pendingNextInvocation, true);
+  steps.push(reply('one'), input('second'), reply('two'), input('desktop'), reply('three'));
+  last = 8; // catalog jumps ahead by two turns, keep both replies and both inputs
+  await waitCondition(() => events.some(e => e.params?.item?.text === 'three'));
+  const before = reads;
+  await waitCondition(() => reads > before);
+  assert.deepEqual(calls, ['first', 'second']);
+  assert.deepEqual(userEvents().map(e => e.params.item.clientUserMessageId), ['first', 'second', 'desktop']);
+  assert.deepEqual(userEvents().map(e => e.params.item.id), [4,6,8].map(i => `${turn(i)}:step:${i}:user`));
+  assert.deepEqual(events.filter(e => e.method === 'item/completed' && e.params.item.type === 'agentMessage')
+    .map(e => [e.params.turnId, e.params.item.text]), [[turn(4),'one'], [turn(6),'two'], [turn(8),'three']]);
+  status = 'idle';
+  await runtime.refreshThreadCatalog({force: true});
+  const history = await read(id, 'thread/read', {includeTurns: true});
+  const users = history.thread.turns.flatMap(t => t.items).filter(item => item.type === 'userMessage');
+  assert.deepEqual(users.slice(1).map(item => item.id), userEvents().map(e => e.params.item.id));
+  assert.deepEqual(users.map(item => item.clientUserMessageId), ['old', 'first', 'second', 'desktop']);
+});
+
+test('AGY read failure after accepted send preserves its cause and recovers without resubmission', async t => {
+  const id = 'antigravity:desktop:same-id';
+  const cause = Object.assign(new Error('native step stream reset'), {code: 'ECONNRESET'});
+  let sends = 0, reads = 0;
+  const {runtime, read, events, errors} = setup(t, {
+    enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 15,
+    readNativeCatalog: async () => ({sessions: [{...session('same-id'), status: 'idle', stepCount: 0, lastUserInputStepIndex: 0}]}),
+    sendNativeMessage: async () => { sends++; return {submitted: true}; },
+    readNativeSteps: async (_, offset) => {
+      if (++reads === 1) throw cause;
+      return {row: {status: 'active'}, stepOffset: offset, steps: offset ? [] : [{
+        type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE',
+        userInput: {items: [{text: 'continue'}], clientMessageId: 'once'},
+      }]};
+    },
+  });
+  await runtime.refreshThreadCatalog();
+  const receipt = await read(id, 'turn/start', {clientUserMessageId: 'once', input: [{type: 'text', text: 'continue'}]});
+  assert.equal(receipt.pendingUserInput, true);
+  assert.equal(errors[0].code, 'NATIVE_STEP_READ_FAILED');
+  assert.equal(errors[0].stage, 'observeSubmission');
+  assert.equal(errors[0].cause, cause);
+  assert.equal(errors[0].data.submitted, true);
+  const inputs = () => events.filter(e => e.params?.item?.type === 'userMessage');
+  await waitCondition(() => inputs().length > 0);
+  assert.equal(sends, 1);
+  assert.deepEqual(inputs().map(e => e.params.item.id), [`${id}:step:0:step:0:user`]);
+});
+
 test('native turn/start resolves exact new step offset, emits userMessage immediately, never replays previous turns, and aligns live IDs with history sync', async t => {
   const allSteps = [
     {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: 'old prompt'}]}, metadata: {createdAt: '2026-12-08T01:00:00Z'}},
@@ -1832,7 +1915,7 @@ test('AGY turn/steer injects MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION into acti
   assert.ok(requestedOffsets.every(offset => offset >= 3), `expected requested offsets >= 3, got ${JSON.stringify(requestedOffsets)}`);
 });
 
-test('AGY turn/steer emits pending optimistic bubble when long step delays dequeue and upgrades cleanly on next invocation', async t => {
+test('AGY turn/steer acknowledges delayed delivery without creating a second input in the old turn', async t => {
   const steps = [
     {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '跑全量测试'}]}},
     {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_RUNNING', runCommand: {commandLine: './gradlew test'}},
@@ -1877,19 +1960,14 @@ test('AGY turn/steer emits pending optimistic bubble when long step delays deque
     input: [{type: 'text', text: '先改完再测'}],
   });
   assert.deepEqual(res, {turnId: `${desktopId}:step:0`, steered: true, pendingNextInvocation: true});
-  const pendingEvent = events.find(e =>
-    e.method === 'item/completed' &&
-    e.params?.item?.id === `${desktopId}:step:0:agy-steer-pending:cid-steer-delay:user`,
-  );
-  assert.ok(pendingEvent);
-  assert.equal(pendingEvent.params.turnId, `${desktopId}:step:0`);
-  assert.equal(pendingEvent.params.item.content[0].text, '先改完再测');
+  const inputs = () => events.filter(e => e.params?.item?.type === 'userMessage');
+  assert.equal(inputs().length, 1); // original input only
 
   // Long command finishes and writes an additional tool step before the queued steer is dequeued at step 3.
   steps[1].status = 'CORTEX_STEP_STATUS_DONE';
   steps.push(
     {type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', runCommand: {commandLine: 'echo tail-check'}},
-    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {items: [{text: '先改完再测'}]}},
+    {type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: {clientMessageId: 'cid-steer-delay', items: [{text: '先改完再测'}]}},
     {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: {response: '已收到插话并完成修改'}},
   );
   lastUserInputStepIndex = 3;
@@ -1901,6 +1979,8 @@ test('AGY turn/steer emits pending optimistic bubble when long step delays deque
 
   assert.ok(events.some(e => e.method === 'turn/completed' && e.params?.turnId === `${desktopId}:step:0`));
   assert.ok(events.some(e => e.method === 'turn/started' && e.params?.turnId === `${desktopId}:step:3`));
+  assert.equal(inputs().length, 2);
+  assert.equal(inputs().at(-1).params.item.clientUserMessageId, 'cid-steer-delay');
   assert.ok(events.some(e =>
     e.method === 'item/completed' &&
     e.params?.turnId === `${desktopId}:step:3` &&
@@ -2653,7 +2733,14 @@ test('AGY queues uploaded originals above the preview and history limits, verify
   const {runtime, dir, options, read, errors, events} = setup(t, {
     enableCliSource: false, pollIntervalMs: 0, stepPollIntervalMs: 0,
     readNativeCatalog: async () => ({sessions: [{...session('same-id'), status}]}),
-    sendNativeMessage: async (_, blocks) => {
+    readNativeSteps: async (_, offset) => ({
+      stepOffset: offset, row: {status}, steps: sent.length && offset === 0 ? [{
+        type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE',
+        userInput: {clientMessageId: 'photos', items: []},
+      }] : [],
+    }),
+    sendNativeMessage: async (_, blocks, opts) => {
+      assert.equal(opts.clientMessageId, 'photos');
       sent.push(blocks.map(b => [b.description, Buffer.byteLength(b.data, 'base64'), b.mimeType]));
       status = 'active';
       return {submitted: true};

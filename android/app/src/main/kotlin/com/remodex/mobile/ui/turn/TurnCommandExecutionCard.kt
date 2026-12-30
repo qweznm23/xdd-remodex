@@ -57,10 +57,14 @@ internal fun TurnCommandExecutionCard(
     var showDetailSheet by rememberSaveable(message.id) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val ui =
-        remember(preview, details) {
-            TurnMarkdownRenderCache.toolExecutionUi(preview, details, context.resources)
-        }
+    val activity = remember(message) { if (message.isShellCommand()) message.displayActivity() else null }
+    val base = remember(preview, details) {
+        TurnMarkdownRenderCache.toolExecutionUi(preview, details, context.resources)
+    }
+    val ui = if (activity == null) base else base.copy(
+        title = activity.actionTitle(base.status),
+        isExpandable = base.isExpandable || preview.command.isNotBlank(),
+    )
     val accent =
         when {
             preview.isFailure -> colors.error
@@ -76,6 +80,7 @@ internal fun TurnCommandExecutionCard(
 
     ToolExecutionCard(
         ui = ui,
+        activityIcon = activity?.icon,
         onClick = onOpenDetails,
         modifier = modifier.fillMaxWidth(),
     )

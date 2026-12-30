@@ -8,6 +8,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class TurnActivityTimingTest {
+    @Test fun onlyAnExplicitlyRunningHeaderCanSupplyTheDisplayId() {
+        val turn = mapOf("id" to JSONValue.Str("live"), "status" to JSONValue.Str("inProgress"))
+        assertEquals("live", runningHeaderId(turn))
+        assertNull(runningHeaderId(turn + ("status" to JSONValue.Str("completed"))))
+        assertNull(runningHeaderId(turn + ("id" to JSONValue.Str(" "))))
+        assertNull(runningHeaderId(turn - "status"))
+        assertNull(runningHeaderId(null))
+    }
+
     @Test fun recoversStartAcrossWireFormatsAndKeepsNativeDurationAfterLateStart() {
         val start = TurnActivityTiming.decode(mapOf("startedAt" to JSONValue.NumLong(1795519603)))
         val end = TurnActivityTiming.decode(mapOf("completedAt" to JSONValue.NumLong(1795519907000)))

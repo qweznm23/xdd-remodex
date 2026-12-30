@@ -3,4 +3,7 @@
     <string name="session_all_projects">全部项目</string>
     <string name="session_no_matching_project">没有匹配的项目</string>
     <string name="session_environment_controls">环境与权限</string>
+    <string name="session_time_today">今天</string>
+    <string name="session_time_last_7_days">近 7 天</string>
+    <string name="session_time_earlier">更早</string>
 </resources>

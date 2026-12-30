@@ -9,11 +9,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+// AGY treats an empty result as cancellation. Codex RPC keeps its original decline contract.
+internal fun skipAllRpcAnswers(threadId: String, request: CodexStructuredUserInputRequest): Map<String, List<String>> =
+    if (threadId.startsWith("antigravity:")) {
+        request.questions.associate { it.id to listOf(ConversationQuestionCodec.SKIPPED_ANSWER) }
+    } else emptyMap()
+
 internal suspend fun CodexService.skipConversationQuestionsInternal(threadId: String, request: CodexStructuredUserInputRequest) {
     if (request.source == "rpc") {
         val pending = _pendingStructuredInputRequests.value[request.requestID.stringValue]
         if (!ConversationQuestionCodec.matchesPending(threadId, request, pending)) throw CodexServiceError.NoPendingUserInput
-        resolvePendingStructuredInputForRepository(pending!!.id, emptyMap())
+        resolvePendingStructuredInputForRepository(pending!!.id, skipAllRpcAnswers(threadId, request), pending)
     } else {
         val current = conversationQuestionsByThread.value[threadId].orEmpty().firstOrNull {
             it.identity == request.identity && it.questions == request.questions
@@ -45,7 +51,7 @@ internal suspend fun CodexService.answerConversationQuestionsInternal(
     if (request.source == "rpc" && !allowHistorical) {
         val pending = _pendingStructuredInputRequests.value[request.requestID.stringValue]
         if (!ConversationQuestionCodec.matchesPending(threadId, request, pending)) throw CodexServiceError.NoPendingUserInput
-        resolvePendingStructuredInputForRepository(pending!!.id, answers)
+        resolvePendingStructuredInputForRepository(pending!!.id, answers, pending)
         return@withContext
     }
     questionSubmissionMutex.withLock {

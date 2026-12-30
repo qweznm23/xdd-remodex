@@ -88,7 +88,6 @@ import com.remodex.mobile.data.UserBubblePreferences
 import com.remodex.mobile.services.CodexService
 import com.remodex.mobile.services.RelayHealthClient
 import com.remodex.mobile.services.SubscriptionService
-import com.remodex.mobile.terminal.TerminalWindowsSetupGuide
 import com.remodex.mobile.ui.theme.RemodexPageHeader
 import com.remodex.mobile.ui.turn.currentWeeklyQuota
 import kotlinx.coroutines.launch
@@ -96,7 +95,7 @@ import kotlinx.coroutines.launch
 private enum class SettingsPage(val title: Int) {
     HOME(R.string.nav_settings), APPEARANCE(R.string.settings_section_appearance),
     NOTIFICATIONS(R.string.settings_section_notifications), CONNECTION(R.string.settings_section_connection),
-    APP(R.string.settings_app_hub), COMPONENTS(R.string.settings_components), TERMINAL(R.string.terminal_windows_guide_title),
+    APP(R.string.settings_app_hub), COMPONENTS(R.string.settings_components),
     PETS(R.string.settings_section_pet), UPDATES(R.string.app_update_title),
     ACCOUNT(R.string.settings_accounts_auth), SUBSCRIPTION(R.string.settings_section_subscription),
 }
@@ -151,7 +150,6 @@ private fun SettingsContent(
     if (updateOpen) AppUpdateDialog(onDismiss = { updateOpen = false })
     val pageStates = rememberSaveableStateHolder()
     fun back() { page = when (page) {
-        SettingsPage.TERMINAL -> SettingsPage.COMPONENTS
         SettingsPage.COMPONENTS, SettingsPage.UPDATES -> SettingsPage.APP
         else -> SettingsPage.HOME
     } }
@@ -270,7 +268,6 @@ private fun SettingsContent(
         RemodexPageStack(page, depth = {
             when (it) {
                 SettingsPage.HOME -> 0
-                SettingsPage.TERMINAL -> 3
                 SettingsPage.COMPONENTS, SettingsPage.UPDATES -> 2
                 else -> 1
             }
@@ -583,11 +580,7 @@ private fun SettingsContent(
                                 HostRefreshStatus(hostLoading, hostError, connected) { scope.launch { refreshHost() } }
                                 if (host?.hostPlatform in setOf("macos", "darwin")) MacBridgeControls(repository, deviceId, ready)
                             }
-                            SettingsGroup(stringResource(R.string.settings_help_tools)) {
-                                SettingsNavigationRow(stringResource(R.string.terminal_windows_guide_title), stringResource(R.string.settings_terminal_summary), { page = SettingsPage.TERMINAL })
-                            }
                         }
-                        SettingsPage.TERMINAL -> SettingsGroup { TerminalWindowsSetupGuide() }
                     }
                 }
             }

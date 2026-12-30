@@ -3,8 +3,11 @@ package com.remodex.mobile.ui.agent
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.remodex.mobile.core.model.CodexMessage
 import com.remodex.mobile.core.model.JSONValue
 import com.remodex.mobile.data.CodexRepository
@@ -48,23 +51,42 @@ internal data class TurnActivityTiming(
 
 private class TimingPageWindow {
     var headLoaded = false
+    var runningId by mutableStateOf<String?>(null)
     var cursor: JSONValue? = null
     val seen = mutableSetOf<String>()
 }
 
+internal data class ConversationActivityTimings(
+    val byTurn: Map<String, TurnActivityTiming>,
+    val displayTurnId: String?,
+)
+
+// Only the newest header can identify the current turn. Never infer it from an old token snapshot.
+internal fun runningHeaderId(latest: Map<String, JSONValue>?): String? {
+    if (latest?.get("status")?.stringValue != "inProgress") return null
+    return latest["id"]?.stringValue?.takeIf { it.isNotBlank() }
+}
+
 /** Only read turn headers covering the loaded message window. Never page the transcript for a clock. */
 @Composable
-internal fun rememberActivityTimings(
+internal fun rememberConversationActivity(
     repository: CodexRepository, device: String?, thread: String, ready: Boolean,
-    activeTurn: String?, messages: List<CodexMessage>, historyRevision: Long,
-): Map<String, TurnActivityTiming> {
+    activeTurn: String?, messages: List<CodexMessage>, historyRevision: Long, running: Boolean, visible: Boolean,
+): ConversationActivityTimings {
     val times = remember(repository, device, thread) { mutableStateMapOf<String, TurnActivityTiming>() }
+    // A cached session total says nothing about the running turn. Read once on entry and
+    // turn transitions, then let native notifications drive the counter.
+    LaunchedEffect(repository, device, thread, ready, visible, running, activeTurn) {
+        if (visible && ready) {
+            repository.refreshContextWindowUsage(thread)
+        }
+    }
     fun record(turn: Map<String, JSONValue>) {
         val id = turn["id"]?.stringValue ?: turn["turnId"]?.stringValue ?: return
         val incoming = TurnActivityTiming.decode(turn)
         times[id] = times[id]?.supplementedBy(incoming) ?: incoming
     }
-    LaunchedEffect(times, repository, thread, ready) {
+    LaunchedEffect(repository, device, thread, ready) {
         if (ready) repository.conversationEvents.collect { (method, params) ->
             if ((method == "turn/started" || method == "turn/completed") && params["threadId"]?.stringValue == thread) {
                 record(params["turn"]?.objectValue ?: params)
@@ -72,11 +94,13 @@ internal fun rememberActivityTimings(
         }
     }
     // A reconnect, explicit history refresh or active-turn transition can change the newest header.
-    val window = remember(times, ready, historyRevision, activeTurn) { TimingPageWindow() }
+    val window = remember(repository, device, thread, ready, visible, historyRevision, running, activeTurn) {
+        TimingPageWindow()
+    }
     val first = messages.firstNotNullOfOrNull { it.turnId }
     val last = messages.lastOrNull { it.turnId != null }?.turnId
     LaunchedEffect(window, first, last) {
-        if (!ready || (first == null && activeTurn == null)) return@LaunchedEffect
+        if (!ready || !visible || (first == null && !running)) return@LaunchedEffect
         val loadedTurnCount = messages.mapNotNullTo(mutableSetOf()) { it.turnId }.size
         try {
             // Limits also bound reads if a legacy/synthetic turn ID has no native counterpart.
@@ -84,6 +108,9 @@ internal fun rememberActivityTimings(
             while (remaining > 0 && (!window.headLoaded || (window.cursor != null && first !in window.seen))) {
                 val page = fetchThreadHistoryPage(thread, window.cursor, limit = 16, itemsView = "notLoaded",
                     request = repository::sendRequest)
+                if (!window.headLoaded && running && activeTurn == null) {
+                    window.runningId = runningHeaderId(page.turns.lastOrNull()?.objectValue)
+                }
                 for (row in page.turns) {
                     val turn = row.objectValue ?: continue
                     turn["id"]?.stringValue?.let(window.seen::add)
@@ -100,5 +127,7 @@ internal fun rememberActivityTimings(
             Log.w("RemodexTiming", "thread/turns/list activity headers thread=$thread", failure)
         }
     }
-    return times
+    // A protected running thread can lack an actionable ID. This fallback is for display only.
+    val displayTurnId = activeTurn ?: window.runningId?.takeIf { times[it]?.finalDuration == null }
+    return ConversationActivityTimings(times, displayTurnId)
 }

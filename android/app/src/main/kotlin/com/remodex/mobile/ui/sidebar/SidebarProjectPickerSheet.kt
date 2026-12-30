@@ -1,13 +1,13 @@
 package com.remodex.mobile.ui.sidebar
 
 import android.util.Log
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,13 +26,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +43,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,11 +60,13 @@ import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.services.ProjectFolderService
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
 import com.remodex.mobile.ui.theme.RemodexSheetDetent
+import com.remodex.mobile.ui.theme.RemodexSheetScaffold
+import com.remodex.mobile.ui.theme.composerToolColor
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private data class NewThreadWorkspaceSummary(
+internal data class NewThreadWorkspaceSummary(
     val name: String,
     val path: String,
     val relativeTime: String? = null,
@@ -173,7 +178,7 @@ fun SidebarProjectPickerSheet(
     RemodexModalBottomSheet(
         modifier = modifier,
         onDismissRequest = onDismiss,
-        detent = RemodexSheetDetent.Expandable,
+        detent = RemodexSheetDetent.Compact,
     ) {
         val visibleEntries =
             if (searchQuery.trim().isNotEmpty()) {
@@ -194,25 +199,48 @@ fun SidebarProjectPickerSheet(
                 recentWorkspaces.take(3)
             }
         val quickLocationChips = quickLocations.preferredQuickLocations()
+        val activeBrowsePath = listing?.path ?: currentPath
 
-        Column(Modifier.fillMaxSize()) {
+        RemodexSheetScaffold(
+            title = stringResource(R.string.new_chat_choose_workspace),
+            subtitle = activeBrowsePath.takeIf { it.isNotBlank() },
+            showHeaderDivider = true,
+            maxHeightFraction = 0.80f,
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onWorkspaceSelected(null) },
+                        enabled = !createBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.new_chat_no_project))
+                    }
+                    Button(
+                        onClick = { listing?.path?.let(onWorkspaceSelected) },
+                        enabled = listing != null && !createBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.new_chat_use_directory))
+                    }
+                }
+            },
+        ) {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
                 contentPadding =
                     PaddingValues(
-                        start = 18.dp,
-                        end = 18.dp,
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
                         bottom = 12.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item {
-                    Text(
-                        text = stringResource(R.string.new_chat_choose_workspace),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                }
-
                 if (visibleRecentWorkspaces.isNotEmpty()) {
                     item {
                         SectionLabel(
@@ -236,7 +264,7 @@ fun SidebarProjectPickerSheet(
 
                 item {
                     BrowseWorkspaceSection(
-                        currentPath = listing?.path ?: currentPath,
+                        currentPath = activeBrowsePath,
                         parentPath = listing?.parentPath,
                         quickLocations = quickLocationChips,
                         query = searchQuery,
@@ -245,6 +273,7 @@ fun SidebarProjectPickerSheet(
                         onQueryChange = { searchQuery = it },
                         onQuickLocation = { selectFolder(it.path) },
                         onParent = { parent -> selectFolder(parent) },
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
 
@@ -285,6 +314,7 @@ fun SidebarProjectPickerSheet(
                                 null
                             },
                         onAction = { foldersCollapsed = !foldersCollapsed },
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
 
@@ -312,21 +342,6 @@ fun SidebarProjectPickerSheet(
                             )
                         }
                     }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(onClick = { onWorkspaceSelected(null) }, enabled = !createBusy, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.new_chat_no_project))
-                }
-                Button(
-                    onClick = { listing?.path?.let(onWorkspaceSelected) },
-                    enabled = listing != null && !createBusy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.new_chat_use_directory))
                 }
             }
         }
@@ -426,13 +441,26 @@ private fun WorkspaceRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ListItem(
-        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
-        headlineContent = { Text(workspace.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text(workspace.path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(Icons.Outlined.Folder, null) },
-        trailingContent = { workspace.relativeTime?.let { Text(it) } },
-    )
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = scheme.composerToolColor(),
+        border = BorderStroke(0.75.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        ListItem(
+            modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(workspace.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium) },
+            supportingContent = { Text(workspace.path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingContent = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(20.dp)) },
+            trailingContent = {
+                workspace.relativeTime?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -442,12 +470,20 @@ private fun FolderRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ListItem(
-        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
-        headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(Icons.Outlined.Folder, null) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-    )
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.composerToolColor().copy(alpha = 0.65f),
+    ) {
+        ListItem(
+            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingContent = { Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(19.dp)) },
+            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, modifier = Modifier.size(18.dp)) },
+        )
+    }
 }
 
 @Composable
@@ -563,9 +599,9 @@ private fun BusyIndicator(
     )
 }
 
-private fun recentWorkspaceSummaries(
+internal fun recentWorkspaceSummaries(
     threads: List<CodexThread>,
-    currentPath: String,
+    currentPath: String = "",
 ): List<NewThreadWorkspaceSummary> {
     val normalizedCurrent = CodexThread.normalizeProjectPath(currentPath)
     return threads

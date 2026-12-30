@@ -17,13 +17,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.R
-import com.remodex.mobile.core.model.formatTokenCount
 import com.remodex.mobile.ui.theme.RemodexAlertDialog
 
 @Composable
 internal fun TurnTokenSummary(turnId: String, tokens: Long, sessionTokens: Long?, elapsed: String?) {
     var expanded by rememberSaveable(turnId) { mutableStateOf(false) }
-    val short = stringResource(R.string.turn_tokens_short, formatTokenCount(tokens))
+    val count = stringResource(R.string.turn_tokens_short, tokens)
     val exact = stringResource(R.string.turn_tokens_exact, tokens)
     val description = listOfNotNull(elapsed, exact).joinToString(" · ")
     TextButton(
@@ -31,7 +30,7 @@ internal fun TurnTokenSummary(turnId: String, tokens: Long, sessionTokens: Long?
         modifier = Modifier.semantics { contentDescription = description },
         contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
-        Text(listOfNotNull(elapsed, short).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+        Text(listOfNotNull(elapsed, count).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (expanded) {

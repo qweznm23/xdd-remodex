@@ -7,8 +7,19 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class ActiveTaskFlowTest {
+
+    @Test
+    fun turnTokensKeepEveryDigitAcrossCarriesAndLargeCounts() {
+        assertEquals("999", formatTurnTokenDigits(999L, Locale.CHINA))
+        assertEquals("1,000", formatTurnTokenDigits(1_000L, Locale.CHINA))
+        assertEquals("4,356,270", formatTurnTokenDigits(4_356_270L, Locale.US))
+        assertEquals("4,356,271", formatTurnTokenDigits(4_356_271L, Locale.US))
+        assertEquals("3.100.000.001", formatTurnTokenDigits(3_100_000_001L, Locale.GERMANY))
+        assertEquals("9,223,372,036,854,775,807", formatTurnTokenDigits(Long.MAX_VALUE, Locale.US))
+    }
 
     @Test
     fun summarizesAntigravityStepsProgressAndCompletion() {

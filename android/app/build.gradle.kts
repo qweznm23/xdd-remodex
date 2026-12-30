@@ -49,7 +49,7 @@ android {
         minSdk = 26
         targetSdk = 36
 
-        versionCode = 282
+        versionCode = 297
         versionName = "0.1.7"
         buildConfigField("boolean", "BUNDLED_FONT_PAIR", (bundledFontAssets != null).toString())
         buildConfigField("boolean", "BETA_ENABLED", betaEnabled.toString())
@@ -75,10 +75,10 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-ws-fix265"
+            versionNameSuffix = "-ws-fix280"
         }
         release {
-            versionNameSuffix = "-ws-fix265"
+            versionNameSuffix = "-ws-fix280"
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
@@ -214,9 +214,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("com.termux.termux-app:terminal-view:0.118.0")
-    implementation("com.termux.termux-app:terminal-emulator:0.118.0")
-    implementation("com.hierynomus:sshj:0.39.0")
 
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.android.gms:play-services-base:18.5.0")

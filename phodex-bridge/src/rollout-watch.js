@@ -41,7 +41,7 @@ function createThreadRolloutActivityWatcher({
   fsModule = fs,
   transientErrorRetryLimit = DEFAULT_TRANSIENT_ERROR_RETRY_LIMIT,
   onEvent = () => {},
-  onUsage = () => {},
+  onUsage = null,
   onIdle = () => {},
   onTimeout = () => {},
   onError = () => {},
@@ -58,7 +58,7 @@ function createThreadRolloutActivityWatcher({
   let usageScanOffset = 0;
   let partialUsageLine = "";
   let lastUsageSignature = null;
-  const tracker = createTurnTokenTracker();
+  const tracker = onUsage ? createTurnTokenTracker() : null;
 
   const tick = () => {
     if (isStopped) {
@@ -89,19 +89,21 @@ function createThreadRolloutActivityWatcher({
         lastSize = readFileSize(rolloutPath, fsModule);
         lastGrowthAt = currentTime;
         transientErrorCount = 0;
-        const initialScanStart = Math.max(0, lastSize - initialUsageScanBytes);
-        const initialUsageResult = readRolloutUsageChunk({
-          filePath: rolloutPath,
-          tracker,
-          start: initialScanStart,
-          endExclusive: lastSize,
-          carry: "",
-          fsModule,
-          skipLeadingPartial: initialScanStart > 0,
-        });
-        usageScanOffset = lastSize;
-        partialUsageLine = initialUsageResult.partialLine;
-        emitUsageIfChanged(initialUsageResult.usage, "materialized");
+        if (tracker) {
+          const initialScanStart = Math.max(0, lastSize - initialUsageScanBytes);
+          const initialUsageResult = readRolloutUsageChunk({
+            filePath: rolloutPath,
+            tracker,
+            start: initialScanStart,
+            endExclusive: lastSize,
+            carry: "",
+            fsModule,
+            skipLeadingPartial: initialScanStart > 0,
+          });
+          usageScanOffset = lastSize;
+          partialUsageLine = initialUsageResult.partialLine;
+          emitUsageIfChanged(initialUsageResult.usage, "materialized");
+        }
         onEvent({
           reason: "materialized",
           threadId: resolvedThreadId,
@@ -116,17 +118,19 @@ function createThreadRolloutActivityWatcher({
       if (nextSize > lastSize) {
         lastSize = nextSize;
         lastGrowthAt = currentTime;
-        const usageResult = readRolloutUsageChunk({
-          filePath: rolloutPath,
-          tracker,
-          start: usageScanOffset,
-          endExclusive: nextSize,
-          carry: partialUsageLine,
-          fsModule,
-        });
-        usageScanOffset = nextSize;
-        partialUsageLine = usageResult.partialLine;
-        emitUsageIfChanged(usageResult.usage, "growth");
+        if (tracker) {
+          const usageResult = readRolloutUsageChunk({
+            filePath: rolloutPath,
+            tracker,
+            start: usageScanOffset,
+            endExclusive: nextSize,
+            carry: partialUsageLine,
+            fsModule,
+          });
+          usageScanOffset = nextSize;
+          partialUsageLine = usageResult.partialLine;
+          emitUsageIfChanged(usageResult.usage, "growth");
+        }
         onEvent({
           reason: "growth",
           threadId: resolvedThreadId,
@@ -395,6 +399,8 @@ function findRecentRolloutFileForContextRead(
 
   if (turnId) {
     for (const candidate of candidates) {
+      // A fork may contain the same turn. Only seed the requested thread's counter.
+      if (threadId && !path.basename(candidate.filePath).includes(threadId)) continue;
       if (rolloutFileContainsTurnId(candidate.filePath, turnId, {
         fsModule,
         scanBytes: turnLookupScanBytes,
@@ -767,7 +773,7 @@ function readRolloutUsageChunk({
     tracker.observe(payload, payload.type === "token_count" ? contextUsageFromTokenCountPayload(payload) : null);
   }
 
-  return { partialLine, usage: tracker.snapshot() };
+  return { partialLine, usage: tracker.snapshot(), activeTurn: tracker.activeTurn() };
 }
 
 function readFileSlice(filePath, start, endExclusive, fsModule = fs) {
@@ -909,6 +915,7 @@ function readLatestContextWindowUsage({
     ? {
         rolloutPath,
         usage: result.usage,
+        activeTurn: result.activeTurn,
       }
     : null;
 }

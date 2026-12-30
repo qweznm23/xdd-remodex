@@ -165,6 +165,29 @@ class ContextWindowUsageCodecTest {
     }
 
     @Test
+    fun antigravityTailCanReportTurnUsageWithoutInventingSessionOrContextTotals() {
+        val turn = "antigravity:desktop:abc:step:21"
+        val snapshot = JSONValue.Obj(mapOf("turnUsage" to JSONValue.Obj(mapOf(
+            turn to JSONValue.Obj(mapOf("tokens" to JSONValue.NumLong(408315), "completed" to JSONValue.Bool(false))),
+        ))))
+        val decoded = ContextWindowUsageCodec.decodeFromIncomingUsageParams(mapOf("usage" to snapshot))
+        assertEquals(ContextWindowUsage(0, 0, null, mapOf(turn to TurnTokenUsage(408315, false))), decoded)
+        assertEquals(decoded, ContextWindowUsageCodec.decode(snapshot))
+    }
+
+    @Test
+    fun historyFillsMissingTurnEvenWhenANativeTotalArrivesFirst() {
+        val history = ContextWindowUsage(65, 100, 1100, mapOf("now" to TurnTokenUsage(100, false)))
+        val native = ContextWindowUsage(20, 100, 1100)
+        val filled = native.mergeHistory(history, liveArrived = true)
+        assertEquals(native.copy(turnUsage = history.turnUsage), filled)
+        val newer = ContextWindowUsage(40, 100, 1200, mapOf("now" to TurnTokenUsage(200, false)))
+        assertEquals(newer, newer.mergeHistory(history, liveArrived = true))
+        assertEquals(history, native.mergeHistory(history, liveArrived = false))
+        assertEquals(history, ContextWindowUsage.Zero.mergeHistory(history, liveArrived = true))
+    }
+
+    @Test
     fun partialAndLateSnapshotsPreserveNewerCounters() {
         val original = ContextWindowUsage(20, 100, 1000)
         val larger = ContextWindowUsage(20, 100, 1020)

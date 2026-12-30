@@ -5,6 +5,9 @@ import com.remodex.mobile.core.model.CodexAccessMode
 import com.remodex.mobile.core.model.CodexCollaborationModeKind
 import com.remodex.mobile.core.model.CodexThread
 import com.remodex.mobile.core.model.CodexThreadSyncState
+import com.remodex.mobile.core.model.PersistedComposerAttachment
+import com.remodex.mobile.core.model.decodePersistedComposerAttachments
+import com.remodex.mobile.core.model.encodePersistedComposerAttachments
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -14,15 +17,20 @@ import java.time.Instant
  * Mac-scoped local UI/session state. Keys are namespaced by [macDeviceId] so multi-Mac switching
  * can save/load cached threads, active thread, renames, and runtime selections independently.
  */
-class MacScopedSessionStore(
-    private val sessionPersistence: SessionPersistence,
-    context: Context,
+class MacScopedSessionStore internal constructor(
+    private val sessionPersistence: SessionPersistence?,
+    private val prefs: android.content.SharedPreferences,
 ) {
-    private val prefs =
-        context.applicationContext.getSharedPreferences(
+    constructor(
+        sessionPersistence: SessionPersistence,
+        context: Context,
+    ) : this(
+        sessionPersistence = sessionPersistence,
+        prefs = context.applicationContext.getSharedPreferences(
             "remodex_mac_scoped_state",
             Context.MODE_PRIVATE,
-        )
+        ),
+    )
 
     fun normalizedMacDeviceId(macDeviceId: String?): String? =
         macDeviceId?.trim()?.takeIf { it.isNotEmpty() }
@@ -34,7 +42,7 @@ class MacScopedSessionStore(
 
     fun loadCachedThreads(macDeviceId: String?): List<CodexThread> =
         decodeCachedThreads(readScopedString(KEY_CACHED_THREADS, macDeviceId))
-            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence.loadCachedThreads() else emptyList()
+            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence?.loadCachedThreads().orEmpty() else emptyList()
 
     fun saveCachedThreads(
         macDeviceId: String?,
@@ -46,7 +54,7 @@ class MacScopedSessionStore(
 
     fun loadLastActiveThreadId(macDeviceId: String?): String? =
         readScopedString(KEY_LAST_ACTIVE_THREAD, macDeviceId)
-            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence.loadLastActiveThreadId() else null
+            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence?.loadLastActiveThreadId() else null
 
     fun saveLastActiveThreadId(
         macDeviceId: String?,
@@ -59,7 +67,7 @@ class MacScopedSessionStore(
     fun loadAssociatedManagedWorktreePaths(macDeviceId: String?): Map<String, String> =
         decodeStringMap(readScopedStringSet(KEY_ASSOCIATED_WORKTREES, macDeviceId))
             ?: if (shouldLoadLegacyFallback(macDeviceId)) {
-                sessionPersistence.loadAssociatedManagedWorktreePaths()
+                sessionPersistence?.loadAssociatedManagedWorktreePaths().orEmpty()
             } else {
                 emptyMap()
             }
@@ -86,7 +94,7 @@ class MacScopedSessionStore(
 
     fun loadRuntimeSelection(macDeviceId: String?): RuntimeSelectionSnapshot =
         decodeRuntimeSelection(readScopedStringMap(KEY_RUNTIME_SELECTION, macDeviceId))
-            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence.loadRuntimeSelection()
+            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence?.loadRuntimeSelection() ?: RuntimeSelectionSnapshot()
             else RuntimeSelectionSnapshot()
 
     fun saveRuntimeSelection(
@@ -123,11 +131,42 @@ class MacScopedSessionStore(
         threadId: String,
     ) {
         saveComposerDraft(macDeviceId, threadId, "")
+        saveComposerDraftAttachments(macDeviceId, threadId, emptyList())
+    }
+
+    fun loadComposerDraftAttachments(
+        macDeviceId: String?,
+        threadId: String,
+    ): List<PersistedComposerAttachment> {
+        val tid = threadId.trim()
+        if (tid.isEmpty()) return emptyList()
+        val raw = decodeDraftMap(readScopedStringSet(KEY_COMPOSER_DRAFT_ATTACHMENTS, macDeviceId))?.get(tid)
+        return decodePersistedComposerAttachments(raw)
+    }
+
+    fun saveComposerDraftAttachments(
+        macDeviceId: String?,
+        threadId: String,
+        attachments: List<PersistedComposerAttachment>,
+    ) {
+        val tid = threadId.trim()
+        if (tid.isEmpty()) return
+        val next = decodeDraftMap(readScopedStringSet(KEY_COMPOSER_DRAFT_ATTACHMENTS, macDeviceId))
+            .orEmpty()
+            .toMutableMap()
+        val encoded = encodePersistedComposerAttachments(attachments)
+        if (encoded.isEmpty()) {
+            next.remove(tid)
+        } else {
+            next[tid] = encoded
+        }
+        writeScopedStringSet(KEY_COMPOSER_DRAFT_ATTACHMENTS, macDeviceId, encodeStringMap(next))
+        markLegacyMigrated()
     }
 
     fun loadLocallyDeletedThreadIds(macDeviceId: String?): Set<String> =
         readScopedStringSet(KEY_LOCALLY_DELETED, macDeviceId)?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence.loadLocallyDeletedThreadIds()
+            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence?.loadLocallyDeletedThreadIds().orEmpty()
             else emptySet()
 
     fun saveLocallyDeletedThreadIds(
@@ -140,7 +179,7 @@ class MacScopedSessionStore(
 
     fun loadLocallyArchivedThreadIds(macDeviceId: String?): Set<String> =
         readScopedStringSet(KEY_LOCALLY_ARCHIVED, macDeviceId)?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence.loadLocallyArchivedThreadIds()
+            ?: if (shouldLoadLegacyFallback(macDeviceId)) sessionPersistence?.loadLocallyArchivedThreadIds().orEmpty()
             else emptySet()
 
     fun saveLocallyArchivedThreadIds(
@@ -281,6 +320,7 @@ class MacScopedSessionStore(
         private const val KEY_NEW_CHAT_ACCESS = "codex.newChat.accessOverride"
         const val KEY_RUNTIME_SELECTION = "codex.runtime.selection"
         const val KEY_COMPOSER_DRAFTS = "codex.composer.draftsByThread"
+        const val KEY_COMPOSER_DRAFT_ATTACHMENTS = "codex.composer.draftAttachmentsByThread"
         const val KEY_LOCALLY_DELETED = "codex.locallyDeletedThreadIDs"
         const val KEY_LOCALLY_ARCHIVED = "codex.locallyArchivedThreadIDs"
         const val KEY_LEGACY_MIGRATED = "codex.macScoped.legacyMigrated"
@@ -294,6 +334,7 @@ class MacScopedSessionStore(
                 KEY_RUNTIME_SELECTION,
                 KEY_NEW_CHAT_ACCESS,
                 KEY_COMPOSER_DRAFTS,
+                KEY_COMPOSER_DRAFT_ATTACHMENTS,
                 KEY_LOCALLY_DELETED,
                 KEY_LOCALLY_ARCHIVED,
             )

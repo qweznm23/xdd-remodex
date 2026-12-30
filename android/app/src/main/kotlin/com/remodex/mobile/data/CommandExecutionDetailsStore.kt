@@ -16,6 +16,7 @@ internal class CommandExecutionDetailsStore {
         cwd: String?,
         exitCode: Int?,
         durationMs: Int?,
+        outputSnapshot: String? = null,
     ) {
         val key = itemId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val command = fullCommand?.trim().orEmpty()
@@ -39,7 +40,12 @@ internal class CommandExecutionDetailsStore {
                         outputTail = existing.outputTail,
                     )
                 }
-            _detailsByItemId.value = current + (key to next)
+            // A terminal aggregate includes previous deltas. Never append it a second time.
+            if (!outputSnapshot.isNullOrEmpty()) {
+                next.outputTail = outputSnapshot
+                next.trimOutputTail()
+            }
+            if (next != existing) _detailsByItemId.value = current + (key to next)
         }
     }
 
@@ -70,7 +76,7 @@ internal class CommandExecutionDetailsStore {
     ): String {
         val trimmedExisting = existing.trim()
         val trimmedIncoming = incoming.trim()
-        if (trimmedIncoming.isEmpty()) return trimmedExisting.ifBlank { "command" }
+        if (trimmedIncoming.isEmpty() || trimmedIncoming == "command") return trimmedExisting.ifBlank { "command" }
         if (trimmedExisting.isBlank() || trimmedExisting == "command") return trimmedIncoming
         return if (trimmedIncoming.length > trimmedExisting.length) trimmedIncoming else trimmedExisting
     }

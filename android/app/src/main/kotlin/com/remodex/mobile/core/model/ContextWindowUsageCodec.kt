@@ -124,7 +124,8 @@ object ContextWindowUsageCodec {
                 ?: tokensRemaining?.let { rem -> resolvedTokensUsed + max(0, rem) }
 
         if (resolvedTokenLimit == null || resolvedTokenLimit <= 0) {
-            return sessionTokens?.let { ContextWindowUsage(0, 0, it, turns) }
+            if (sessionTokens == null && turns.isEmpty()) return null
+            return ContextWindowUsage(0, 0, sessionTokens, turns)
         }
 
         return ContextWindowUsage(

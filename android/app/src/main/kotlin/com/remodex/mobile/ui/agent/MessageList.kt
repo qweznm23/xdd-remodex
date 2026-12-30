@@ -3,7 +3,6 @@ package com.remodex.mobile.ui.agent
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.remodex.mobile.ui.LocalCodexRepository
-import com.remodex.mobile.core.model.formatTokenCount
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -77,6 +76,9 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.ChevronRight
 import com.remodex.mobile.ui.turn.TurnMessageRow
 import com.remodex.mobile.ui.turn.CommandGroupRow
+import com.remodex.mobile.ui.turn.CommandSummaryRow
+import com.remodex.mobile.ui.turn.commandSummary
+import com.remodex.mobile.ui.turn.title
 import com.remodex.mobile.ui.turn.TurnTimelineGroupedRunsRow
 
 internal const val PREDICTION_FOOTER_KEY = "composer-prediction-footer"
@@ -188,7 +190,7 @@ internal fun MessageList(
     val timelineItems = presentation.items
     val transientStatusText = presentation.statusText
     val resolvedThreadKey = threadId.ifBlank { messages.firstOrNull()?.threadId ?: "" }
-    val snapshots = if (threadId.isNotBlank() && !threadId.startsWith("antigravity:"))
+    val snapshots = if (threadId.isNotBlank())
         LocalCodexRepository.current.contextWindowUsageByThread.collectAsStateWithLifecycle() else null
     val liveMotionController = rememberLiveTimelineMotionController(
         threadId = resolvedThreadKey,
@@ -571,11 +573,19 @@ private fun AssistantWorkGroupRow(
     modifier: Modifier = Modifier,
 ) {
     var showDetails by rememberSaveable(group.stableKey) { mutableStateOf(false) }
-    val details = stringResource(R.string.turn_timeline_group_work_details)
+    val summary = remember(group) { commandSummary(group.messages) }
+    val workLabel = stringResource(R.string.turn_timeline_group_work_details)
+    val details = when {
+        summary == null -> workLabel
+        summary.total < group.messages.size -> "$workLabel · ${summary.title()}"
+        else -> summary.title()
+    }
     val title = if (duration == null) details else stringResource(
         R.string.turn_activity_details_elapsed, details, activityElapsedLabel(duration),
     )
-    TimelineActionRow(
+    if (summary != null) {
+        CommandSummaryRow(summary, title, onClick = { showDetails = true }, modifier = modifier)
+    } else TimelineActionRow(
         modifier = modifier,
         onClick = { showDetails = true },
         leading = { Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp)) },
@@ -583,7 +593,14 @@ private fun AssistantWorkGroupRow(
     ) { Text(title, style = MaterialTheme.typography.bodyMedium) }
     if (showDetails) {
         ChatDetailSheet(title, onDismiss = { showDetails = false }) {
-            ActivityDetailsList(group.detailItems) { item ->
+            // A finished turn already has a sheet. Do not require opening a second command group.
+            val records = remember(group) {
+                if (summary == null) group.detailItems else group.detailItems.flatMap { item ->
+                    if (item is TimelineListItem.CommandExecutionGroup) item.messages.map { TimelineListItem.Single(it) }
+                    else listOf(item)
+                }
+            }
+            ActivityDetailsList(records) { item ->
                 TimelineListItemContent(item, messageContent, commandExecutionDetailsByItemId, Modifier.fillMaxWidth())
             }
         }

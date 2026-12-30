@@ -657,8 +657,25 @@ internal class IncomingEventRouter(
                     }
                 handleItemCompleted(effectiveParams)
             }
-            rawType == "commandexecution" && item["status"]?.stringValue == "inProgress" &&
-                p["threadId"]?.stringValue?.startsWith("antigravity:") == true -> handleItemCompleted(p)
+            rawType == "commandexecution" -> {
+                val threadId = resolveThreadId(p) ?: return
+                val turnId = IncomingNotificationParsers.extractTurnId(p)
+                val itemId = extractItemIdDeep(p, item) ?: return
+                if (!isTurnStreamingActive(threadId, turnId) || commandHasFinished(threadId, turnId, itemId)) return
+                val state = CommandExecutionEventParser.parse(p, item, "item/started")
+                val activity = CommandExecutionEventParser.activity(item)
+                scope.launch {
+                    if (!isTurnStreamingActive(threadId, turnId)) return@launch
+                    messageTimeline.ensureStreamingSystemItem(
+                        threadId, turnId, itemId, CodexMessageKind.commandExecution,
+                        commandExecutionTimelineLine("running", state.fullCommand), activity,
+                    )
+                }
+                commandDetailsStore.upsertFromState(
+                    itemId, state.fullCommand, state.cwd, null, null,
+                    outputSnapshot = item["aggregatedOutput"]?.stringValue,
+                )
+            }
         }
     }
 
@@ -746,11 +763,13 @@ internal class IncomingEventRouter(
             -> {
                 val text = decoded.text.trim()
                 if (text.isEmpty()) return
-                // The AGY mirror sends command starts and subsequent output snapshots
-                // with an explicit inProgress status, even on item/completed.
-                val runningCommand = decoded.kind == CodexMessageKind.commandExecution &&
-                    threadId.startsWith("antigravity:") && itemObj["status"]?.stringValue == "inProgress"
-                if (runningCommand && (!isTurnStreamingActive(threadId, turnId) || itemId.isNullOrBlank())) return
+                // Desktop and AGY mirrors can both send intermediate snapshots on item/completed.
+                val command = decoded.kind == CodexMessageKind.commandExecution &&
+                    itemObj["type"]?.stringValue?.replace("_", "").equals("commandExecution", ignoreCase = true)
+                val activity = if (command) CommandExecutionEventParser.activity(itemObj) else null
+                val runningCommand = command && itemObj["status"]?.stringValue == "inProgress"
+                if (runningCommand && (!isTurnStreamingActive(threadId, turnId) || itemId.isNullOrBlank() ||
+                        commandHasFinished(threadId, turnId, itemId))) return
                 if (decoded.kind == CodexMessageKind.commandExecution) {
                     val state =
                         CommandExecutionEventParser.parse(
@@ -759,24 +778,25 @@ internal class IncomingEventRouter(
                             method = "item/completed",
                         )
                     commandDetailsStore.upsertFromState(
-                        itemId = state.itemId ?: itemId,
+                        itemId = itemId ?: state.itemId,
                         fullCommand = state.fullCommand,
                         cwd = state.cwd,
                         exitCode = state.exitCode,
                         durationMs = state.durationMs,
+                        outputSnapshot = itemObj["aggregatedOutput"]?.stringValue,
                     )
                 }
                 scope.launch {
                     if (runningCommand) {
                         if (isTurnStreamingActive(threadId, turnId)) {
-                            messageTimeline.ensureStreamingSystemItem(threadId, turnId, itemId, decoded.kind, text)
+                            messageTimeline.ensureStreamingSystemItem(threadId, turnId, itemId, decoded.kind, text, activity)
                         }
                         return@launch
                     }
                     val finalSummary = decoded.kind == CodexMessageKind.thinking && !summarySnapshot &&
                         p["remodexDesktopIpcMirror"]?.boolValue != true
                     messageTimeline.completeSystemItem(threadId, turnId, itemId, decoded.kind, text,
-                        decoded.reasoningSummary, summaryFinal = finalSummary)
+                        decoded.reasoningSummary, summaryFinal = finalSummary, commandActivity = activity)
                 }
             }
             CodexMessageKind.plan -> {
@@ -1171,6 +1191,7 @@ internal class IncomingEventRouter(
             recordTurnThread(turnId, threadId)
         }
         val itemId = state.itemId ?: IncomingNotificationParsers.extractItemId(p)
+        val activity = CommandExecutionEventParser.activity(event ?: p)
         val shortCommand =
             itemId?.let { id ->
                 commandDetailsStore.detailsByItemId.value[id]?.fullCommand
@@ -1186,11 +1207,8 @@ internal class IncomingEventRouter(
                         turnId = turnId,
                         itemId = itemId,
                         kind = CodexMessageKind.commandExecution,
-                        initialText =
-                            commandExecutionTimelineLine(
-                                phase = "running",
-                                fullCommand = shortCommand,
-                            ),
+                        initialText = commandExecutionTimelineLine("running", shortCommand),
+                        commandActivity = activity,
                     )
                 isEnd ->
                     messageTimeline.completeSystemItem(
@@ -1198,11 +1216,8 @@ internal class IncomingEventRouter(
                         turnId = turnId,
                         itemId = itemId,
                         kind = CodexMessageKind.commandExecution,
-                        text =
-                            commandExecutionTimelineLine(
-                                phase = state.phase,
-                                fullCommand = shortCommand,
-                            ),
+                        text = commandExecutionTimelineLine(state.phase, shortCommand),
+                        commandActivity = activity,
                     )
                 else -> Unit
             }
@@ -1234,6 +1249,13 @@ internal class IncomingEventRouter(
         return "$p> $body"
     }
 
+    private fun commandHasFinished(threadId: String, turnId: String?, itemId: String): Boolean {
+        val row = messageTimeline.messagesByThread.value[threadId]?.lastOrNull {
+            it.kind == CodexMessageKind.commandExecution && it.turnId == turnId && it.itemId == itemId
+        } ?: return false
+        return row.hasTerminalCommandPhase()
+    }
+
     private fun handleCommandExecutionDelta(
         method: String,
         params: Map<String, JSONValue>?,
@@ -1253,12 +1275,13 @@ internal class IncomingEventRouter(
             exitCode = state.exitCode,
             durationMs = state.durationMs,
         )
-        state.outputChunk?.let { commandDetailsStore.appendOutput(state.itemId, it) }
-
         val turnId = IncomingNotificationParsers.extractTurnId(p)
-        val threadId = resolveThreadId(p) ?: return
-        markTurnActiveFromLiveEvent(threadId, turnId)
+        val threadId = resolveThreadId(p)
         val itemId = state.itemId ?: IncomingNotificationParsers.extractItemId(p)
+        if (threadId != null && itemId != null && commandHasFinished(threadId, turnId, itemId)) return
+        state.outputChunk?.let { commandDetailsStore.appendOutput(itemId, it) }
+        if (threadId == null) return
+        markTurnActiveFromLiveEvent(threadId, turnId)
         scope.launch {
             if (itemId != null) {
                 messageTimeline.ensureStreamingSystemItem(

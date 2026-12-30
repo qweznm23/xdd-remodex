@@ -1,6 +1,7 @@
 package com.remodex.mobile.services
 
 import com.remodex.mobile.core.error.CodexServiceError
+import com.remodex.mobile.data.ConversationQuestionCodec
 import com.remodex.mobile.core.model.PendingApprovalDecision
 import com.remodex.mobile.core.model.PendingApprovalRequest
 import com.remodex.mobile.core.model.PendingStructuredInputRequest
@@ -50,6 +51,7 @@ suspend fun CodexService.resolvePendingApprovalForRepository(
 suspend fun CodexService.resolvePendingStructuredInputForRepository(
     requestId: String,
     answersByQuestionId: Map<String, List<String>>,
+    expected: PendingStructuredInputRequest? = null,
 ): Unit = withContext(Dispatchers.IO) {
     questionSubmissionMutex.withLock {
         val id = requestId.trim()
@@ -57,6 +59,10 @@ suspend fun CodexService.resolvePendingStructuredInputForRepository(
         val (request, responder) = synchronized(pendingStructuredInputResponders) {
             if (!sessionReady) throw CodexServiceError.Disconnected
             val request = _pendingStructuredInputRequests.value[id] ?: throw CodexServiceError.NoPendingUserInput
+            // The form may have waited behind another submission while the RPC id was reused.
+            if (expected != null && expected !== request) {
+                throw CodexServiceError.NoPendingUserInput
+            }
             val responder = pendingStructuredInputResponders[id] ?: throw CodexServiceError.NoPendingUserInput
             if (answersByQuestionId.isNotEmpty() && (answersByQuestionId.keys != request.questions.map { it.id }.toSet() ||
                     answersByQuestionId.values.any { it.isEmpty() || it.all(String::isBlank) })) {
@@ -73,7 +79,7 @@ suspend fun CodexService.resolvePendingStructuredInputForRepository(
                     val safeAnswers = answersByQuestionId.mapValues { (id, values) ->
                         if (request.questions.any { it.id == id && it.isSecret }) listOf("••••") else values
                     }
-                    messageTimelineStore.recordStructuredInputAnswer(threadId, id, safeAnswers, com.remodex.mobile.data.ConversationQuestionCodec.fromPending(request)) {
+                    messageTimelineStore.recordStructuredInputAnswer(threadId, id, safeAnswers, ConversationQuestionCodec.fromPending(request)) {
                         if (connectionGeneration != generation) throw kotlinx.coroutines.CancellationException("Reply record belongs to a replaced connection")
                     }
                 }

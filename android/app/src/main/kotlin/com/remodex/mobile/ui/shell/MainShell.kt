@@ -1280,6 +1280,7 @@ fun MainShell(
     }
 
     CompositionLocalProvider(
+        com.remodex.mobile.ui.turn.LocalQuestionSheets provides viewModel.questionSheets,
         LocalConversationTextSelection provides textSelection,
         com.remodex.mobile.ui.turn.LocalOpenLocalhostPreview provides { url -> localhostPreviewUrl = url },
         com.remodex.mobile.ui.turn.LocalConfirmExternalLink provides { url -> pendingExternalLinkUrl = url },
@@ -1325,6 +1326,8 @@ fun MainShell(
             }
         }
     }
+
+    com.remodex.mobile.ui.turn.QuestionSheetHost(viewModel.questionSheets, linkDevice)
 
     localhostPreviewUrl?.let { targetUrl ->
         com.remodex.mobile.ui.turn.LocalhostPreviewSheet(

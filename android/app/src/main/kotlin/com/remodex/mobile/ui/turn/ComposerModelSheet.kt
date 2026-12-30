@@ -1,20 +1,24 @@
 package com.remodex.mobile.ui.turn
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalOverscrollFactory
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,22 +29,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import com.composables.icons.lucide.R as LucideR
 import com.remodex.mobile.R
 import com.remodex.mobile.core.model.AntigravityAccountSnapshot
@@ -56,6 +54,8 @@ internal enum class ModelBrand {
     OpenAi,
 }
 
+/** Default half-screen thumb-zone height cap for the model picker sheet. */
+internal const val MODEL_SHEET_HALF_SCREEN_MAX_FRACTION = 0.52f
 /** Preserve the service's ordering if it introduces an unfamiliar level. */
 internal fun sliderEfforts(state: TurnComposerRuntimeSelectorState): List<TurnComposerRuntimeOption> {
     val choices = state.options.filter { it.enabled && it.id != TURN_COMPOSER_RUNTIME_AUTO_ID }.distinctBy { it.id }
@@ -260,10 +260,6 @@ internal fun ComposerModelSheet(
     val codexOptions = remember(rawOptions) { rawOptions.filterNot { it.id.startsWith("antigravity/") } }
     val agyOptions = remember(rawOptions) { rawOptions.filter { it.id.startsWith("antigravity/") } }
     val agyFamilies = remember(agyOptions) { groupAntigravityModelOptions(agyOptions) }
-    val agyPrimaryFamilies = remember(agyFamilies) { agyFamilies.filterNot { it.isOrchestrator } }
-    val agyOrchestratorFamilies = remember(agyFamilies) { agyFamilies.filter { it.isOrchestrator } }
-    val hasSeparateOrchestrators = agyPrimaryFamilies.isNotEmpty() && agyOrchestratorFamilies.isNotEmpty()
-    val mainAgyFamilies = if (hasSeparateOrchestrators) agyPrimaryFamilies else agyFamilies
 
     val hasBothProviders = codexOptions.isNotEmpty() && agyOptions.isNotEmpty()
     val selectedIsAgy = model.selected.id.startsWith("antigravity/")
@@ -303,23 +299,17 @@ internal fun ComposerModelSheet(
     }
     val isViewingActiveProvider = !hasBothProviders || (showingAgy == selectedIsAgy)
     val activeEffortChoices = if (showingAgy) agyEffortOptions else codexEffortOptions
-    val hasEffortCapsules = isViewingActiveProvider && activeEffortChoices.size >= 2
+    val hasEffortSlider = isViewingActiveProvider && activeEffortChoices.size >= 2
 
     val tiers = runtime.serviceTier
     val fast = tiers.options.firstOrNull { it.id == "fast" }
     val normal = tiers.options.firstOrNull { it.id == TURN_COMPOSER_RUNTIME_AUTO_ID }
     val hasFastToggle = !showingAgy && isViewingActiveProvider && fast != null && normal != null
-    val hasOrchestratorCapsules = showingAgy && hasSeparateOrchestrators
-    val hasFooterControls = hasEffortCapsules || hasOrchestratorCapsules || hasFastToggle
-
-    val maxMainCount = maxOf(codexOptions.size, mainAgyFamilies.size)
-    val sheetTier = remember(maxMainCount, hasBothProviders, hasFooterControls) {
-        estimateModelSheetTier(
-            visibleItemCount = maxMainCount,
-            hasBothProviders = hasBothProviders,
-            hasBottomAdjustments = hasFooterControls,
-        )
-    }
+    val hasFooterControls = hasEffortSlider || hasFastToggle
+    val wantFooter = hasFooterControls || !isViewingActiveProvider
+    val footerVisibility = remember { MutableTransitionState(wantFooter) }
+    footerVisibility.targetState = wantFooter
+    val keepFooterMounted = footerVisibility.targetState || footerVisibility.currentState
 
     // Unambiguous quota summary in sheet header subtitle.
     val codexQuotaRows = remember(codexRateLimitBuckets) {
@@ -347,7 +337,8 @@ internal fun ComposerModelSheet(
         title = stringResource(R.string.composer_model_list_title),
         subtitle = if (showingAgy) agyQuotaSubtitle else codexQuotaSubtitle,
         onDismiss = onDismiss,
-        heightTier = sheetTier,
+        heightTier = null,
+        maxHeightFractionOverride = MODEL_SHEET_HALF_SCREEN_MAX_FRACTION,
         showHeaderDivider = true,
         action = {
             if (busy && pendingOptionId == null && pendingEffort == null) {
@@ -364,69 +355,69 @@ internal fun ComposerModelSheet(
                 }
             }
         },
-        footer = if (hasFooterControls || !isViewingActiveProvider) {
+        footer = if (keepFooterMounted) {
             {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedVisibility(
+                    visibleState = footerVisibility,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
                 ) {
-                    if (!isViewingActiveProvider) {
-                        Text(
-                            text = stringResource(R.string.composer_model_select_provider_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        if (hasEffortCapsules) {
-                            val selectedEffortId = if (showingAgy) {
-                                val pendingAgyEffort = pendingOptionId?.let { selectedAgyFamily?.effortKeyFor(it) }
-                                pendingAgyEffort ?: selectedAgyEffortKey
-                            } else {
-                                pendingEffort ?: runtime.reasoningEffort.selected.id
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (!isViewingActiveProvider) {
+                            Text(
+                                text = stringResource(R.string.composer_model_select_provider_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            if (hasFastToggle) {
+                                FastModeSwitchRow(
+                                    fast = fast!!,
+                                    normal = normal!!,
+                                    selectedTierId = tiers.selected.id,
+                                    serviceTierKnown = runtime.serviceTierKnown,
+                                    enabled = enabled && tiers.enabled,
+                                    onSelect = onSelectTier,
+                                )
                             }
-                            val savingEffortId = if (showingAgy) {
-                                pendingOptionId?.let { selectedAgyFamily?.effortKeyFor(it) }
-                            } else {
-                                pendingEffort
-                            }
-                            EffortPillStrip(
-                                title = stringResource(R.string.composer_effort_label),
-                                options = activeEffortChoices,
-                                selectedId = selectedEffortId,
-                                savingId = savingEffortId,
-                                enabled = enabled && model.enabled,
-                                onSelect = { chosen ->
-                                    if (showingAgy) {
-                                        val target = selectedAgyFamily?.variants
-                                            ?.firstOrNull { it.effortKey == chosen.id }?.option
-                                        if (target != null && target.id != model.selected.id) {
-                                            onSelectModel(target)
+                            AnimatedVisibility(
+                                visible = hasEffortSlider,
+                                enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                                exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
+                            ) {
+                                val selectedEffortId = if (showingAgy) {
+                                    val pendingAgyEffort = pendingOptionId?.let { selectedAgyFamily?.effortKeyFor(it) }
+                                    pendingAgyEffort ?: selectedAgyEffortKey
+                                } else {
+                                    pendingEffort ?: runtime.reasoningEffort.selected.id
+                                }
+                                val savingEffortId = if (showingAgy) {
+                                    pendingOptionId?.let { selectedAgyFamily?.effortKeyFor(it) }
+                                } else {
+                                    pendingEffort
+                                }
+                                ComposerEffortSlider(
+                                    title = stringResource(R.string.composer_effort_label),
+                                    options = activeEffortChoices,
+                                    selectedId = selectedEffortId,
+                                    savingId = savingEffortId,
+                                    enabled = enabled && model.enabled && (showingAgy || runtime.reasoningEffort.enabled),
+                                    onSelect = { chosen ->
+                                        if (showingAgy) {
+                                            val target = selectedAgyFamily?.variants
+                                                ?.firstOrNull { it.effortKey == chosen.id }?.option
+                                            if (target != null && target.id != model.selected.id) {
+                                                onSelectModel(target)
+                                            }
+                                        } else {
+                                            onSelectEffort(chosen)
                                         }
-                                    } else {
-                                        onSelectEffort(chosen)
-                                    }
-                                },
-                            )
-                        }
-                        if (hasOrchestratorCapsules) {
-                            OrchestratorPillStrip(
-                                title = stringResource(R.string.composer_model_orchestrator_title),
-                                families = agyOrchestratorFamilies,
-                                selectedModelId = model.selected.id,
-                                pendingOptionId = pendingOptionId,
-                                enabled = enabled && model.enabled,
-                                onSelect = onSelectModel,
-                            )
-                        }
-                        if (hasFastToggle) {
-                            FastModePillRow(
-                                fast = fast!!,
-                                normal = normal!!,
-                                selectedTierId = tiers.selected.id,
-                                serviceTierKnown = runtime.serviceTierKnown,
-                                enabled = enabled && tiers.enabled,
-                                onSelect = onSelectTier,
-                            )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -475,33 +466,32 @@ internal fun ComposerModelSheet(
             )
         }
 
-        val currentListEmpty = if (showingAgy) mainAgyFamilies.isEmpty() else codexOptions.isEmpty()
+        val currentListEmpty = if (showingAgy) agyFamilies.isEmpty() else codexOptions.isEmpty()
         if (currentListEmpty) {
             ModelEmptyOrLoadingState(
                 loading = runtime.isLoadingModels || refreshing,
                 busy = busy,
                 onRefreshModels = onRefreshModels,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 156.dp),
             )
         } else {
-            val selectedIndex = remember(showingAgy, codexOptions, mainAgyFamilies, model.selected.id) {
-                if (showingAgy) mainAgyFamilies.indexOfFirst { it.containsOption(model.selected.id) }
+            val selectedIndex = remember(showingAgy, codexOptions, agyFamilies, model.selected.id) {
+                if (showingAgy) agyFamilies.indexOfFirst { it.containsOption(model.selected.id) }
                 else codexOptions.indexOfFirst { it.id == model.selected.id }
             }
-            val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex.coerceAtLeast(0))
+            // Keep top latest models visible when selection is already in the first 3 rows; otherwise scroll to it.
+            val initialScrollIndex = if (selectedIndex <= 2) 0 else (selectedIndex - 1).coerceAtLeast(0)
+            val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIndex)
             val now = remember(antigravityAccount?.observedAt) { Instant.now() }
             val locale = LocalConfiguration.current.locales[0]
             CompositionLocalProvider(LocalOverscrollFactory provides null) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    if (model.selected.enabled && selectedIndex < 0 &&
-                        selectedIsAgy == showingAgy &&
-                        agyOrchestratorFamilies.none { it.containsOption(model.selected.id) }
-                    ) {
+                    if (model.selected.enabled && selectedIndex < 0 && selectedIsAgy == showingAgy) {
                         item(key = "current-model-fallback") {
                             Text(
                                 text = stringResource(R.string.composer_current_model, model.selected.label),
@@ -515,7 +505,7 @@ internal fun ComposerModelSheet(
                         val agyAccountActive = antigravityAccount?.takeIf { it.enabled && it.groups.isNotEmpty() }
                         if (agyAccountActive != null && agyAccountActive.groups.size > 1) {
                             val groupedFamilies = LinkedHashMap<String, Pair<com.remodex.mobile.core.model.AntigravityQuotaGroup?, MutableList<AntigravityModelFamily>>>()
-                            for (family in mainAgyFamilies) {
+                            for (family in agyFamilies) {
                                 val group = agyAccountActive.groupForModelExact(family.variants.first().option.id)
                                 val bucketKey = group?.name ?: "__other__"
                                 groupedFamilies.getOrPut(bucketKey) { group to mutableListOf() }.second.add(family)
@@ -536,14 +526,12 @@ internal fun ComposerModelSheet(
                                     }
                                 }
                                 items(familiesInGroup, key = { it.key }, contentType = { "model" }) { family ->
-                                    val isFamilySwitching = pendingOptionId != null &&
-                                        family.containsOption(pendingOptionId) &&
-                                        !family.containsOption(model.selected.id)
+                                    val isFamilySavingSlow = pendingOptionId != null && family.containsOption(pendingOptionId)
                                     AntigravityFamilyRow(
                                         family = family,
                                         selectedModelId = model.selected.id,
                                         selectedAgyEffortKey = selectedAgyEffortKey,
-                                        savingThisRow = isFamilySwitching,
+                                        savingThisRow = isFamilySavingSlow,
                                         enabled = enabled,
                                         antigravityAccount = antigravityAccount,
                                         now = now,
@@ -554,15 +542,13 @@ internal fun ComposerModelSheet(
                                 }
                             }
                         } else {
-                            items(mainAgyFamilies, key = { it.key }, contentType = { "model" }) { family ->
-                                val isFamilySwitching = pendingOptionId != null &&
-                                    family.containsOption(pendingOptionId) &&
-                                    !family.containsOption(model.selected.id)
+                            items(agyFamilies, key = { it.key }, contentType = { "model" }) { family ->
+                                val isFamilySavingSlow = pendingOptionId != null && family.containsOption(pendingOptionId)
                                 AntigravityFamilyRow(
                                     family = family,
                                     selectedModelId = model.selected.id,
                                     selectedAgyEffortKey = selectedAgyEffortKey,
-                                    savingThisRow = isFamilySwitching,
+                                    savingThisRow = isFamilySavingSlow,
                                     enabled = enabled,
                                     antigravityAccount = antigravityAccount,
                                     now = now,
@@ -619,277 +605,8 @@ private fun ModelBrandIcon(
     }
 }
 
-/**
- * Unified capsule slider (one continuous pill track + sliding high-contrast thumb, supporting both
- * tap and horizontal drag) matching the top Codex/Antigravity segmented pill aesthetic.
- */
-internal data class SegmentedCapsuleItem(
-    val id: String,
-    val label: String,
-    val enabled: Boolean = true,
-    val saving: Boolean = false,
-    val leadingIcon: (@Composable (selected: Boolean, contentColor: Color) -> Unit)? = null,
-)
-
 @Composable
-private fun SegmentedCapsuleSlider(
-    items: List<SegmentedCapsuleItem>,
-    selectedId: String?,
-    enabled: Boolean,
-    onSelect: (SegmentedCapsuleItem) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (items.isEmpty()) return
-    val colors = MaterialTheme.colorScheme
-    val selectedIndex = items.indexOfFirst { it.id == selectedId }
-    var dragIndex by remember(items) { mutableStateOf<Float?>(null) }
-    var trackWidthPx by remember { mutableFloatStateOf(0f) }
-    val activeFloat = dragIndex ?: selectedIndex.toFloat()
-    val hasSelection = selectedIndex >= 0 || dragIndex != null
-    val animatedIndex by animateFloatAsState(
-        targetValue = activeFloat.coerceIn(0f, items.lastIndex.coerceAtLeast(0).toFloat()),
-        animationSpec = if (dragIndex != null) {
-            spring(stiffness = Spring.StiffnessHigh)
-        } else {
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            )
-        },
-        label = "SegmentedCapsuleThumb",
-    )
-    val thumbColor = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.24f)
-
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = colors.composerToolColor(),
-        contentColor = colors.onSurface,
-        border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp)
-                .onSizeChanged { trackWidthPx = it.width.toFloat() }
-                .pointerInput(items, enabled, selectedIndex) {
-                    if (!enabled || items.size < 2) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            if (trackWidthPx > 0f) {
-                                val slot = trackWidthPx / items.size
-                                val raw = ((offset.x / slot) - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
-                                dragIndex = raw
-                            }
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            if (trackWidthPx > 0f) {
-                                val slot = trackWidthPx / items.size
-                                val raw = ((change.position.x / slot) - 0.5f).coerceIn(0f, items.lastIndex.toFloat())
-                                dragIndex = raw
-                            }
-                        },
-                        onDragCancel = { dragIndex = null },
-                        onDragEnd = {
-                            val targetIdx = dragIndex?.roundToInt()?.coerceIn(0, items.lastIndex)
-                            dragIndex = null
-                            if (targetIdx != null && targetIdx != selectedIndex) {
-                                val target = items[targetIdx]
-                                if (target.enabled) onSelect(target)
-                            }
-                        },
-                    )
-                }
-                .selectableGroup()
-                .drawBehind {
-                    if (hasSelection && items.isNotEmpty()) {
-                        val slotWidth = size.width / items.size.toFloat()
-                        val radius = size.height / 2f
-                        val pos = if (layoutDirection == LayoutDirection.Rtl) {
-                            (items.lastIndex - animatedIndex) * slotWidth
-                        } else {
-                            animatedIndex * slotWidth
-                        }
-                        drawRoundRect(
-                            color = thumbColor,
-                            topLeft = Offset(x = pos, y = 0f),
-                            size = Size(width = slotWidth, height = size.height),
-                            cornerRadius = CornerRadius(radius, radius),
-                        )
-                    }
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val highlightedIndex = if (dragIndex != null) {
-                dragIndex!!.roundToInt().coerceIn(0, items.lastIndex)
-            } else {
-                selectedIndex
-            }
-            items.forEachIndexed { index, item ->
-                val isSelected = index == highlightedIndex
-                val textColor by animateColorAsState(
-                    targetValue = when {
-                        !enabled || !item.enabled -> colors.onSurface.copy(alpha = 0.38f)
-                        isSelected -> colors.onPrimary
-                        else -> colors.onSurfaceVariant
-                    },
-                    label = "SegmentedCapsuleText",
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 36.dp)
-                        .clip(CircleShape)
-                        .selectable(
-                            selected = index == selectedIndex,
-                            enabled = enabled && item.enabled,
-                            role = Role.RadioButton,
-                            onClick = { if (index != selectedIndex) onSelect(item) },
-                        )
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (item.saving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                strokeWidth = 1.6.dp,
-                                color = textColor,
-                            )
-                        } else {
-                            item.leadingIcon?.invoke(isSelected, textColor)
-                        }
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EffortPillStrip(
-    title: String,
-    options: List<TurnComposerRuntimeOption>,
-    selectedId: String?,
-    savingId: String?,
-    enabled: Boolean,
-    onSelect: (TurnComposerRuntimeOption) -> Unit,
-) {
-    if (options.size < 2) return
-    val colors = MaterialTheme.colorScheme
-    val capsuleItems = remember(options, savingId) {
-        options.map { opt ->
-            SegmentedCapsuleItem(
-                id = opt.id,
-                label = opt.label,
-                enabled = opt.enabled,
-                saving = opt.id == savingId,
-            )
-        }
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-        )
-        if (options.size <= 5) {
-            SegmentedCapsuleSlider(
-                items = capsuleItems,
-                selectedId = selectedId,
-                enabled = enabled,
-                onSelect = { chosen ->
-                    options.firstOrNull { it.id == chosen.id }?.let(onSelect)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            CompositionLocalProvider(LocalOverscrollFactory provides null) {
-                Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    SegmentedCapsuleSlider(
-                        items = capsuleItems,
-                        selectedId = selectedId,
-                        enabled = enabled,
-                        onSelect = { chosen ->
-                            options.firstOrNull { it.id == chosen.id }?.let(onSelect)
-                        },
-                        modifier = Modifier.width((options.size * 76).dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OrchestratorPillStrip(
-    title: String,
-    families: List<AntigravityModelFamily>,
-    selectedModelId: String,
-    pendingOptionId: String?,
-    enabled: Boolean,
-    onSelect: (TurnComposerRuntimeOption) -> Unit,
-) {
-    if (families.isEmpty()) return
-    val colors = MaterialTheme.colorScheme
-    val selectedFamily = families.firstOrNull { it.containsOption(selectedModelId) }
-    val items = families.map { family ->
-        val target = family.variants.first().option
-        SegmentedCapsuleItem(
-            id = family.key,
-            label = family.shortOrchestratorLabel,
-            enabled = target.enabled,
-            saving = pendingOptionId != null && family.containsOption(pendingOptionId),
-            leadingIcon = { isSelected, _ ->
-                Icon(
-                    painter = painterResource(R.drawable.ic_model_gemini),
-                    contentDescription = null,
-                    tint = if (isSelected) colors.onPrimary else Color.Unspecified,
-                    modifier = Modifier.size(14.dp),
-                )
-            },
-        )
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-        )
-        Spacer(Modifier.weight(1f))
-        SegmentedCapsuleSlider(
-            items = items,
-            selectedId = selectedFamily?.key,
-            enabled = enabled,
-            onSelect = { chosen ->
-                families.firstOrNull { it.key == chosen.id }?.variants?.firstOrNull()?.option?.let(onSelect)
-            },
-            modifier = Modifier.widthIn(min = 172.dp, max = 220.dp),
-        )
-    }
-}
-
-@Composable
-private fun FastModePillRow(
+internal fun FastModeSwitchRow(
     fast: TurnComposerRuntimeOption,
     normal: TurnComposerRuntimeOption,
     selectedTierId: String,
@@ -898,15 +615,54 @@ private fun FastModePillRow(
     onSelect: (TurnComposerRuntimeOption) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
+    val checked = serviceTierKnown && selectedTierId == fast.id
+    val target = if (checked) normal else fast
+    val canToggle = enabled && target.enabled
+
+    val zapScale by animateFloatAsState(
+        targetValue = if (checked) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.55f,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "FastModeZapScale",
+    )
+    val zapColor by animateColorAsState(
+        targetValue = when {
+            !canToggle -> colors.onSurface.copy(alpha = 0.38f)
+            checked -> if (isDark) Color(0xFFFFB74D) else Color(0xFFD97706)
+            else -> colors.onSurfaceVariant
+        },
+        label = "FastModeZapTint",
+    )
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                enabled = canToggle,
+                role = Role.Switch,
+                onValueChange = { onSelect(target) },
+            )
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Icon(
+            painter = painterResource(LucideR.drawable.lucide_ic_zap),
+            contentDescription = null,
+            tint = zapColor,
+            modifier = Modifier.size(16.dp).scale(zapScale),
+        )
         Text(
             text = stringResource(R.string.onboarding_feature_fast_title),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = if (canToggle) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
             modifier = Modifier.weight(1f),
         )
         if (!serviceTierKnown) {
@@ -915,65 +671,19 @@ private fun FastModePillRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
             )
-            Surface(
-                shape = CircleShape,
-                color = colors.composerToolColor(),
-                contentColor = colors.onSurface,
-                border = BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.65f)),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(CircleShape)
-                        .selectable(
-                            selected = false,
-                            enabled = enabled && fast.enabled,
-                            role = Role.Button,
-                            onClick = { onSelect(fast) },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(LucideR.drawable.lucide_ic_zap),
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.composer_enable_fast),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        } else {
-            val tierItems = listOf(
-                SegmentedCapsuleItem(id = normal.id, label = normal.label, enabled = normal.enabled),
-                SegmentedCapsuleItem(
-                    id = fast.id,
-                    label = fast.label,
-                    enabled = fast.enabled,
-                    leadingIcon = { _, tint ->
-                        Icon(
-                            painter = painterResource(LucideR.drawable.lucide_ic_zap),
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    },
-                ),
-            )
-            SegmentedCapsuleSlider(
-                items = tierItems,
-                selectedId = if (selectedTierId == fast.id) fast.id else normal.id,
-                enabled = enabled,
-                onSelect = { chosen ->
-                    onSelect(if (chosen.id == fast.id) fast else normal)
-                },
-                modifier = Modifier.widthIn(min = 172.dp, max = 210.dp),
-            )
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = canToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onPrimary,
+                checkedTrackColor = colors.primary,
+                uncheckedThumbColor = colors.onSurfaceVariant,
+                uncheckedTrackColor = colors.composerToolColor(),
+                uncheckedBorderColor = colors.outline,
+            ),
+        )
     }
 }
 
@@ -1131,12 +841,23 @@ private fun ModelChoiceRow(
     val isExhausted = quotaStatus?.isExhausted == true
     val isLow = quotaStatus?.isLow == true && !isExhausted
 
+    val rowBackground by animateColorAsState(
+        targetValue = if (selected) colors.composerToolColor() else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "ModelRowBackground",
+    )
+    val rowBorderColor by animateColorAsState(
+        targetValue = if (selected) colors.outlineVariant.copy(alpha = 0.72f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "ModelRowBorder",
+    )
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = CircleShape,
-        color = if (selected) colors.composerToolColor() else Color.Transparent,
+        color = rowBackground,
         contentColor = colors.onSurface,
-        border = if (selected) BorderStroke(0.75.dp, colors.outlineVariant.copy(alpha = 0.72f)) else null,
+        border = if (selected || rowBorderColor.alpha > 0.01f) BorderStroke(0.75.dp, rowBorderColor) else null,
     ) {
         Row(
             modifier = Modifier

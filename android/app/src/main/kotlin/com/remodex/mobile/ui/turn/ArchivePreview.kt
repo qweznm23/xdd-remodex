@@ -61,14 +61,12 @@ internal fun ArchivePreview(
             Text(stringResource(R.string.zip_directory_summary, directory.total, Formatter.formatShortFileSize(context, file.byteLength)),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (offset > 0 || directory.nextOffset < directory.total) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(enabled = offset > 0, onClick = { offset = (offset - 64).coerceAtLeast(0) }) {
-                        Text(stringResource(R.string.file_preview_previous_page))
-                    }
-                    TextButton(enabled = directory.nextOffset < directory.total, onClick = { offset = directory.nextOffset }) {
-                        Text(stringResource(R.string.file_preview_next_page))
-                    }
-                }
+                FilePageActions(
+                    canGoBack = offset > 0,
+                    canGoForward = directory.nextOffset < directory.total,
+                    onPrevious = { offset = (offset - 64).coerceAtLeast(0) },
+                    onNext = { offset = directory.nextOffset },
+                )
             }
             key(offset) { LazyColumn {
                 items(directory.members, key = { it.index }) { member ->
@@ -103,10 +101,7 @@ internal fun ArchivePreview(
 
 @Composable
 private fun ArchiveError(error: Throwable, retry: () -> Unit) {
-    Column(Modifier.padding(12.dp)) {
-        Text(error.message ?: error.javaClass.simpleName, color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = retry) { Text(stringResource(R.string.workspace_text_preview_retry)) }
-    }
+    FilePreviewError(error.message ?: error.javaClass.simpleName, Modifier.padding(12.dp), onRetry = retry)
 }
 
 @Composable

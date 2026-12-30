@@ -1,11 +1,5 @@
 package com.remodex.mobile.ui.turn
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -16,15 +10,11 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.remodex.mobile.ui.theme.RemodexPreviewDialog
 import androidx.compose.ui.window.DialogProperties
@@ -248,11 +238,11 @@ internal fun ImagePreviewDialog(
                     },
                     title = {
                         Column(Modifier.clearAndSetSemantics { heading(); contentDescription = spokenTitle }) {
-                            RollingPreviewText(title, pageNumber, type.titleMedium, colors.onSurface)
+                            RollingText(title, pageNumber.toLong(), type.titleMedium, colors.onSurface)
                             if (multiple) Row(verticalAlignment = Alignment.CenterVertically) {
                                 val numberStyle = type.labelMedium.copy(fontFeatureSettings = "tnum")
-                                RollingPreviewText(pageNumber.toString().padStart(pageCount.toString().length, ' '),
-                                    pageNumber, numberStyle, colors.onSurfaceVariant)
+                                RollingText(pageNumber.toString().padStart(pageCount.toString().length, ' '),
+                                    pageNumber.toLong(), numberStyle, colors.onSurfaceVariant)
                                 Text(" / $pageCount", style = numberStyle, color = colors.onSurfaceVariant, maxLines = 1)
                             }
                         }
@@ -262,29 +252,6 @@ internal fun ImagePreviewDialog(
                 Box(Modifier.fillMaxSize().background(colors.surfaceContainerLow), contentAlignment = Alignment.Center) { content() }
             }
         }
-    }
-}
-
-private data class PreviewLabel(val text: String, val page: Int)
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun RollingPreviewText(text: String, page: Int, style: TextStyle, color: androidx.compose.ui.graphics.Color) {
-    val motion = MaterialTheme.motionScheme
-    AnimatedContent(
-        targetState = PreviewLabel(text, page),
-        contentKey = { it.text },
-        modifier = Modifier.clipToBounds(),
-        transitionSpec = {
-            val direction = if (targetState.page >= initialState.page) 1 else -1
-            val slide = motion.fastSpatialSpec<IntOffset>()
-            val fade = motion.fastEffectsSpec<Float>()
-            ((slideInVertically(slide) { direction * it } + fadeIn(fade)) togetherWith
-                (slideOutVertically(slide) { -direction * it } + fadeOut(fade))).using(null)
-        },
-        label = "Preview text",
-    ) { label ->
-        Text(label.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
     }
 }
 
