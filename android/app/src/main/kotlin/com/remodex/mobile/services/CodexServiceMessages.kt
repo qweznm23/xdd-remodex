@@ -205,7 +205,10 @@ internal fun CodexService.dispatchIncomingRpc(message: RPCMessage) {
                 }
             }
         }
-        if (method == "thread/queue/changed") refreshTurnQueue()
+        if (method == "thread/queue/changed" ||
+            (method == "turn/started" || method == "turn/completed") &&
+            message.params?.objectValue?.get("threadId")?.stringValue?.let { (hostQueue.depths.value[it] ?: 0) > 0 } == true
+        ) refreshTurnQueue()
         if (method == "thread/status/changed") {
             val params = message.params?.objectValue
             val threadId = params?.get("threadId")?.stringValue?.trim()?.takeIf { it.isNotEmpty() }

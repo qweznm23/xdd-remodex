@@ -442,7 +442,7 @@ internal suspend fun CodexService.catchUpThreadAfterSelectionOrReconnect(threadI
     val isRunning = _runningTurnIdByThread.value.containsKey(tid) || _protectedRunningFallbackThreadIds.value.contains(tid)
     if (refreshed && isRunning) {
         try {
-            ensureThreadResumedInternal(tid, force = true)
+            resumeForHistory(tid)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -463,7 +463,7 @@ internal suspend fun CodexService.catchUpThreadAfterSelectionOrReconnect(threadI
         // Read has no serviceTier. Recover idle settings after publishing the first
         // page: opening a large conversation must not wait for this metadata resume.
         // Serial reads also keep a partial history snapshot from racing the full settings.
-        try { ensureThreadResumedInternal(tid, force = true) }
+        try { resumeForHistory(tid) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             recordThreadHistoryFailure(tid, "thread/resume runtime settings", e)
@@ -535,7 +535,7 @@ internal suspend fun CodexService.refreshConversationInternal(threadId: String) 
         loadHistory = { syncThreadHistoryInternal(tid, force = true, replaceInFlight = true, resetFromServer = true) },
         resumeSubscription = {
             requireHistoryConnection(generation)
-            ensureThreadResumedInternal(tid, force = true)
+            resumeForHistory(tid)
             requireHistoryConnection(generation)
         },
         refreshTurnState = {

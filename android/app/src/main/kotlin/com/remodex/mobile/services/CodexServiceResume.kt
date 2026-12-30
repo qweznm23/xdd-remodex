@@ -111,3 +111,26 @@ private fun shouldRetryThreadResumeSnakeCase(e: CodexServiceError.RpcFailure): B
         )
     return hints.any { m.contains(it) }
 }
+
+// The queue is usable without an interactive subscription. Never mark this
+// thread resumed: its original writer may release it before the next send.
+internal fun Throwable.hasExternalCodexQueue(threadId: String): Boolean {
+    val rpc = (this as? CodexServiceError.RpcFailure)?.rpcError ?: return false
+    val data = rpc.data?.objectValue ?: return false
+    return rpc.code == -32000 && !threadId.startsWith("antigravity:") &&
+        data["errorCode"]?.stringValue == "ACTIVE_WRITER_UNAVAILABLE" &&
+        data["submissionRoute"]?.stringValue == "codexNativeQueue" &&
+        data["threadId"]?.stringValue == threadId
+}
+
+internal suspend fun CodexService.resumeForHistory(threadId: String) {
+    val generation = connectionGeneration
+    try {
+        ensureThreadResumedInternal(threadId, force = true, expectedGeneration = generation)
+    } catch (failure: CodexServiceError.RpcFailure) {
+        if (!failure.hasExternalCodexQueue(threadId) || !sessionReady || connectionGeneration != generation) throw failure
+        resumedThreadIds.remove(threadId)
+        // The bridge tracks the external writer's rollout. History reads and
+        // status probes continue independently of interactive write access.
+    }
+}

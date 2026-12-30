@@ -154,6 +154,48 @@ class FreshThreadRuntimeTest {
         assertFalse(state.awaitingFirstTurn("a", 3))
     }
 
+    private fun externalWriter(id: String = "new") = CodexServiceError.RpcFailure(
+        RPCError(-32000, "writer unavailable", JSONValue.Obj(mapOf(
+            "errorCode" to JSONValue.Str("ACTIVE_WRITER_UNAVAILABLE"),
+            "submissionRoute" to JSONValue.Str("codexNativeQueue"),
+            "threadId" to JSONValue.Str(id),
+        )))
+    )
+
+    @Test fun externalWriterDoesNotBlockHistoryOrPretendToResume() = runTest {
+        val service = service()
+        service.resumedThreadIds.add("new")
+        val calls = mutableListOf<String>()
+        service.testRpcRequestHandler = { method, _ -> calls += method; throw externalWriter() }
+        service.resumeForHistory("new")
+        assertFalse("new" in service.resumedThreadIds)
+        var staged = 0
+        service.startTurnInternal("new", "hello", enqueueExternal = { staged++ })
+        assertEquals(1, staged)
+        assertEquals(listOf("thread/resume", "thread/resume"), calls)
+    }
+
+    @Test fun neverQueueForWrongThreadPlanUnknownErrorOrStaleConnection() = runTest {
+        for (case in listOf("other", "plan", "untyped", "changed", "cancel")) {
+            val service = service()
+            val failure = when (case) {
+                "other" -> externalWriter("other")
+                "untyped" -> CodexServiceError.RpcFailure(RPCError(-32000, "active writer"))
+                "cancel" -> kotlinx.coroutines.CancellationException()
+                else -> externalWriter()
+            }
+            service.testRpcRequestHandler = { _, _ ->
+                if (case == "changed") service.sessionReady = false
+                throw failure
+            }
+            assertSame(failure, assertFails {
+                service.startTurnInternal("new", "hello",
+                    collaborationMode = CodexCollaborationModeKind.plan.takeIf { case == "plan" },
+                    enqueueExternal = { fail("Unexpected queue fallback") })
+            })
+        }
+    }
+
     private fun service(): CodexService {
         val type = Class.forName("sun.misc.Unsafe")
         val unsafe = type.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)

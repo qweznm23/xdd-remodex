@@ -1,14 +1,47 @@
-# 安装 Remodex 服务端（Linux / macOS）
+# 安装 Remodex 服务端（Windows / Linux / macOS）
 
 把服务端装在平时运行 Codex 的电脑上，Android 手机上安装同一 Release 的 APK。下面以手机和电脑连接同一个局域网为例。
 
 ## 准备电脑
 
-1. 从 [fix281 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix281) 下载 `xdd-remodex-server-0.1.7-ws-fix281.tar.gz`，解压到长期使用的目录。中继和桥接所需的 Node 依赖已包含在包里。
+1. 从 [fix282 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix282) 下载 `xdd-remodex-server-0.1.7-ws-fix282.tar.gz`，解压到长期使用的目录。中继和桥接所需的 Node 依赖已包含在包里。
 2. 安装适合电脑芯片的 [Node.js 24](https://nodejs.org/en/download)。用平时使用 Codex 的账户打开终端，运行 `node -v` 确认显示 v24，再运行 `codex` 确认能正常进入已登录的会话，然后退出 Codex。
-3. 查电脑的局域网 IPv4 地址。Linux 可以用 `ip -brief -4 address` 查看当前网卡，Mac 可以在「系统设置 → 网络 → 当前连接 → 详细信息 → TCP/IP」查看。下面所有 `192.168.1.20` 都换成这个地址。
+3. 查电脑的局域网 IPv4 地址。Windows 可用 PowerShell 的 `Get-NetIPConfiguration`，Linux 可以用 `ip -brief -4 address` 查看当前网卡，Mac 可以在「系统设置 → 网络 → 当前连接 → 详细信息 → TCP/IP」查看。下面所有 `192.168.1.20` 都换成这个地址。
 
-## 启动中继（两种系统相同）
+## Windows
+
+Windows 会话协同需要桥接和 Android 都更新到 fix282。已有部署先保留旧版本、原配置、工作目录、配对状态与授权数据。等桥接自己启动的任务结束后再替换并重启桥接，已有中继可继续运行。不要删除配对文件或强制结束 Codex Desktop。
+
+首次使用时，在运行 Codex Desktop 的同一 Windows 用户和登录会话下打开两个普通 PowerShell 窗口，都进入解压后的服务端目录。使用 Windows 原生 Node.js 和 Codex CLI。WSL 的进程、用户目录和桌面通信环境与原生 Windows 不同。
+
+在第一个窗口启动中继。已有中继就跳过这一步。
+
+```powershell
+$env:RELAY_BIND_HOST = "192.168.1.20"
+$env:PORT = "10004"
+node relay/server.js
+```
+
+在第二个窗口把中继改为手机能访问的实际地址和端口，然后启动桥接。示例关闭自动授权维护。
+
+```powershell
+$env:REMODEX_RELAY = "ws://192.168.1.20:10004/relay"
+$env:REMODEX_AUTH_SCHEDULE_ENABLED = "0"
+node phodex-bridge/bin/remodex.js run
+```
+
+保持窗口运行，按下方[手机配对步骤](#在手机上配对)连接。无需提前用 Remodex 启动 Codex。
+
+### Windows 会话写入权排查
+
+- 默认先用 [Codex 官方代理](https://github.com/openai/codex/blob/main/codex-rs/cli/src/app_server_proxy.rs)连接同一个 `CODEX_HOME` 下的控制套接字。`result=connected transport=shared-daemon` 表示已连接，关闭桥接仅关闭它自己的代理。看见 Desktop 进程不代表有可共享的控制套接字。可用 `codex app-server daemon version` 只读检查。
+- 缺少监听服务或旧 CLI 不支持代理时，桥接按原方式启动本地 app-server。显式设置的 `REMODEX_CODEX_ENDPOINT` 优先。仅需回退到旧的独立运行方式时，设置 `$env:REMODEX_WINDOWS_CODEX_MODE = "stdio"` 后重启桥接，恢复自动模式用 `Remove-Item Env:REMODEX_WINDOWS_CODEX_MODE`。
+- 如果 Desktop 持有写入权，桥接会优先通过 Desktop IPC 确认原会话并转发。可在 PowerShell 运行 `[IO.Directory]::EnumerateFiles('\\.\pipe\') | Where-Object { $_ -eq '\\.\pipe\codex-ipc' }` 只读检查管道。部分 [Windows Desktop 版本缺少这个管道](https://github.com/openai/codex/issues/62712)，重新打开原会话也不一定会创建它。
+- 如果看到 `active writer unresolved` 并伴随 `desktop_ipc_initialize` 和 `ENOENT` 或 `ECONNREFUSED`，核对两个进程使用同一用户、登录会话和 `CODEX_HOME`，且没有误设 `REMODEX_DESKTOP_IPC_SOCKET`。缺少桌面管道时，只要 Codex 原生队列可读，手机仍可查看历史并将普通消息放入该会话的队列。打开会话不会发送任何消息。
+- [Codex 原生队列](https://github.com/openai/codex/blob/main/codex-rs/ext/queue/src/service.rs)由加载原会话的进程在空闲时处理。跨进程发现可能需要约 10 秒，已有任务运行时还要等待它结束。排队期间请勿重复发送。队列沿用原会话配置，不支持切换计划模式、插入当前轮次、代替桌面审批或强制中断。如果一直排队，保持原会话打开，检查持有进程是否仍在运行以及是否有待确认操作。需要改为直接发送时，先确认历史和队列状态，撤回尚未执行的队列项，再等原进程正常释放会话。
+- 权限不足、连接超时或未知错误时不要反复启动服务。可保留脱敏后的错误码和阶段排查，不要分享会话标识、授权文件或配对码。
+
+## Linux 和 macOS 启动中继
 
 打开两个终端，**分别进入解压后含有 relay 和 phodex-bridge 的目录**。在第一个终端运行：
 
@@ -60,7 +93,7 @@ fix77 在手机「设置 → 组件」中提供「保持 Mac 唤醒」。远程�
 ## 已有部署和可选功能
 
 - 升级时，下载同一个 Release 的服务端包和 APK。先停止旧服务，把新包解压到新目录。沿用原运行账户、环境配置、配对状态路径和工作目录；使用包内默认路径的 Linux 用户应先将旧目录的 `.local` 保留到新目录。启动新服务并确认连接后，再安装新版 APK。
-- 桥接默认启动当前账户的 `codex app-server`。要连接已有 Codex 桌面服务，可在启动桥接前设置 `REMODEX_CODEX_ENDPOINT`。地址格式见包内 `ops/runtime.env.example`。
+- Windows 默认先检查是否可复用共享服务，Linux 和 macOS 默认启动当前账户的 `codex app-server`。要连接已有 Codex 桌面服务，可在启动桥接前设置 `REMODEX_CODEX_ENDPOINT`。地址格式见包内 `ops/runtime.env.example`。
 - Linux 的 systemd 自启模板位于 `ops/systemd/`。图片处理和账号管理所需的 Python 依赖列在 `phodex-bridge/requirements.txt`。授权管理调用 `/usr/bin/python3`。
 
 ### 从中继分发 Android 更新

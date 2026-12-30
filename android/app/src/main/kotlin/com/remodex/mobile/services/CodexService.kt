@@ -986,7 +986,11 @@ class CodexService(
             val context = com.remodex.mobile.core.model.LocalSendContext(
                 turn.composerText, turn.files, turn.skillMentions, turn.fileMentions, turn.collaborationMode)
             startTurnInternal(threadId, turn.text, turn.attachments, turn.skillMentions, turn.fileMentions,
-                turn.collaborationMode, turn.id, context, retry)
+                turn.collaborationMode, turn.id, context, retry) {
+                if (deviceId == null || deviceId != currentTrustedMacDeviceId.value) throw CodexServiceError.Disconnected
+                enqueueTurnDraft(threadId, turn.text, turn.attachments, turn.skillMentions, turn.fileMentions,
+                    turn.collaborationMode, deviceId, turn.id, turn.composerText, turn.files)
+            }
         }
 
     override suspend fun discardFailedSend(threadId: String, deviceId: String?, messageId: String): Boolean =

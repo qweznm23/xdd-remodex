@@ -33,6 +33,7 @@ internal suspend fun CodexService.startTurnInternal(
     localMessageId: String? = null,
     retryContext: com.remodex.mobile.core.model.LocalSendContext? = null,
     requireFailed: Boolean = false,
+    enqueueExternal: (suspend () -> Unit)? = null,
 ) {
     val generation = connectionGeneration
     if (!sessionReady) throw CodexServiceError.Disconnected
@@ -56,6 +57,21 @@ internal suspend fun CodexService.startTurnInternal(
             expectedGeneration = generation,
         )
     } catch (e: Exception) {
+        // Only the pre-send resume can select this path. A failed or timed-out
+        // turn/start may already have run and must never be submitted again.
+        if (enqueueExternal != null && e.hasExternalCodexQueue(targetThreadId) &&
+            collaborationMode != CodexCollaborationModeKind.plan && generation == connectionGeneration && sessionReady
+        ) {
+            try {
+                enqueueExternal()
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                failure.addSuppressed(e)
+                throw failure
+            }
+            return
+        }
         if (!shouldAllowProjectRebindWithoutResume(e)) throw e
     }
 

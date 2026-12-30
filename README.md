@@ -15,21 +15,23 @@ GitHub：[qweznm23/xdd-remodex](https://github.com/qweznm23/xdd-remodex)，公�
 
 ## 首次安装
 
-手机和电脑分别安装一个文件，最新发布包含服务端和 Android 客户端 fix281，两个文件都可从[fix281 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix281)下载。
+手机和电脑分别安装一个文件，最新发布包含服务端和 Android 客户端 fix282，两个文件都可从[fix282 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix282)下载。
 
 | 在哪里安装 | 下载 | 安装后做什么 |
 | --- | --- | --- |
-| 运行 Codex 的电脑（Linux / macOS） | [下载服务端压缩包](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix281/xdd-remodex-server-0.1.7-ws-fix281.tar.gz) | 解压，按[服务端安装指南](docs/server-install.md)启动中继和桥接，显示配对二维码 |
-| Android 手机（8.0 及以上） | [下载 Android APK](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix281/remodex-0.1.7-ws-fix281.apk) | 打开 APK 安装，按系统提示允许安装，选择「扫码配对」或「手动输入」中继地址和配对码 |
+| 运行 Codex 的电脑（Windows / Linux / macOS） | [下载服务端压缩包](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix282/xdd-remodex-server-0.1.7-ws-fix282.tar.gz) | 解压，按[服务端安装指南](docs/server-install.md)启动中继和桥接，显示配对二维码 |
+| Android 手机（8.0 及以上） | [下载 Android APK](https://github.com/qweznm23/xdd-remodex/releases/download/v0.1.7-ws-fix282/remodex-0.1.7-ws-fix282.apk) | 打开 APK 安装，按系统提示允许安装，选择「扫码配对」或「手动输入」中继地址和配对码 |
 
-两个系统使用同一个服务端包，包内安装说明在 `docs/server-install.md`。从 fix73 升级时请先保存 APK，再切换桥接和中继，最后覆盖安装手机应用。已有设备可以沿用原配对。[V2 升级与回退步骤](docs/v2-upgrade.md)
+三个系统使用同一个服务端包，包内安装说明在 `docs/server-install.md`。从 fix73 升级时请先保存 APK，再切换桥接和中继，最后覆盖安装手机应用。已有设备可以沿用原配对。[V2 升级与回退步骤](docs/v2-upgrade.md)
+
+Windows 用户请同时更新桥接和手机，保留现有配对和中继设置。用运行 Codex Desktop 的同一 Windows 用户启动，桥接自动尝试复用 Codex 服务。详见 [Windows 使用与排查](docs/server-install.md#windows)。
 
 **网络与端口**：按指南部署时，手机和电脑桥接都通过 WebSocket 连接中继。聊天、配对后的连接和重连共用一个 TCP 入口，无需放行 UDP。
 
 | TCP 端口 | 用途 | 谁需要访问 |
 | --- | --- | --- |
 | 10004 | WebSocket 中继、HTTP 健康检查和 App 更新 | 手机需要能访问电脑的这个端口 |
-| 19092 | Linux 启动器的二维码网页 | 仅电脑本机。macOS 指南直接在终端显示二维码 |
+| 19092 | Linux 启动器的二维码网页 | 仅电脑本机。Windows 和 macOS 指南直接在终端显示二维码 |
 | 19093 | 旧版下载地址兼容入口 | 仅原先使用此端口的部署按需启用，由同一中继进程监听 |
 | 19094 | 可选的文件传输服务 | 仅电脑本机，通过中继转发给手机 |
 
@@ -39,7 +41,7 @@ GitHub：[qweznm23/xdd-remodex](https://github.com/qweznm23/xdd-remodex)，公�
 从 Release 对应标签检出源码，并安装两个服务的 Node 依赖：
 
 ```bash
-git clone --branch v0.1.7-ws-fix281 https://github.com/qweznm23/xdd-remodex.git
+git clone --branch v0.1.7-ws-fix282 https://github.com/qweznm23/xdd-remodex.git
 cd xdd-remodex
 npm --prefix phodex-bridge ci --ignore-scripts
 npm --prefix relay ci --ignore-scripts
