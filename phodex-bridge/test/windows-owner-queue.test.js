@@ -13,9 +13,12 @@ const { setTimeout: wait } = require("node:timers/promises");
 if (process.env.REMODEX_TEST_CODEX_PROXY === "1")
   test(
     "Codex native queue crosses independent stdio servers with no Desktop pipe",
-    { timeout: 50000 },
+    { timeout: 100000 },
     async (t) => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), "rmx-q-"));
+      // Windows can keep a helper's inherited working directory locked
+      // after app-server exits. Keep it separate from our disposable home.
+      const cwd = process.platform === "win32" ? os.tmpdir() : home;
       const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEX_HOME: home };
       for (const key of ["SystemRoot", "TEMP", "TMP", "ComSpec", "PATHEXT", "SystemDrive", "WINDIR"])
         if (process.env[key]) env[key] = process.env[key];
@@ -48,18 +51,23 @@ if (process.env.REMODEX_TEST_CODEX_PROXY === "1")
       t.after(async () => {
         for (const p of kids) if (p.exitCode == null) p.stdin.end();
         await Promise.all(
-          kids.map((p) =>
-            p.exitCode != null ? null : Promise.race([once(p, "exit"), wait(2000).then(() => p.kill())]),
-          ),
+          kids.map(async (p) => {
+            if (p.exitCode != null || p.signalCode != null) return;
+            const timer = setTimeout(() => p.kill(), 5000);
+            try { await once(p, "exit"); } finally { clearTimeout(timer); }
+          }),
         );
         server.closeAllConnections();
         server.close();
-        fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+        await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 36, retryDelay: 100 });
       });
       fs.writeFileSync(
         path.join(home, "config.toml"),
         `model = "gpt-5.4"
 model_provider = "test"
+[features]
+daemon_auto_start = false
+shell_snapshot = false
 [model_providers.test]
 name = "Test"
 base_url = "http://127.0.0.1:${server.address().port}/v1"
@@ -69,7 +77,7 @@ stream_max_retries = 0
 `,
       );
       async function connect(name) {
-        const p = spawn("codex", ["app-server"], { env, cwd: home, stdio: ["pipe", "pipe", "inherit"] });
+        const p = spawn("codex", ["app-server"], { env, cwd, stdio: ["pipe", "pipe", "inherit"] });
         kids.push(p);
         const events = [],
           pending = new Map();
@@ -102,7 +110,7 @@ stream_max_retries = 0
       const owner = await connect("desktop_test");
       const {
         thread: { id: threadId },
-      } = await owner.rpc("thread/start", { cwd: home, approvalPolicy: "never", sandbox: "read-only" });
+      } = await owner.rpc("thread/start", { cwd, approvalPolicy: "never", sandbox: "read-only" });
       const input = (text) => [{ type: "text", text, text_elements: [] }];
       await owner.rpc("turn/start", { threadId, input: input("test one") });
       const completed = () =>
