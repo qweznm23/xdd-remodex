@@ -1,14 +1,30 @@
 // The CLI proxy is a byte tunnel to the existing daemon's AF_UNIX socket.
 // Desktop's named pipe speaks a different, length-prefixed IPC protocol.
+const fs = require("node:fs");
+const path = require("node:path");
+const { homedir } = require("node:os");
 const { Duplex } = require("node:stream");
 const { StringDecoder } = require("node:string_decoder");
 
-function fallbackReason(exitCode, stderr) {
+function fallbackReason(exitCode, stderr, env) {
   if (!Number.isInteger(exitCode) || exitCode === 0) return null;
   if (/unrecognized subcommand ['`"]proxy['`"]/i.test(stderr)) return "proxy_unsupported";
   if (!/failed to connect to socket at /i.test(stderr)) return null;
   // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND and WSAECONNREFUSED.
   if (/\(os error (?:2|3|10061)\)/.test(stderr)) return "daemon_absent";
+  // Windows AF_UNIX can also return WSAENETDOWN on a missing socket directory.
+  // A network error alone is never evidence that starting a writer is safe.
+  if (/\(os error 10050\)/.test(stderr)) {
+    const home = env.CODEX_HOME || path.join(env.USERPROFILE || homedir(), ".codex");
+    const endpoint = path.join(home, "app-server-control", "app-server-control.sock");
+    try {
+      if (!fs.lstatSync(endpoint, { throwIfNoEntry: false })) return "socket_absent_10050";
+    } catch (error) {
+      // Preserve access errors instead of treating them as missing files.
+      throw Object.assign(new Error("Unable to verify the Codex socket after WSAENETDOWN", { cause: error }),
+        { code: error.code });
+    }
+  }
   return null;
 }
 
@@ -57,7 +73,14 @@ function createWindowsCodexTransport({ env, spawnImpl, WebSocketImpl, fallback, 
   child.on("close", (code, signal) => {
     if (settled || stopped) return;
     stderr += decoder.end();
-    const reason = !opened && !signal && fallbackReason(code, stderr);
+    let reason;
+    try {
+      reason = !opened && !signal && fallbackReason(code, stderr, env);
+    } catch (error) {
+      error.suppressed = [new Error(stderr.trim(), {cause: interrupted})];
+      fail(error);
+      return;
+    }
     if (reason) {
       settled = true;
       clearTimeout(deadline);

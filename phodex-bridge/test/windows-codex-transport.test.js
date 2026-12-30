@@ -55,6 +55,25 @@ for (const reason of [
   });
 }
 
+test("Windows 10050 requires an independently verified absent control socket", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(),"rmx-"));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  const message = "failed to connect to socket at test (os error 10050)";
+  const missing = fakeLauncher(t, {CODEX_HOME:home});
+  const ready = once(missing.events, "ready");
+  missing.exit(message);
+  await ready;
+  assert.equal(missing.calls.length,2);
+  fs.mkdirSync(path.join(home, "app-server-control"));
+  fs.writeFileSync(path.join(home, "app-server-control", "app-server-control.sock"), "");
+  const existing = fakeLauncher(t, {CODEX_HOME:home});
+  const failed = once(existing.events,"failure");
+  existing.exit(message);
+  const [error] = await failed;
+  assert.match(error.cause.message,/10050/);
+  assert.equal(existing.calls.length,1);
+});
+
 test("Windows proxy refusal keeps the diagnostic and never starts a competing child", async t => {
   const {calls, events, exit} = fakeLauncher(t);
   const failure = once(events,"failure");
