@@ -4,7 +4,7 @@
 
 ## 准备电脑
 
-1. 从 [fix280 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix280) 下载 `xdd-remodex-server-0.1.7-ws-fix280.tar.gz`，解压到长期使用的目录。中继和桥接所需的 Node 依赖已包含在包里。
+1. 从 [fix281 发布页](https://github.com/qweznm23/xdd-remodex/releases/tag/v0.1.7-ws-fix281) 下载 `xdd-remodex-server-0.1.7-ws-fix281.tar.gz`，解压到长期使用的目录。中继和桥接所需的 Node 依赖已包含在包里。
 2. 安装适合电脑芯片的 [Node.js 24](https://nodejs.org/en/download)。用平时使用 Codex 的账户打开终端，运行 `node -v` 确认显示 v24，再运行 `codex` 确认能正常进入已登录的会话，然后退出 Codex。
 3. 查电脑的局域网 IPv4 地址。Linux 可以用 `ip -brief -4 address` 查看当前网卡，Mac 可以在「系统设置 → 网络 → 当前连接 → 详细信息 → TCP/IP」查看。下面所有 `192.168.1.20` 都换成这个地址。
 
@@ -42,7 +42,14 @@ REMODEX_AUTH_SCHEDULE_ENABLED=0 REMODEX_RELAY=ws://192.168.1.20:10004/relay node
 
 在 Mac 上验证账号切换与重启时，请按[真机验收步骤](macos-auth-restart-test.md)核对手机实际连接的 Codex。
 
-在 Android 手机上打开 **Remodex 的扫码配对**，扫描电脑上的二维码，连接后打开一个会话。使用期间保持这两个终端运行。局域网 IP 改变后，按新地址重新启动并扫码。
+## 在手机上配对
+
+保持两个终端运行。在 Android 上打开 Remodex，首次进入时选择配对方式，已有设备时从「我的设备」添加。
+
+- **扫码配对**。用手机扫描电脑显示的二维码。此入口使用 Google 扫码服务。
+- **手动输入**。在「中继地址」填写手机能访问的地址，例如 `192.168.1.20:10004` 或 `ws://192.168.1.20:10004/relay`。使用 TLS 的中继请填完整的 `wss://` 地址。在「配对码」填写这台电脑配对页或终端显示的有效短码，点「连接」。此入口不需要 Google 服务或相机。
+
+配对后打开会话确认可用。原电脑仅更换地址时可在连接设置里「覆盖中继地址」，再点「重新连接已配对电脑」。换电脑需要使用新电脑的配对信息。「检查中继」仅检查网络和中继服务，无法确认电脑桥接在线。
 
 ### 从 Android 管理 Mac 桥接
 

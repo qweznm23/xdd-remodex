@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 
 enum class RootPhase {
     Onboarding,
+    PairingChoice,
     PairingScan,
     PairingCode,
     Main,
@@ -78,7 +79,7 @@ class RootViewModel(
             return RootPhase.Onboarding
         }
         if (!hasRelayPairing()) {
-            return RootPhase.PairingScan
+            return RootPhase.PairingChoice
         }
         return RootPhase.Main
     }
@@ -97,7 +98,7 @@ class RootViewModel(
                 refreshAfter = false,
             )
         }
-        _phase.value = RootPhase.PairingScan
+        _phase.value = RootPhase.PairingChoice
     }
 
     fun notifyPairingSuccess() {
@@ -323,7 +324,7 @@ class RootViewModel(
                     val recoveryDecision = trustedReconnectFailureBudget.record(error)
                     if (recoveryDecision.shouldDropSavedRelaySession) {
                         sessionPersistence.clearRelaySession()
-                        _phase.value = RootPhase.PairingScan
+                        _phase.value = RootPhase.PairingChoice
                     }
                     _reconnectUiState.value =
                         RootReconnectUiState(
@@ -383,7 +384,7 @@ class RootViewModel(
                 val recoveryDecision = trustedReconnectFailureBudget.record(error)
                 if (recoveryDecision.shouldDropSavedRelaySession) {
                     sessionPersistence.clearRelaySession()
-                    _phase.value = RootPhase.PairingScan
+                    _phase.value = RootPhase.PairingChoice
                 }
                 _reconnectUiState.value =
                     RootReconnectUiState(

@@ -20,16 +20,16 @@ import com.composables.icons.lucide.R as LucideR
 fun OnboardingPrimaryButton(
     @StringRes labelRes: Int,
     onClick: () -> Unit,
-    showQrIcon: Boolean,
+    showPairingIcon: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
     ) {
-        if (showQrIcon) {
+        if (showPairingIcon) {
             Icon(
-                painter = painterResource(LucideR.drawable.lucide_ic_scan_qr_code),
+                painter = painterResource(LucideR.drawable.lucide_ic_plug),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
             )
@@ -37,7 +37,7 @@ fun OnboardingPrimaryButton(
         Text(
             text = stringResource(labelRes),
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            modifier = if (showQrIcon) Modifier.padding(start = 8.dp) else Modifier,
+            modifier = if (showPairingIcon) Modifier.padding(start = 8.dp) else Modifier,
         )
     }
 }

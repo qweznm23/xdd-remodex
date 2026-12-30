@@ -34,16 +34,19 @@ internal fun SettingsSummary(icon: Int?, label: String, value: String, detail: S
 }
 
 @Composable
-internal fun RelayAddressSetting(address: String, save: (String) -> Unit) {
+internal fun RelayAddressSetting(address: String, saved: String?, save: (String) -> Unit) {
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
     val title = stringResource(R.string.settings_local_relay_host_override_label)
     SettingsNavigationRow(title, address.ifBlank { stringResource(R.string.settings_address_default) }, { draft = address })
     draft?.let { value ->
+        val invalid = value.isNotBlank() && com.remodex.mobile.pairing.relayAddressOrNull(value, saved) == null
         RemodexAlertDialog(onDismissRequest = { draft = null }, title = { Text(title) },
             text = { OutlinedTextField(value = value, onValueChange = { draft = it }, singleLine = true,
                 modifier = Modifier.fillMaxWidth(), label = { Text(title) },
+                isError = invalid,
+                supportingText = { Text(stringResource(if (invalid) R.string.pair_relay_invalid else R.string.relay_override_hint)) },
                 placeholder = { Text(stringResource(R.string.settings_local_relay_host_override_placeholder)) }) },
-            confirmButton = { TextButton(onClick = { save(value.trim()); draft = null }) { Text(stringResource(R.string.auth_library_save)) } },
+            confirmButton = { TextButton(enabled = !invalid, onClick = { save(value.trim()); draft = null }) { Text(stringResource(R.string.auth_library_save)) } },
             dismissButton = { TextButton(onClick = { draft = null }) { Text(stringResource(android.R.string.cancel)) } })
     }
 }

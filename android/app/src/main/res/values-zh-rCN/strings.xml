@@ -357,8 +357,8 @@
     <string name="archived_chats_empty">暂无已归档会话。</string>
     <string name="settings_section_appearance">外观</string>
     <string name="settings_section_connection">连接</string>
-    <string name="settings_local_relay_host_override_label">本地中继主机地址覆盖</string>
-    <string name="settings_local_relay_host_override_placeholder">电脑的局域网 IP 或模拟器主机地址</string>
+    <string name="settings_local_relay_host_override_label">覆盖中继地址</string>
+    <string name="settings_local_relay_host_override_placeholder">主机、主机:端口或完整中继地址</string>
     <string name="settings_section_notifications">通知</string>
     <string name="settings_section_usage">用量与限额</string>
     <string name="settings_section_about">关于</string>
@@ -432,7 +432,7 @@
     <string name="settings_redeem_code">兑换码</string>
     <string name="settings_redeem_code_manual_refresh">兑换后，请在配置计费验证后返回此处重新连接。</string>
     <string name="settings_relay_health_title">中继健康状态</string>
-    <string name="settings_relay_health_refresh">刷新</string>
+    <string name="settings_relay_health_refresh">检查中继</string>
     <string name="settings_relay_health_unavailable">无法获取中继健康状态</string>
     <string name="settings_relay_health_ok">中继运行正常</string>
     <string name="settings_relay_health_failed">中继健康检查失败</string>
@@ -458,7 +458,7 @@
     <string name="my_devices_switch">切换</string>
     <string name="my_devices_scan_qr">扫描二维码</string>
     <string name="my_devices_scan_qr_code">扫描二维码</string>
-    <string name="my_devices_pair_code">使用配对码</string>
+    <string name="my_devices_pair_code">手动输入</string>
     <string name="my_devices_device_actions_cd">设备操作</string>
     <string name="my_devices_show_in_menu">在侧栏菜单中显示</string>
     <string name="my_devices_hide_from_menu">从侧栏菜单中隐藏</string>
@@ -509,7 +509,7 @@
     <string name="about_remodex_local_first_title">本地优先</string>
     <string name="about_remodex_local_first_body">Remodex 将 Android 与本地桥接服务配对，会话内容和状态保留在你自己的环境中。</string>
     <string name="about_remodex_pairing_title">配对</string>
-    <string name="about_remodex_pairing_body">扫描二维码，连接电脑上的桥接服务。</string>
+    <string name="about_remodex_pairing_body">扫描二维码，或输入中继地址和配对码连接电脑。</string>
     <string name="whats_new_title">更新日志</string>
     <string name="whats_new_intro">Remodex 0.1.7-ws-fix188 更新日志。</string>
     <string name="whats_new_added_title">新增</string>
@@ -542,14 +542,14 @@
     <string name="onboarding_install_bridge_title">安装桥接程序</string>
     <string name="onboarding_install_bridge_body">安全连接电脑与手机的轻量桥接程序。</string>
     <string name="onboarding_pairing_title">开始配对</string>
-    <string name="onboarding_pairing_body">在电脑上运行此命令，终端会显示二维码，然后使用手机扫描。</string>
+    <string name="onboarding_pairing_body">在电脑上运行此命令，然后扫描二维码，或手动输入中继地址和配对码。</string>
     <string name="onboarding_command_codex_cli">$ npm install -g @openai/codex@latest</string>
     <string name="onboarding_command_bridge">$ npm install -g remodex@latest</string>
     <string name="onboarding_command_pairing">$ remodex up</string>
     <string name="onboarding_cta_get_started">开始使用</string>
     <string name="onboarding_cta_set_up">设置</string>
     <string name="onboarding_cta_continue">继续</string>
-    <string name="onboarding_cta_scan_qr">扫描二维码</string>
+    <string name="onboarding_cta_pair">选择配对方式</string>
     <string name="onboarding_open_source">开源项目</string>
     <string name="onboarding_copy_command">复制命令</string>
     <string name="onboarding_github_repo_url">https://github.com/Emanuele-web04/remodex</string>
@@ -890,4 +890,21 @@
     <string name="usage_agy_limits_title">Antigravity 模型额度池</string>
     <string name="session_info_5h_left">5小时剩余</string>
     <string name="session_info_other_pool_fmt">%1$s：%2$s</string>
+    <string name="pair_relay_label">中继地址</string>
+    <string name="pair_relay_help">输入主机和端口，或完整的 ws://、wss:// 地址。</string>
+    <string name="pair_relay_default">留空将使用 %1$s</string>
+    <string name="pair_relay_invalid">请填写主机和端口，或完整的中继地址。</string>
+    <string name="pair_code_invalid">请输入电脑上显示的配对码。</string>
+    <string name="pair_code_expired">配对码已过期，请在电脑上重新生成。</string>
+    <string name="pair_code_unavailable">此中继找不到配对码。请核对地址和配对码，并确认电脑桥接已连接。</string>
+    <string name="pair_code_lookup">正在向中继查询配对码…</string>
+    <string name="relay_reconnect">重新连接已配对电脑</string>
+    <string name="relay_health_hint">检查中继只验证网络可达性。连接新电脑请使用配对码。</string>
+    <string name="relay_override_hint">留空恢复原地址。保存后点「重新连接已配对电脑」生效。</string>
+    <string name="pair_screen_title">配对电脑</string>
+    <string name="pair_scan">扫码配对</string>
+    <string name="pair_manual">手动输入</string>
+    <string name="pair_method_help">没有 Google 服务？选择「手动输入」，填写中继地址和电脑上显示的配对码。</string>
+    <string name="pair_relay_example">主机名或 IP:端口</string>
+    <string name="pair_code_hint">电脑上显示的配对码</string>
 </resources>

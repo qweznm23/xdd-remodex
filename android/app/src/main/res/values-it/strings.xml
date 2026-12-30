@@ -46,7 +46,7 @@
     <string name="onboarding_cta_get_started">Inizia</string>
     <string name="onboarding_cta_set_up">Configura</string>
     <string name="onboarding_cta_continue">Continua</string>
-    <string name="onboarding_cta_scan_qr">Scansiona QR</string>
+    <string name="onboarding_cta_pair">Scegli come abbinare</string>
     <string name="onboarding_open_source">Open source</string>
     <string name="onboarding_copy_command">Copia comando</string>
     <string name="scroll_latest_message">Vai al messaggio più recente</string>

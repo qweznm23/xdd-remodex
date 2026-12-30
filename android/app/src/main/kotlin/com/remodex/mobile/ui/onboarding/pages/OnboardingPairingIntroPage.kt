@@ -9,7 +9,7 @@ import com.remodex.mobile.R
 fun OnboardingPairingIntroPage(modifier: Modifier = Modifier) {
     OnboardingSetupStepPage(
         stepNumber = 3,
-        iconRes = LucideR.drawable.lucide_ic_scan_qr_code,
+        iconRes = LucideR.drawable.lucide_ic_plug,
         titleRes = R.string.onboarding_pairing_title,
         bodyRes = R.string.onboarding_pairing_body,
         commandRes = R.string.onboarding_command_pairing,

@@ -31,6 +31,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                 onFinish = viewModel::finishOnboarding,
                 modifier = pageModifier,
             )
+        RootPhase.PairingChoice,
         RootPhase.PairingScan,
         RootPhase.PairingCode,
         ->
@@ -38,7 +39,11 @@ fun RootScreen(modifier: Modifier = Modifier) {
                 repository = repository,
                 onBack = viewModel::closePairingScanner,
                 onPairingComplete = viewModel::notifyPairingSuccess,
-                openManualPairingInitially = phase == RootPhase.PairingCode,
+                initialMethod = when (phase) {
+                    RootPhase.PairingCode -> com.remodex.mobile.ui.onboarding.PairingMethod.Manual
+                    RootPhase.PairingScan -> com.remodex.mobile.ui.onboarding.PairingMethod.Scan
+                    else -> null
+                },
                 modifier = pageModifier,
             )
         RootPhase.Main -> androidx.compose.runtime.CompositionLocalProvider(

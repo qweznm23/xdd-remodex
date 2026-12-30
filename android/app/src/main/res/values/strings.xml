@@ -358,8 +358,8 @@
     <string name="archived_chats_empty">No archived threads.</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_connection">Connection</string>
-    <string name="settings_local_relay_host_override_label">Local relay host override</string>
-    <string name="settings_local_relay_host_override_placeholder">Computer LAN IP or emulator host</string>
+    <string name="settings_local_relay_host_override_label">Relay address override</string>
+    <string name="settings_local_relay_host_override_placeholder">Host, host:port or full relay address</string>
     <string name="settings_section_notifications">Notifications</string>
     <string name="settings_section_usage">Usage &amp; rate limits</string>
     <string name="settings_section_about">About</string>
@@ -433,7 +433,7 @@
     <string name="settings_redeem_code">Redeem Code</string>
     <string name="settings_redeem_code_manual_refresh">After redeeming, return here and reconnect once billing verification is configured.</string>
     <string name="settings_relay_health_title">Relay health</string>
-    <string name="settings_relay_health_refresh">Refresh</string>
+    <string name="settings_relay_health_refresh">Check relay</string>
     <string name="settings_relay_health_unavailable">Relay health unavailable</string>
     <string name="settings_relay_health_ok">Relay is healthy</string>
     <string name="settings_relay_health_failed">Relay health check failed</string>
@@ -459,7 +459,7 @@
     <string name="my_devices_switch">Switch</string>
     <string name="my_devices_scan_qr">Scan QR</string>
     <string name="my_devices_scan_qr_code">Scan QR Code</string>
-    <string name="my_devices_pair_code">Pair with Code</string>
+    <string name="my_devices_pair_code">Manual input</string>
     <string name="my_devices_device_actions_cd">Device actions</string>
     <string name="my_devices_show_in_menu">Show in sidebar menu</string>
     <string name="my_devices_hide_from_menu">Hide from sidebar menu</string>
@@ -510,7 +510,7 @@
     <string name="about_remodex_local_first_title">Local-first</string>
     <string name="about_remodex_local_first_body">Remodex keeps Android paired to your local bridge. Chat content and status stay inside your setup.</string>
     <string name="about_remodex_pairing_title">Pairing</string>
-    <string name="about_remodex_pairing_body">Use the QR flow to connect to the bridge on your computer.</string>
+    <string name="about_remodex_pairing_body">Scan a QR code or enter the relay address and pairing code.</string>
     <string name="whats_new_title">What\'s new</string>
     <string name="whats_new_intro">Remodex 0.1.7-ws-fix188 changelog.</string>
     <string name="whats_new_added_title">Added</string>
@@ -543,14 +543,14 @@
     <string name="onboarding_install_bridge_title">Install the Bridge</string>
     <string name="onboarding_install_bridge_body">A lightweight relay that securely connects your Mac to your phone.</string>
     <string name="onboarding_pairing_title">Start Pairing</string>
-    <string name="onboarding_pairing_body">Run this on your Mac. A QR code will appear in your terminal — scan it next.</string>
+    <string name="onboarding_pairing_body">Run this command on your computer. Scan the QR code or enter the relay address and pairing code.</string>
     <string name="onboarding_command_codex_cli">$ npm install -g @openai/codex@latest</string>
     <string name="onboarding_command_bridge">$ npm install -g remodex@latest</string>
     <string name="onboarding_command_pairing">$ remodex up</string>
     <string name="onboarding_cta_get_started">Get Started</string>
     <string name="onboarding_cta_set_up">Set Up</string>
     <string name="onboarding_cta_continue">Continue</string>
-    <string name="onboarding_cta_scan_qr">Scan QR Code</string>
+    <string name="onboarding_cta_pair">Choose pairing method</string>
     <string name="onboarding_open_source">Open source</string>
     <string name="onboarding_copy_command">Copy command</string>
     <string name="onboarding_github_repo_url">https://github.com/Emanuele-web04/remodex</string>
@@ -891,4 +891,21 @@
     <string name="usage_agy_limits_title">Antigravity model pools</string>
     <string name="session_info_5h_left">5h left</string>
     <string name="session_info_other_pool_fmt">%1$s: %2$s</string>
+    <string name="pair_relay_label">Relay address</string>
+    <string name="pair_relay_help">Enter host:port or a full ws:// or wss:// address.</string>
+    <string name="pair_relay_default">Leave blank to use %1$s</string>
+    <string name="pair_relay_invalid">Enter a host and port or a full relay address.</string>
+    <string name="pair_code_invalid">Enter the pairing code shown on your computer.</string>
+    <string name="pair_code_expired">The pairing code expired. Generate a new one on the computer.</string>
+    <string name="pair_code_unavailable">Code not found on this relay. Check the address, code and computer bridge.</string>
+    <string name="pair_code_lookup">Looking up the code on the relay…</string>
+    <string name="relay_reconnect">Reconnect paired computer</string>
+    <string name="relay_health_hint">A health check only tests relay reachability. Use a pairing code for a new computer.</string>
+    <string name="relay_override_hint">Clear to restore the original address. Reconnect after saving.</string>
+    <string name="pair_screen_title">Pair computer</string>
+    <string name="pair_scan">Scan QR</string>
+    <string name="pair_manual">Enter manually</string>
+    <string name="pair_method_help">No Google Play services? Choose Enter manually and enter the relay address and the code shown on your computer.</string>
+    <string name="pair_relay_example">Host or IP:port</string>
+    <string name="pair_code_hint">Code from your computer</string>
 </resources>

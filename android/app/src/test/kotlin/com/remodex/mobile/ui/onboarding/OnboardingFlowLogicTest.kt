@@ -28,13 +28,13 @@ class OnboardingFlowLogicTest {
         assertEquals(R.string.onboarding_cta_set_up, OnboardingFlowLogic.ctaLabelRes(1))
         assertEquals(R.string.onboarding_cta_continue, OnboardingFlowLogic.ctaLabelRes(2))
         assertEquals(R.string.onboarding_cta_continue, OnboardingFlowLogic.ctaLabelRes(3))
-        assertEquals(R.string.onboarding_cta_scan_qr, OnboardingFlowLogic.ctaLabelRes(4))
+        assertEquals(R.string.onboarding_cta_pair, OnboardingFlowLogic.ctaLabelRes(4))
     }
 
     @Test
-    fun `qr icon only on final page cta`() {
-        assertFalse(OnboardingFlowLogic.showQrIconOnCta(0))
-        assertFalse(OnboardingFlowLogic.showQrIconOnCta(3))
-        assertTrue(OnboardingFlowLogic.showQrIconOnCta(4))
+    fun `pairing icon only on final page cta`() {
+        assertFalse(OnboardingFlowLogic.showPairingIconOnCta(0))
+        assertFalse(OnboardingFlowLogic.showPairingIconOnCta(3))
+        assertTrue(OnboardingFlowLogic.showPairingIconOnCta(4))
     }
 }

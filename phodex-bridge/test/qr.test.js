@@ -41,11 +41,24 @@ test("printQR prints the short pairing code without the full pairing JSON by def
   });
 
   const output = logs.join("\n");
+  assert.match(output, /Manual input/);
+  assert.ok(output.includes("Relay: ws://127.0.0.1:9000/relay"));
   assert.match(output, /ABCDEFGHJK/);
   assert.doesNotMatch(output, /RMX1:/);
   assert.match(output, /Session ID: session-/);
   assert.doesNotMatch(output, /session-sensitive-long-value/);
   assert.doesNotMatch(output, /Pairing JSON/);
+});
+
+test("manual pairing instructions omit URL credentials, query and session paths", () => {
+  for (const relay of ["wss://user:private@example.org/relay?token=private", "ws://example.org/relay/private"]) {
+    const output = captureConsoleLog(() => printQR({
+      pairingPayload: { relay, expiresAt: 1_900_000_000_000 },
+      pairingCode: "ABCDEFGHJK",
+    })).join("\n");
+    assert.doesNotMatch(output, /private/);
+    assert.match(output, /Pairing code:/);
+  }
 });
 
 test("printQR refuses to print raw pairing JSON even for debug workflows", () => {

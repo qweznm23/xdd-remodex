@@ -22,9 +22,9 @@ object OnboardingFlowLogic {
         when (pageIndex) {
             0 -> R.string.onboarding_cta_get_started
             1 -> R.string.onboarding_cta_set_up
-            ONBOARDING_PAGE_COUNT - 1 -> R.string.onboarding_cta_scan_qr
+            ONBOARDING_PAGE_COUNT - 1 -> R.string.onboarding_cta_pair
             else -> R.string.onboarding_cta_continue
         }
 
-    fun showQrIconOnCta(pageIndex: Int): Boolean = pageIndex == ONBOARDING_PAGE_COUNT - 1
+    fun showPairingIconOnCta(pageIndex: Int): Boolean = pageIndex == ONBOARDING_PAGE_COUNT - 1
 }

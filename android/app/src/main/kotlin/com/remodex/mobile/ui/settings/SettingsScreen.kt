@@ -1,6 +1,8 @@
 package com.remodex.mobile.ui.settings
 
 import com.remodex.mobile.ui.theme.RemodexPageStack
+import com.remodex.mobile.ui.home.RootReconnectUiState
+import com.remodex.mobile.pairing.relayAddressOrNull
 import com.remodex.mobile.ui.theme.LocalSheetClose
 import com.remodex.mobile.ui.theme.conversationColors
 import com.remodex.mobile.ui.theme.RemodexModalBottomSheet
@@ -109,6 +111,9 @@ internal fun rememberSettingsProfiles(repository: CodexRepository): AuthProfiles
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
+    reconnectUiState: RootReconnectUiState,
+    onReconnectSavedPairing: () -> Unit,
+    onOpenPairingCode: () -> Unit,
     repository: CodexRepository,
     onNavigateBack: () -> Unit,
     onNavigateToAbout: () -> Unit,
@@ -121,7 +126,7 @@ internal fun SettingsScreen(
     val mode = com.remodex.mobile.ui.theme.LocalAppPalette.current.mode
     val colors = remember(base, mode) { settingsColorScheme(base, mode) }
     MaterialTheme(colorScheme = colors) {
-        SettingsContent(repository, onNavigateBack, onNavigateToAbout, onNavigateToWhatsNew, onNavigateToTesterHq, modifier, authProfiles)
+        SettingsContent(repository, reconnectUiState, onReconnectSavedPairing, onOpenPairingCode, onNavigateBack, onNavigateToAbout, onNavigateToWhatsNew, onNavigateToTesterHq, modifier, authProfiles)
     }
 }
 
@@ -129,6 +134,9 @@ internal fun SettingsScreen(
 @Composable
 private fun SettingsContent(
     repository: CodexRepository,
+    reconnectUiState: RootReconnectUiState,
+    onReconnectSavedPairing: () -> Unit,
+    onOpenPairingCode: () -> Unit,
     onNavigateBack: () -> Unit,
     onNavigateToAbout: () -> Unit,
     onNavigateToWhatsNew: () -> Unit,
@@ -162,7 +170,7 @@ private fun SettingsContent(
     var languagePreference by remember { mutableStateOf(LanguagePreferences.read(context)) }
     var themePreference by remember { mutableStateOf(ThemePreferences.read(context)) }
     var userBubbleColor by remember { mutableStateOf(UserBubblePreferences.read(context)) }
-    var localRelayHostOverride by remember { mutableStateOf(AppContainer.sessionPersistence.loadLocalRelayHostOverride().orEmpty()) }
+    var localRelayHostOverride by remember(deviceId) { mutableStateOf(AppContainer.sessionPersistence.loadLocalRelayHostOverride().orEmpty()) }
     LaunchedEffect(page, deviceId, ready, localRelayHostOverride) {
         if (page == SettingsPage.HOME) AppContainer.appUpdates.checkOnSettingsEntry()
     }
@@ -455,15 +463,39 @@ private fun SettingsContent(
                         SettingsPage.PETS -> SettingsGroup { SettingsPetCompanionSection(repository, AppContainer.petCompanionStore) }
                         SettingsPage.SUBSCRIPTION -> SettingsGroup { SettingsSubscriptionSection(AppContainer.subscriptionService) }
                         SettingsPage.CONNECTION -> {
-                            SettingsSummary(LucideR.drawable.lucide_ic_plug, stringResource(R.string.settings_current_connection),
-                                connectionStatusLabel(conn))
+                            val saved = remember(deviceId, ready) { AppContainer.sessionPersistence.loadRelaySnapshot() }
+                            val hasPairing = !saved.relaySessionId.isNullOrBlank() && !saved.relayUrl.isNullOrBlank()
+                            val route = relayAddressOrNull(localRelayHostOverride, saved.relayUrl)
+                            SettingsSummary(
+                                LucideR.drawable.lucide_ic_plug, stringResource(R.string.settings_current_connection),
+                                connectionStatusLabel(conn),
+                                detail = if (!ready) reconnectUiState.lastErrorMessage else null,
+                                actions = {
+                                    if (hasPairing) {
+                                        androidx.compose.material3.FilledTonalButton(
+                                            onClick = onReconnectSavedPairing,
+                                            enabled = route != null && !reconnectUiState.isAttempting && conn !is ConnectionState.Connecting,
+                                        ) {
+                                            Text(stringResource(if (reconnectUiState.isAttempting) R.string.qr_connecting else R.string.relay_reconnect))
+                                        }
+                                    }
+                                    TextButton(onClick = onOpenPairingCode, enabled = !reconnectUiState.isAttempting) {
+                                        Text(stringResource(R.string.my_devices_pair_code))
+                                    }
+                                },
+                            )
                             SettingsGroup {
-                                RelayAddressSetting(localRelayHostOverride) { address ->
+                                RelayAddressSetting(localRelayHostOverride, saved.relayUrl) { address ->
                                     AppContainer.sessionPersistence.saveLocalRelayHostOverride(address)
                                     localRelayHostOverride = address
                                 }
                             }
-                            SettingsGroup { SettingsRelayHealthSection(AppContainer.relayHealthClient, localRelayHostOverride) }
+                            SettingsGroup {
+                                Text(stringResource(R.string.relay_health_hint), style = MaterialTheme.typography.bodySmall)
+                                androidx.compose.runtime.key(deviceId, route) {
+                                    SettingsRelayHealthSection(AppContainer.relayHealthClient, localRelayHostOverride)
+                                }
+                            }
                         }
                         SettingsPage.ACCOUNT -> {
                             AccountProviderSegmentedBar(

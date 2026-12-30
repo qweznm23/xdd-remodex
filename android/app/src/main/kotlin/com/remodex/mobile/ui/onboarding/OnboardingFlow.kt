@@ -77,7 +77,7 @@ fun OnboardingFlow(
             Spacer(modifier = Modifier.height(16.dp))
             OnboardingPrimaryButton(
                 labelRes = OnboardingFlowLogic.ctaLabelRes(currentPage),
-                showQrIcon = OnboardingFlowLogic.showQrIconOnCta(currentPage),
+                showPairingIcon = OnboardingFlowLogic.showPairingIconOnCta(currentPage),
                 onClick = {
                     when (OnboardingFlowLogic.primaryActionForPage(currentPage)) {
                         OnboardingPrimaryAction.Advance -> {

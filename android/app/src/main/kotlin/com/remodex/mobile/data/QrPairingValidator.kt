@@ -60,6 +60,9 @@ sealed class QrPairingValidationResult {
 
     data class ScanError(
         val message: String,
+        val httpStatus: Int? = null,
+        val code: String? = null,
+        val cause: Throwable? = null,
     ) : QrPairingValidationResult()
 
     data class BridgeUpdateRequired(
@@ -160,7 +163,7 @@ suspend fun resolvePairingCode(
         val endpoint =
             pairingCodeResolveRoute(relayUrl)
                 ?: return@withContext QrPairingValidationResult.ScanError(
-                    "Pairing code resolver is unavailable. Scan the QR once, then try code pairing again.",
+                    "Enter a valid relay address to look up this pairing code.",
                 )
         val body =
             pairingJson
@@ -172,33 +175,27 @@ suspend fun resolvePairingCode(
                 .post(body)
                 .build()
 
-        runCatching {
-            httpClient.newCall(request).execute().use { response ->
+        // A short code belongs to one relay. Never send it to a redirect target.
+        val lookup = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        try {
+            lookup.newCall(request).execute().use { response ->
                 val responseBody = response.body?.string().orEmpty()
-                val decoded =
-                    runCatching {
-                        pairingJson.decodeFromString<PairingCodeResolveResponse>(responseBody)
-                    }.getOrNull()
-
-                if (!response.isSuccessful || decoded?.ok != true) {
-                    if (decoded?.code == "pairing_code_expired") {
-                        return@withContext QrPairingValidationResult.ScanError(
-                            "This pairing code has expired. Generate a new one from the desktop bridge.",
-                        )
-                    }
-                    if (decoded?.code == "pairing_code_unavailable") {
-                        return@withContext QrPairingValidationResult.ScanError(
-                            "That pairing code is not available right now. Make sure your desktop bridge is running and try again.",
-                        )
-                    }
-                    if (response.code == 404) {
-                        return@withContext QrPairingValidationResult.ScanError(
-                            "This relay does not support pairing codes yet. Scan the QR code instead.",
-                        )
-                    }
+                val decoded = try {
+                    pairingJson.decodeFromString<PairingCodeResolveResponse>(responseBody)
+                } catch (error: kotlinx.serialization.SerializationException) {
                     return@withContext QrPairingValidationResult.ScanError(
-                        decoded?.error ?: "Pairing code unavailable. Generate a fresh code from your desktop.",
+                        "Unexpected pairing response (HTTP ${response.code}). Check the relay address.",
+                        httpStatus = response.code, cause = error,
                     )
+                }
+
+                if (!response.isSuccessful || !decoded.ok) {
+                    val message = when (decoded.code) {
+                        "pairing_code_expired" -> "This pairing code has expired. Generate a new one on the computer."
+                        "pairing_code_unavailable" -> "Check the relay address, code and desktop bridge."
+                        else -> decoded.error ?: "Pairing request failed (HTTP ${response.code})."
+                    }
+                    return@withContext QrPairingValidationResult.ScanError(message, response.code, decoded.code)
                 }
 
                 val version = decoded.v
@@ -252,10 +249,8 @@ suspend fun resolvePairingCode(
                     ),
                 )
             }
-        }.getOrElse { error ->
-            QrPairingValidationResult.ScanError(
-                error.message ?: "Could not reach the relay for this pairing code. Try again or scan the QR code.",
-            )
+        } catch (error: java.io.IOException) {
+            QrPairingValidationResult.ScanError(error.message ?: "Could not reach the relay.", cause = error)
         }
     }
 

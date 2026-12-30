@@ -1,16 +1,20 @@
 package com.remodex.mobile.ui.onboarding
 
 import com.remodex.mobile.ui.theme.conversationColors
-import com.remodex.mobile.ui.theme.RemodexAlertDialog
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +28,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,9 +41,7 @@ import com.remodex.mobile.AppContainer
 import com.remodex.mobile.R
 import com.remodex.mobile.core.config.AppEnvironment
 import com.remodex.mobile.core.model.CodexPairingQRPayload
-import com.remodex.mobile.core.model.CodexTrustedMacRegistry
-import com.remodex.mobile.core.security.CodexSecureKeys
-import com.remodex.mobile.core.transport.validateRelayUrl
+import com.remodex.mobile.pairing.relayAddressOrNull
 import com.remodex.mobile.data.CodexRepository
 import com.remodex.mobile.data.QrPairingValidationResult
 import com.remodex.mobile.data.resolvePairingCode
@@ -52,12 +53,26 @@ import com.remodex.mobile.ui.home.BridgeUpdateSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+internal enum class PairingMethod { Scan, Manual }
+
 @Composable
-fun QrScannerScreen(
+private fun suggestedPairingRelay(): String? {
+    val context = LocalContext.current
+    return remember {
+        val store = AppContainer.sessionPersistence
+        val saved = store.loadRelaySnapshot().relayUrl ?: AppEnvironment.relayBaseURL(context)
+        relayAddressOrNull(store.loadLocalRelayHostOverride().orEmpty(), saved)
+            ?.let { relayAddressOrNull(it) }
+    }
+}
+
+@Composable
+internal fun QrScannerScreen(
     repository: CodexRepository,
     onBack: () -> Unit,
     onPairingComplete: () -> Unit,
-    openManualPairingInitially: Boolean = false,
+    initialMethod: PairingMethod? = null,
+    suggestedRelay: String? = suggestedPairingRelay(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -72,15 +87,10 @@ fun QrScannerScreen(
     var scanEnabled by remember { mutableStateOf(true) }
     var pendingPayload by remember { mutableStateOf<CodexPairingQRPayload?>(null) }
     var scannerResetNonce by remember { mutableStateOf(0) }
-    var manualPairingDialogVisible by remember { mutableStateOf(false) }
+    var method by rememberSaveable(initialMethod) { mutableStateOf(initialMethod) }
     var manualPairingText by remember { mutableStateOf("") }
 
-    LaunchedEffect(openManualPairingInitially) {
-        if (openManualPairingInitially) {
-            manualPairingDialogVisible = true
-        }
-    }
-
+    var manualAddress by rememberSaveable { mutableStateOf("") }
     fun resetScanner() {
         pendingPayload = null
         scanEnabled = true
@@ -94,10 +104,11 @@ fun QrScannerScreen(
     }
 
     fun runConnect(payload: CodexPairingQRPayload) {
+        if (connecting) return
+        connecting = true
         scope.launch {
-            connecting = true
             errorMessage = null
-            statusMessage = context.getString(R.string.qr_scanner_valid)
+            statusMessage = context.getString(R.string.qr_connecting)
             try {
                 applyQrPayloadAndConnect(
                     repository = repository,
@@ -107,11 +118,15 @@ fun QrScannerScreen(
                     relayHostOverride = "",
                     tokenOverride = "",
                 )
-                runCatching {
+                try {
                     AppContainer.betaEngagementRepository.recordMissionEvent(
                         eventType = "qr_pairing_completed",
                         screen = "qr_pairing",
                     )
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (eventError: Exception) {
+                    android.util.Log.w("RemodexPairing", "Could not record pairing event", eventError)
                 }
                 onPairingComplete()
             } catch (cancel: CancellationException) {
@@ -133,16 +148,19 @@ fun QrScannerScreen(
             is QrPairingValidationResult.Success -> {
                 pendingPayload = result.payload
                 scanEnabled = false
-                manualPairingDialogVisible = false
                 runConnect(result.payload)
             }
             is QrPairingValidationResult.ShortCode -> {
-                scanEnabled = false
-                errorMessage = "Use Enter pairing code for the short code from your desktop."
+                manualPairingText = result.code
+                method = PairingMethod.Manual
             }
             is QrPairingValidationResult.ScanError -> {
                 scanEnabled = false
-                errorMessage = result.message
+                errorMessage = when (result.code) {
+                    "pairing_code_expired" -> context.getString(R.string.pair_code_expired)
+                    "pairing_code_unavailable" -> context.getString(R.string.pair_code_unavailable)
+                    else -> result.message
+                }
             }
             is QrPairingValidationResult.BridgeUpdateRequired -> {
                 scanEnabled = false
@@ -155,102 +173,117 @@ fun QrScannerScreen(
     }
 
     fun submitManualPairing() {
-        scope.launch {
-            val manualInput = parseManualPairingInput(manualPairingText)
-            val raw = manualInput.codeOrPayload
-            if (raw.isEmpty()) {
-                errorMessage = "Enter the pairing code from your desktop."
-                return@launch
-            }
-            errorMessage = null
-            statusMessage = "Resolving pairing code"
-            connecting = true
-            try {
-                when (val directResult = validatePairingQrCode(raw)) {
-                    is QrPairingValidationResult.Success -> {
-                        connecting = false
-                        handlePairingResult(directResult)
-                    }
-                    is QrPairingValidationResult.BridgeUpdateRequired -> {
-                        connecting = false
-                        handlePairingResult(directResult)
-                    }
-                    is QrPairingValidationResult.ShortCode -> {
-                        val resolved = resolveManualPairingCode(context, directResult.code)
+        if (connecting) return
+        val input = parseManualPairingInput(manualPairingText)
+        val result = validatePairingQrCode(input.codeOrPayload)
+        val route = manualPairingRoute(manualAddress, input, suggestedRelay)
+        if (manualAddress.isNotBlank() && route == null) {
+            errorMessage = context.getString(R.string.pair_relay_invalid)
+            return
+        }
+        errorMessage = null
+        when (result) {
+            is QrPairingValidationResult.ShortCode -> {
+                if (route == null) {
+                    errorMessage = context.getString(R.string.pair_relay_invalid)
+                    return
+                }
+                connecting = true
+                statusMessage = context.getString(R.string.pair_code_lookup)
+                scope.launch {
+                    try {
+                        val resolved = resolvePairingCode(AppContainer.httpCallClient, route, result.code)
                         connecting = false
                         handlePairingResult(resolved)
-                    }
-                    is QrPairingValidationResult.ScanError -> {
-                        val resolved = resolveManualPairingCode(context, raw, manualInput.relayUrl)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
                         connecting = false
-                        handlePairingResult(resolved)
+                        errorMessage = error.message ?: error.javaClass.simpleName
                     }
                 }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (e: Exception) {
-                connecting = false
-                errorMessage = e.message ?: e::class.simpleName
             }
+            is QrPairingValidationResult.Success -> {
+                // Full JSON and RMX1 payloads carry their own route unless explicitly overridden.
+                val payload = if (manualAddress.isBlank()) result.payload else result.payload.copy(relay = requireNotNull(route))
+                handlePairingResult(QrPairingValidationResult.Success(payload))
+            }
+            is QrPairingValidationResult.ScanError -> {
+                errorMessage = if (input.codeOrPayload.startsWith("{") || input.codeOrPayload.startsWith("RMX1:"))
+                    result.message else context.getString(R.string.pair_code_invalid)
+            }
+            is QrPairingValidationResult.BridgeUpdateRequired -> handlePairingResult(result)
         }
     }
+
+    fun select(next: PairingMethod?) {
+        resetScanner()
+        method = next
+    }
+    fun back() {
+        if (connecting) return
+        if (method != null && method != initialMethod) select(null) else onBack()
+    }
+    BackHandler { back() }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.conversationColors().reading,
-        topBar = { RemodexPageHeader(stringResource(R.string.qr_scanner_title), onBack) },
+        topBar = { RemodexPageHeader(stringResource(R.string.pair_screen_title), ::back) },
     ) { insets ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(insets)
+            modifier = Modifier.fillMaxSize().padding(insets).imePadding()
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.conversationColors().dialog,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Column {
-                    if (scanEnabled && pendingPayload == null && !manualPairingDialogVisible) {
+            PairingMethodPicker(method, enabled = !connecting, onSelect = ::select)
+            when (method) {
+                PairingMethod.Manual -> ManualPairingForm(
+                    address = manualAddress,
+                    code = manualPairingText,
+                    suggestedRelay = suggestedRelay,
+                    enabled = !connecting,
+                    onAddressChange = { manualAddress = it; errorMessage = null },
+                    onCodeChange = { manualPairingText = it; errorMessage = null },
+                    onSubmit = ::submitManualPairing,
+                )
+                PairingMethod.Scan -> if (scanEnabled && pendingPayload == null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.conversationColors().dialog,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
                         key(scannerResetNonce) {
                             PairingQrScanner(
                                 modifier = Modifier.fillMaxWidth(),
                                 onDecodedPayload = { raw ->
-                                    errorMessage = null
-                                    handlePairingResult(validatePairingQrCode(raw))
+                                    if (method == PairingMethod.Scan && !connecting) {
+                                        errorMessage = null
+                                        handlePairingResult(validatePairingQrCode(raw))
+                                    }
                                 },
                             )
                         }
                     }
-                    if (connecting) {
-                        Row(
-                            Modifier.padding(20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            Text(statusMessage ?: stringResource(R.string.qr_connecting))
-                        }
-                    }
-                    errorMessage?.let { error ->
-                        Column(Modifier.padding(20.dp)) {
-                            Text(error, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = ::resetScanner, enabled = !connecting) {
-                                Text(stringResource(R.string.qr_scan_again))
-                            }
-                        }
+                }
+                null -> Text(stringResource(R.string.pair_method_help), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (connecting) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text(statusMessage ?: stringResource(R.string.qr_connecting))
+                }
+            }
+            errorMessage?.let { error ->
+                Text(error, color = MaterialTheme.colorScheme.error)
+                if (method == PairingMethod.Scan) {
+                    TextButton(onClick = ::resetScanner, enabled = !connecting) {
+                        Text(stringResource(R.string.qr_scan_again))
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            androidx.compose.material3.FilledTonalButton(
-                onClick = { manualPairingDialogVisible = true },
-                enabled = !connecting,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.pairing_enter_code)) }
-
         }
     }
 
@@ -270,163 +303,63 @@ fun QrScannerScreen(
             resetScanner()
         },
         onScanNewQr = {
-            bridgeUpdateVisible = false
-            bridgeUpdateCommand = null
-            resetScanner()
+            select(PairingMethod.Scan)
         },
     )
 
-    if (manualPairingDialogVisible) {
-        RemodexAlertDialog(
-            onDismissRequest = { if (!connecting) manualPairingDialogVisible = false },
-            title = { Text(stringResource(R.string.pairing_manual)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = manualPairingText,
-                        onValueChange = { manualPairingText = it },
-                        label = { Text(stringResource(R.string.pairing_code_label)) },
-                        placeholder = { Text("ABCDEFGHJK") },
-                        singleLine = false,
-                        minLines = 2,
-                        enabled = !connecting,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = ::submitManualPairing,
-                    enabled = !connecting,
-                ) {
-                    Text(stringResource(R.string.pairing_connect))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { manualPairingDialogVisible = false },
-                    enabled = !connecting,
-                ) {
-                    Text(stringResource(R.string.git_branch_create_cancel))
-                }
-            },
-        )
-    }
 }
 
-private data class ManualPairingInput(
-    val codeOrPayload: String,
-    val relayUrl: String?,
-)
-
-private val manualPairingRelayUrlRegex = Regex("""(?i)\b(?:wss?|https?)://[^\s,;)"']+""")
-private val manualPairingCodeLabelRegex =
-    Regex("""(?im)^\s*(?:pairing\s+)?code\s*[:=]\s*([A-Za-z0-9._:-]+)\s*$""")
-private val manualPairingShortCodeRegex = Regex("""\b[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8,12}\b""")
-private val manualPairingTokenRegex = Regex("""[A-Za-z0-9._:-]{4,256}""")
-
-private fun parseManualPairingInput(rawText: String): ManualPairingInput {
-    val trimmed = rawText.trim()
-    if (trimmed.isEmpty()) return ManualPairingInput(codeOrPayload = "", relayUrl = null)
-
-    val relayUrl = extractManualRelayUrl(trimmed)
-    if (trimmed.startsWith("{")) {
-        return ManualPairingInput(codeOrPayload = trimmed, relayUrl = relayUrl)
-    }
-
-    val labeledCode = manualPairingCodeLabelRegex.find(trimmed)?.groups?.get(1)?.value
-    if (!labeledCode.isNullOrBlank()) {
-        return ManualPairingInput(codeOrPayload = labeledCode.trim(), relayUrl = relayUrl)
-    }
-
-    val textWithoutRelay =
-        relayUrl?.let { trimmed.replace(it, " ") } ?: trimmed
-    val shortCode = manualPairingShortCodeRegex.find(textWithoutRelay.uppercase())?.value
-    if (!shortCode.isNullOrBlank()) {
-        return ManualPairingInput(codeOrPayload = shortCode, relayUrl = relayUrl)
-    }
-
-    val token =
-        manualPairingTokenRegex
-            .findAll(textWithoutRelay)
-            .map { it.value.trim() }
-            .firstOrNull { token ->
-                !token.equals("code", ignoreCase = true) &&
-                    !token.equals("pairing", ignoreCase = true)
+@Composable
+internal fun PairingMethodPicker(selected: PairingMethod?, enabled: Boolean, onSelect: (PairingMethod) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        PairingMethod.entries.forEachIndexed { index, method ->
+            SegmentedButton(
+                selected = selected == method,
+                icon = {},
+                enabled = enabled,
+                onClick = { if (selected != method) onSelect(method) },
+                shape = SegmentedButtonDefaults.itemShape(index, PairingMethod.entries.size),
+            ) {
+                Text(stringResource(if (method == PairingMethod.Scan) R.string.pair_scan else R.string.pair_manual))
             }
-    return ManualPairingInput(codeOrPayload = token ?: textWithoutRelay.trim(), relayUrl = relayUrl)
-}
-
-private fun extractManualRelayUrl(rawText: String): String? =
-    manualPairingRelayUrlRegex
-        .find(rawText)
-        ?.value
-        ?.trim()
-        ?.trimEnd('.', ',', ';', ')', ']', '}', '"', '\'')
-        ?.takeIf { it.isNotBlank() }
-
-private fun manualRelayCandidates(
-    context: android.content.Context,
-    pastedRelayUrl: String?,
-): List<String> {
-    val snapshot = AppContainer.sessionPersistence.loadRelaySnapshot()
-    val registry =
-        AppContainer.secureStore.readCodable<CodexTrustedMacRegistry>(CodexSecureKeys.trustedMacRegistry)
-    val preferredTrustedRelay =
-        snapshot.lastTrustedMacDeviceId
-            ?.let { registry?.records?.get(it) }
-            ?.relayURL
-            ?: registry?.records?.values?.firstOrNull { !it.relayURL.isNullOrBlank() }?.relayURL
-
-    return listOf(
-        pastedRelayUrl,
-        snapshot.relayUrl,
-        preferredTrustedRelay,
-        AppEnvironment.relayBaseURL(context),
-    )
-        .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-        .filter { validateRelayUrl(it) != null }
-        .distinct()
-}
-
-private suspend fun resolveManualPairingCode(
-    context: android.content.Context,
-    code: String,
-    pastedRelayUrl: String? = null,
-): QrPairingValidationResult {
-    val relayCandidates = manualRelayCandidates(context, pastedRelayUrl)
-    if (relayCandidates.isEmpty()) {
-        return QrPairingValidationResult.ScanError(
-            "This device does not know which relay to ask for that pairing code yet. Scan the QR code instead.",
-        )
-    }
-    return resolvePairingCodeWithCandidates(relayCandidates, code)
-}
-
-private suspend fun resolvePairingCodeWithCandidates(
-    relayCandidates: List<String>,
-    code: String,
-): QrPairingValidationResult {
-    var lastScanError: QrPairingValidationResult.ScanError? = null
-    for (relayUrl in relayCandidates) {
-        when (
-            val result =
-                resolvePairingCode(
-                    httpClient = AppContainer.httpCallClient,
-                    relayUrl = relayUrl,
-                    code = code,
-                )
-        ) {
-            is QrPairingValidationResult.Success -> return result
-            is QrPairingValidationResult.BridgeUpdateRequired -> return result
-            is QrPairingValidationResult.ShortCode ->
-                lastScanError = QrPairingValidationResult.ScanError(
-                    "The relay returned another short pairing code instead of pairing metadata.",
-                )
-            is QrPairingValidationResult.ScanError -> lastScanError = result
         }
     }
-    return lastScanError
-        ?: QrPairingValidationResult.ScanError(
-            "Pairing code could not be resolved. Generate a fresh code from your desktop.",
+}
+
+@Composable
+internal fun ManualPairingForm(
+    address: String,
+    code: String,
+    suggestedRelay: String?,
+    enabled: Boolean,
+    onAddressChange: (String) -> Unit,
+    onCodeChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+            value = address,
+            onValueChange = onAddressChange,
+            label = { Text(stringResource(R.string.pair_relay_label)) },
+            placeholder = { Text(stringResource(R.string.pair_relay_example)) },
+            supportingText = { Text(if (address.isBlank() && suggestedRelay != null)
+                stringResource(R.string.pair_relay_default, suggestedRelay)
+                else stringResource(R.string.pair_relay_help)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = enabled,
         )
+        OutlinedTextField(
+            value = code,
+            onValueChange = onCodeChange,
+            label = { Text(stringResource(R.string.pairing_code_label)) },
+            placeholder = { Text(stringResource(R.string.pair_code_hint)) },
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+        )
+        Button(onClick = onSubmit, enabled = enabled && code.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.pairing_connect))
+        }
+    }
 }

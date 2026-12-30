@@ -126,6 +126,9 @@ fun AppNavHost(
         }
         composable(AppRoutes.Settings) {
             SettingsScreen(
+                reconnectUiState = reconnectUiState,
+                onReconnectSavedPairing = onReconnectSavedPairing,
+                onOpenPairingCode = onOpenPairingCode,
                 authProfiles = settingsProfiles,
                 repository = repository,
                 onNavigateBack = { navController.popBackStack() },

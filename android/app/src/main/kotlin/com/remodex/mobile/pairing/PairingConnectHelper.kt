@@ -8,7 +8,6 @@ import com.remodex.mobile.core.transport.validateRelayUrl
 import com.remodex.mobile.data.CodexRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Relay URL uses loopback — phone cannot reach the PC bridge without a LAN IP override. */
 class LoopbackRelayException(
@@ -82,22 +81,6 @@ fun applyRelayHostOverride(
     relayUrl: String,
     overrideHost: String,
 ): String {
-    val host = overrideHost.trim()
-    if (host.isEmpty()) return relayUrl
-    val trimmed = relayUrl.trim()
-    val ws = trimmed.startsWith("ws://", ignoreCase = true)
-    val wss = trimmed.startsWith("wss://", ignoreCase = true)
-    val forParse =
-        when {
-            ws -> "http://${trimmed.substring(5)}"
-            wss -> "https://${trimmed.substring(6)}"
-            else -> trimmed
-        }
-    val parsed = forParse.toHttpUrlOrNull() ?: return relayUrl
-    val httpish = parsed.newBuilder().host(host).build().toString()
-    return when {
-        wss -> httpish.replaceFirst("https://", "wss://", ignoreCase = true)
-        ws -> httpish.replaceFirst("http://", "ws://", ignoreCase = true)
-        else -> httpish
-    }
+    if (overrideHost.isBlank()) return relayUrl
+    return requireNotNull(relayAddressOrNull(overrideHost, relayUrl)) { "Invalid relay address override" }
 }

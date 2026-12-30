@@ -1,11 +1,11 @@
 package com.remodex.mobile.update
 
-import com.remodex.mobile.pairing.applyRelayHostOverride
+import com.remodex.mobile.pairing.relayAddressOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal fun updateUrlFromRelay(relay: String?, hostOverride: String = ""): String {
     if (relay.isNullOrBlank()) return ""
-    val effective = applyRelayHostOverride(relay, hostOverride)
+    val effective = relayAddressOrNull(hostOverride, relay) ?: return ""
     val http = when {
         effective.startsWith("wss://", true) -> "https://" + effective.substring(6)
         effective.startsWith("ws://", true) -> "http://" + effective.substring(5)

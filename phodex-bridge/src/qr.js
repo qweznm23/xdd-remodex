@@ -46,10 +46,17 @@ function printQR(pairingSessionOrPayload, options = {}) {
   const sessionIdShort = sessionId.length > 12 ? `${sessionId.slice(0, 8)}…` : sessionId;
   const env = options.env || process.env;
 
-  console.log("\nScan this QR with the iPhone:\n");
+  console.log("\nScan this QR with Remodex on your phone:\n");
   qrcode.generate(payload, { small: true });
   if (pairingCode) {
-    console.log("Or enter this pairing code in the iPhone app:\n");
+    console.log("Or choose Manual input in Remodex and enter the relay address and pairing code:");
+    const relay = URL.canParse(pairingPayload.relay) ? new URL(pairingPayload.relay) : null;
+    if (relay && ["ws:", "wss:"].includes(relay.protocol) && /^\/relay\/?$/.test(relay.pathname)) {
+      console.log(`Relay: ${relay.origin}/relay`);
+    } else {
+      console.log("Relay: use the address configured in REMODEX_RELAY");
+    }
+    console.log("Pairing code:");
     console.log(pairingCode);
   }
   console.log(`\nSession ID: ${sessionIdShort || "(none)"}`);
