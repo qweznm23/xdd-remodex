@@ -266,6 +266,7 @@ function createDesktopIpcActionFollower({
   onActivityObservation = null,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
   ownershipProbeTimeoutMs = OWNERSHIP_PROBE_TIMEOUT_MS,
+  platform = process.platform,
 } = {}) {
   let desktopSourceGeneration = 0;
   const enqueueMutation = createThreadMutationQueue();
@@ -1317,38 +1318,53 @@ function createDesktopIpcActionFollower({
   // complete-history request is read-only and passes the same current-role gate
   // as settings and turn commands. Target its claiming client so an unrelated
   // unresponsive IPC peer cannot turn a negative result into a 10-second wait.
-  async function verifyDesktopOwner(threadId) {
+  async function verifyDesktopOwner(threadId, failures, { rediscover = false } = {}) {
     if (stopped) return false;
-    let ownerClientId = confirmedDesktopOwnerClientIdsByThreadId.get(threadId);
-    if (!ownerClientId) {
-      try {
-        const discovery = await ipc.sendRequest("thread-owner-discovery", {
+    const timeoutMs = Math.min(requestTimeoutMs, ownershipProbeTimeoutMs);
+    let stage = "desktop_ipc_initialize";
+    let ownerClientId;
+    try {
+      await ipc.waitUntilReady(timeoutMs);
+      if (stopped) return false;
+      if (rawStatesByThreadId.has(threadId)) return true;
+      const generation = desktopSourceGeneration;
+      ownerClientId = !rediscover && confirmedDesktopOwnerClientIdsByThreadId.get(threadId);
+      if (!ownerClientId) {
+        stage = "thread-owner-discovery";
+        const discovery = await ipc.sendRequest(stage, {
           hostId: "local",
           conversationId: threadId,
-        }, {
-          returnEnvelope: true,
-          timeoutMs: Math.min(requestTimeoutMs, ownershipProbeTimeoutMs),
-        });
+        }, { returnEnvelope: true, timeoutMs });
         ownerClientId = readString(discovery?.handledByClientId);
-      } catch {
-        return false;
       }
-    }
-    if (!ownerClientId || ownerClientId === ipc.clientId) return false;
-    try {
-      const result = await ipc.sendRequest("thread-follower-load-complete-history", {
+      if (stopped) return false;
+      if (!ownerClientId || ownerClientId === ipc.clientId || generation !== desktopSourceGeneration) {
+        throw Object.assign(new Error("No current Desktop owner identified"), { code: "OWNER_NOT_FOUND" });
+      }
+      stage = "thread-follower-load-complete-history";
+      const response = await ipc.sendRequest(stage, {
         conversationId: threadId,
       }, {
+        returnEnvelope: true,
         targetClientId: ownerClientId,
         timeoutMs: Math.min(requestTimeoutMs, DESKTOP_HISTORY_PROBE_TIMEOUT_MS),
       });
-      if (stopped || result?.revision == null) return false;
+      if (stopped) return false;
+      if (response?.result?.revision == null || !ipc.isConnected() || generation !== desktopSourceGeneration
+          || (response.handledByClientId && response.handledByClientId !== ownerClientId)) {
+        throw Object.assign(new Error("Desktop owner verification did not match"), { code: "OWNER_UNCONFIRMED" });
+      }
       confirmedDesktopOwnerClientIdsByThreadId.set(threadId, ownerClientId);
       ownerUnavailableThreadIds.delete(threadId);
       return true;
-    } catch {
-      confirmedDesktopOwnerClientIdsByThreadId.delete(threadId);
-      return false;
+    } catch (error) {
+      if (stopped) return false;
+      if (error.name === "AbortError") throw error;
+      if (ownerClientId && confirmedDesktopOwnerClientIdsByThreadId.get(threadId) === ownerClientId) {
+        confirmedDesktopOwnerClientIdsByThreadId.delete(threadId);
+      }
+      failures.push(Object.assign(new Error(error.message, { cause: error }), { code: error.code, stage }));
+      return rawStatesByThreadId.has(threadId);
     }
   }
 
@@ -1374,8 +1390,9 @@ function createDesktopIpcActionFollower({
     }
     const desktopOrigin = desktopOriginFromThreadRow(thread);
     const desktopHint = desktopOrigin === true || hasDesktopOriginHint(threadId);
+    const failures = [];
     const desktopVerified = desktopHint && !rawStatesByThreadId.has(threadId)
-      ? await verifyDesktopOwner(threadId)
+      ? await verifyDesktopOwner(threadId, failures)
       : false;
     if (stopped) throw new Error("Bridge stopped before task ownership was confirmed.");
     if (rawStatesByThreadId.has(threadId) || desktopVerified) {
@@ -1397,11 +1414,29 @@ function createDesktopIpcActionFollower({
       return { owner: "local", result, initiatingRequestId: message.id };
     } catch (error) {
       if (!isActiveWriterError(error)) throw error;
-      if (rawStatesByThreadId.has(threadId) || await verifyDesktopOwner(threadId)) {
-        desktopOriginThreadIds.add(threadId);
-        return { owner: "desktop", thread, initiatingRequestId: message.id };
+      // The first owner may have disconnected, or Desktop may still be registering
+      // its pipe. Repeat read-only discovery only, never resume or replay a turn.
+      const attempts = platform === "win32" ? 2 : 1;
+      for (let attempt = 0; attempt < attempts && !stopped; attempt++) {
+        if (attempt > 0) {
+          const last = failures.at(-1);
+          if (["EACCES", "EPERM", "ETIMEDOUT"].includes(last?.code)) break;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (stopped) break;
+        if (rawStatesByThreadId.has(threadId) || await verifyDesktopOwner(threadId, failures, { rediscover: true })) {
+          desktopOriginThreadIds.add(threadId);
+          return { owner: "desktop", thread, initiatingRequestId: message.id };
+        }
       }
-      throw new Error("This task has an active writer, but its owner is unavailable. Open it in Codex Desktop and retry.");
+      const last = failures.at(-1);
+      const guidance = platform === "win32"
+        ? "Check that the bridge and Codex Desktop run under the same Windows user. Open the task there and retry."
+        : "Open it in Codex Desktop and retry.";
+      throw Object.assign(new Error("This task has an active writer, but its owner is unavailable. " + guidance,
+        { cause: error }), {
+        code: "ACTIVE_WRITER_UNAVAILABLE", stage: last?.stage || "thread/resume", suppressed: failures,
+      });
     }
   }
 
@@ -1465,9 +1500,18 @@ function createDesktopIpcActionFollower({
       sendApplicationResponse(JSON.stringify({ id: message.id, result: outcome.result }));
     }).catch((error) => {
       if (stopped) return;
+      const data = error.code === "ACTIVE_WRITER_UNAVAILABLE" ? {
+        errorCode: error.code, stage: error.stage, attempts: error.suppressed.length,
+        diagnostic: require("./ai-session-rpc").diagnostic(error),
+      } : undefined;
+      if (data) {
+        const code = error.suppressed.at(-1)?.code;
+        const safeCode = /^[A-Z0-9_-]{1,40}$/.test(String(code)) ? code : "unknown";
+        console.warn(`${logPrefix} active writer unresolved stage=${data.stage} code=${safeCode} probes=${data.attempts}`);
+      }
       sendApplicationResponse(JSON.stringify({
         id: message.id,
-        error: { code: -32000, message: error.message },
+        error: { code: -32000, message: error.message, data },
       }));
     });
     return true;
@@ -2861,11 +2905,40 @@ function createDesktopIpcClient({
     onOverflow: () => close(),
   });
 
+  // Ownership requests need the real sourceClientId assigned by initialize.
+  // Connecting a named pipe alone does not mean that the IPC peer is ready.
+  const readyWaiters = new Set();
+  let connectionFailure = null;
+  function settleReady(error) {
+    for (const finish of readyWaiters) finish(error);
+    readyWaiters.clear();
+  }
+
+  function waitUntilReady(timeoutMs) {
+    ensureConnected();
+    if (clientId && socket && !socket.destroyed) return Promise.resolve();
+    if (!socket) return Promise.reject(connectionFailure || new Error("Desktop IPC is unavailable"));
+    return new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timer);
+        readyWaiters.delete(finish);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(() => finish(Object.assign(new Error("Desktop IPC initialization timed out"), {
+        code: "ETIMEDOUT", cause: connectionFailure,
+      })), timeoutMs);
+      timer.unref?.();
+      readyWaiters.add(finish);
+    });
+  }
+
   function ensureConnected() {
     if (socket || isConnecting) {
       return;
     }
 
+    connectionFailure = null;
     remainingSocketPaths = resolveSocketPaths();
     connectNextSocket();
   }
@@ -2885,10 +2958,15 @@ function createDesktopIpcClient({
       isConnecting = false;
       sendRequest("initialize", { clientType: "remodex-bridge" })
         .then((result) => {
+          if (socket !== nextSocket || nextSocket.destroyed) return;
           clientId = readString(result?.clientId) || clientId;
+          if (!clientId) throw new Error("Desktop IPC initialize did not return a client id");
+          settleReady();
           onConnected?.(clientId);
         })
         .catch((error) => {
+          if (socket !== nextSocket) return;
+          connectionFailure = error;
           console.warn(`${logPrefix} desktop IPC initialize failed: ${error.message}`);
           close();
         });
@@ -2896,6 +2974,8 @@ function createDesktopIpcClient({
     nextSocket.on("data", handleData);
     nextSocket.on("close", () => handleClose(nextSocket));
     nextSocket.on("error", (error) => {
+      if (socket !== nextSocket) return;
+      connectionFailure = error;
       if ((error?.code === "ENOENT" || error?.code === "ECONNREFUSED")
           && remainingSocketPaths.length > 0) {
         retryNextSocket(nextSocket);
@@ -2936,7 +3016,7 @@ function createDesktopIpcClient({
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         pendingRequests.delete(requestId);
-        reject(new Error(`Desktop IPC request timed out: ${method}`));
+        reject(Object.assign(new Error(`Desktop IPC request timed out: ${method}`), { code: "ETIMEDOUT" }));
       }, timeoutMs);
       timeout.unref?.();
 
@@ -3059,6 +3139,7 @@ function createDesktopIpcClient({
           ? envelope.error : readString(envelope.error?.message);
         const error = new Error(detail || `Desktop IPC request failed: ${waiter.method}`);
         error.desktopIpcResponse = true;
+        error.code = envelope.error?.code ?? (detail === "no-client-found" ? "NO_CLIENT_FOUND" : undefined);
         // Desktop's router and a renderer handling a request can both reply
         // "no-client-found". The error text cannot prove this mutation was
         // never delivered, so replaying it in the local app-server is unsafe.
@@ -3077,6 +3158,7 @@ function createDesktopIpcClient({
     if (socket && socket !== closedSocket) {
       return;
     }
+    settleReady(connectionFailure || new Error("Desktop IPC connection closed."));
     socket = null;
     clientId = "";
     isConnecting = false;
@@ -3119,6 +3201,7 @@ function createDesktopIpcClient({
       return clientId;
     },
     ensureConnected,
+    waitUntilReady,
     isConnected() {
       return Boolean(socket && !socket.destroyed && clientId);
     },

@@ -1,0 +1,38 @@
+name: Windows bridge
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/windows-bridge]
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: phodex-bridge
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Exercise Windows named pipe and owner handoff
+        run: node --test --test-name-pattern="Windows ownership|default Windows IPC" test/desktop-ipc-action-follower.test.js
+      - name: Install isolated Codex CLI for control socket checks
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts --prefix "$env:RUNNER_TEMP/cli" @openai/codex@0.177.4-win32-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem -Path "$env:RUNNER_TEMP/cli/node_modules/@openai/codex" -Recurse -Filter codex.exe | Select-Object -First 1
+          if (!$exe) { throw 'No Windows CLI binary found' }
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Verify Windows reuse, fallback and shutdown without a login
+        env:
+          REMODEX_TEST_CODEX_PROXY: '1'
+        run: |
+          codex --version
+          node --test test/windows-codex-transport.test.js

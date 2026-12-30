@@ -35,7 +35,14 @@ function createCodexTransport({
     return createWebSocketTransport({ endpoint, WebSocketImpl });
   }
 
-  return createSpawnTransport({ env, appPath, platform, spawnImpl });
+  const spawnServer = () => createSpawnTransport({ env, appPath, platform, spawnImpl });
+  if (platform === "win32" && env.REMODEX_WINDOWS_CODEX_MODE !== "stdio") {
+    const { createWindowsCodexTransport } = require("./windows-codex-transport");
+    return createWindowsCodexTransport({
+      env, spawnImpl, WebSocketImpl, fallback: spawnServer, stopChild: shutdownCodexProcess,
+    });
+  }
+  return spawnServer();
 }
 
 async function startLocalDaemon({ env, home, platform, runCommand, signal }) {

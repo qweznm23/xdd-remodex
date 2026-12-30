@@ -8601,3 +8601,93 @@ test("metadata-only desktop pages retain timing and cursors without cloning item
   assert.equal(older.data[0].id, "older");
   assert.deepEqual(turns[1].items, [{ id: "item" }]);
 });
+
+test("Windows ownership waits for pipe initialize, rediscovers a late Desktop owner and sends exactly once", async (t) => {
+  const { tempDir, socketPath } = createIpcTestSocket("remodex-owner-");
+  const frames = [], outbound = [], forwards = [];
+  let peer, probes = 0, resumes = 0, ready = false;
+  const server = net.createServer(socket => {
+    peer = socket;
+    attachFrameReader(socket, frame => {
+      frames.push(frame);
+      if (frame.type !== "request") return;
+      const reply = result => writeFrame(socket, {
+        type: "response", requestId: frame.requestId, method: frame.method,
+        resultType: "success", handledByClientId: "desktop", result,
+      });
+      if (frame.method === "initialize") {
+        setTimeout(() => { ready = true; reply({clientId:"phone-follower"}); }, 35);
+        return;
+      }
+      assert.equal(ready, true);
+      assert.equal(frame.sourceClientId, "phone-follower");
+      if (frame.method === "thread-owner-discovery") {
+        if (++probes <= 2) {
+          writeFrame(socket, {type:"response", requestId:frame.requestId, resultType:"error", error:"no-client-found"});
+        } else reply({supportsUntrustedAppInput:true});
+        return;
+      }
+      assert.equal(frame.targetClientId, "desktop");
+      if (frame.method === "thread-follower-load-complete-history") reply({revision:7});
+      else if (frame.method === "thread-follower-start-turn") reply({turn:{id:"sent-once"}});
+      else reply({});
+    });
+  });
+  await new Promise(resolve => server.listen(socketPath, resolve));
+  const follower = createDesktopIpcActionFollower({
+    socketPath, platform:"win32",
+    sendApplicationResponse: raw => outbound.push(JSON.parse(raw)),
+    forwardToLocalCodex: raw => forwards.push(raw),
+    async readThreadMetadata(id) { return { thread:{id,source:"vscode",originator:"Codex Desktop"} }; },
+    async resumeThreadLocally() {
+      resumes++;
+      throw Object.assign(new Error("already has an active writer"), {code:-32600});
+    },
+  });
+  t.after(() => { follower.stopAll(); peer?.destroy(); server.close(); fs.rmSync(tempDir, {recursive:true,force:true}); });
+  const threadId = "slow-owner";
+  const send = (id, method, params) => follower.observeInbound(JSON.stringify({id,method,params:{threadId,...params}}));
+  assert.equal(send("a","thread/resume",{excludeTurns:true}),true);
+  assert.equal(send("b","thread/resume",{excludeTurns:true}),true);
+  assert.equal(send("c","turn/start",{input:[{type:"text",text:"test"}]}),true);
+  await waitFor(() => outbound.length === 3, 4500);
+  assert.equal(resumes, 1);
+  assert.equal(probes, 3);
+  assert.equal(frames.filter(f => f.method === "thread-follower-start-turn").length,1);
+  assert.deepEqual(forwards, []);
+  assert.ok(outbound.every(m => !m.error));
+  assert.equal(outbound.filter(m => m.result?.remodexDesktopIpcMirror).length, 2);
+});
+
+test("Windows ownership preserves access errors and the original writer rejection without replay", async (t) => {
+  const outbound = [], forwarded = [];
+  const follower = createDesktopIpcActionFollower({
+    platform:"win32", socketPath:"fake-pipe",
+    netModule:{ createConnection() {
+      const socket = new EventEmitter();
+      socket.destroy = () => { socket.destroyed = true; socket.emit("close"); };
+      setImmediate(() => {
+        socket.emit("error",Object.assign(new Error("access denied"), {code:"EACCES"}));
+        socket.destroy();
+      });
+      return socket;
+    }},
+    sendApplicationResponse: raw => outbound.push(JSON.parse(raw)),
+    forwardToLocalCodex: raw => forwarded.push(raw),
+    async readThreadMetadata(id) { return {thread:{id,source:"cli"}}; },
+    async resumeThreadLocally() { throw Object.assign(new Error("already has an active writer"), {code:-32600}); },
+  });
+  t.after(() => follower.stopAll());
+  const threadId = "access-test";
+  follower.observeInbound(JSON.stringify({id:1,method:"thread/resume",params:{threadId,excludeTurns:true}}));
+  await waitFor(() => outbound.length === 1,2000);
+  const data=outbound[0].error.data;
+  assert.equal(data.stage,"desktop_ipc_initialize");
+  assert.equal(data.diagnostic.cause.code,-32600);
+  assert.equal(data.diagnostic.suppressed.at(-1).cause.code,"EACCES");
+  assert.match(data.diagnostic.suppressed.at(-1).cause.stack,/access denied/);
+  assert.equal(data.attempts,1);
+  assert.equal(follower.observeInbound(JSON.stringify({id:2,method:"turn/start",params:{threadId,input:[]}})),true);
+  assert.equal(outbound[1].error.code,-32000);
+  assert.deepEqual(forwarded,[]);
+});

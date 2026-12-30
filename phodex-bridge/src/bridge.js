@@ -1097,7 +1097,7 @@ function startBridge({
     appPath: config.codexAppPath,
     logPrefix: "[remodex]",
   });
-  const waitBeforePairing = initializeEndpoint || codex.waitForLocalDaemon;
+  const waitBeforePairing = initializeEndpoint || codex.waitForLocalDaemon || codex.waitForTransport;
   if (codex.waitForLocalDaemon) codexLaunchState = "starting";
   const ownedMacChild = process.platform === "darwin" && codex.mode === "spawn";
   let restartingRuntime = false;
