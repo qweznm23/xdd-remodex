@@ -8663,6 +8663,7 @@ test("Windows ownership preserves access errors and the original writer rejectio
   const outbound = [], forwarded = [];
   const follower = createDesktopIpcActionFollower({
     platform:"win32", socketPath:"fake-pipe",
+    checkNativeQueue: async () => ({ data: [] }),
     netModule:{ createConnection() {
       const socket = new EventEmitter();
       socket.destroy = () => { socket.destroyed = true; socket.emit("close"); };
@@ -8683,6 +8684,7 @@ test("Windows ownership preserves access errors and the original writer rejectio
   await waitFor(() => outbound.length === 1,2000);
   const data=outbound[0].error.data;
   assert.equal(data.stage,"desktop_ipc_initialize");
+  assert.equal(data.submissionRoute,undefined);
   assert.equal(data.diagnostic.cause.code,-32600);
   assert.equal(data.diagnostic.suppressed.at(-1).cause.code,"EACCES");
   assert.match(data.diagnostic.suppressed.at(-1).cause.stack,/access denied/);

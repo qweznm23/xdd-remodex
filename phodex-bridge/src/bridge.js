@@ -1037,6 +1037,8 @@ function startBridge({
         threadId,
         includeTurns: false,
       }),
+      checkNativeQueue: threadId => sendCodexRequest("thread/queue/list", { threadId, limit: 1 }),
+      onExternalQueue: threadId => rolloutLiveMirror?.observeExternalQueue(threadId),
       async resumeThreadLocally(message) {
         if (isDesktopHandoffMutation(message)) {
           throw new Error("Wait for Desktop handoff to finish before reopening this chat.");
@@ -1678,6 +1680,10 @@ function startBridge({
       return;
     }
     if (["remodex/queue/add", "remodex/queue/cancelPending"].includes(parsedMessage?.method) && parsedMessage.id != null) {
+      const queueThread = parsedMessage.params?.threadId;
+      if (parsedMessage.method === "remodex/queue/add" && desktopIpcActionFollower?.hasExternalQueue(queueThread)) {
+        rolloutLiveMirror?.observeExternalQueue(queueThread);
+      }
       const action = parsedMessage.method === "remodex/queue/add" ? queueReceipts.add : queueReceipts.cancelPending;
       action(parsedMessage.params).then(result => sendApplicationResponse(JSON.stringify({id: parsedMessage.id, result})))
         .catch(error => sendApplicationResponse(JSON.stringify({id: parsedMessage.id, error: {

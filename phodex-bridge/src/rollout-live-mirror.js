@@ -89,9 +89,13 @@ function createRolloutLiveMirrorController({
       return;
     }
 
+    observeThread(threadId, false);
+  }
+
+  function observeThread(threadId, externalQueue) {
     const existingMirror = mirrorsByThreadId.get(threadId);
     if (existingMirror) {
-      existingMirror.bump();
+      existingMirror.bump(externalQueue);
       return;
     }
 
@@ -99,7 +103,7 @@ function createRolloutLiveMirrorController({
     let suppressionContext = {};
     const isThreadSuppressed = () => Boolean(shouldSuppressThread?.(threadId, suppressionContext));
     mirror = createThreadRolloutLiveMirror({
-      threadId,
+      threadId, externalQueue,
       sendApplicationResponse: typeof shouldSuppressThread === "function"
         ? (rawNotification) => {
           if (!isThreadSuppressed()) {
@@ -151,6 +155,9 @@ function createRolloutLiveMirrorController({
 
   return {
     observeInbound,
+    observeExternalQueue(threadId) {
+      if (threadId) observeThread(threadId, true);
+    },
     stopAll,
     getActiveTurnId,
   };
@@ -159,7 +166,7 @@ function createRolloutLiveMirrorController({
 // Tails one thread rollout and emits synthetic app-server-like notifications for
 // the currently active desktop-origin run only.
 function createThreadRolloutLiveMirror({
-  threadId,
+  threadId, externalQueue,
   sendApplicationResponse,
   isSuppressed = () => false,
   logPrefix,
@@ -180,6 +187,7 @@ function createThreadRolloutLiveMirror({
   const startedAt = now();
   let lookupStartedAt = startedAt;
   const state = createMirrorState(threadId);
+  state.externalQueue = externalQueue;
 
   let isStopped = false;
   let rolloutPath = null;
@@ -378,7 +386,8 @@ function createThreadRolloutLiveMirror({
     }
   }
 
-  function bump() {
+  function bump(external = false) {
+    if (external) state.externalQueue = true;
     lastActivityAt = now();
   }
 
@@ -459,7 +468,7 @@ function bootstrapFromExistingRollout({
       break;
     }
   }
-  if (!isDesktopRolloutOrigin(state.sessionMeta)) {
+  if (!state.externalQueue && !isDesktopRolloutOrigin(state.sessionMeta)) {
     state.isDesktopOrigin = false;
     return;
   }
@@ -940,7 +949,7 @@ function processRolloutLines(lines, state, sendApplicationResponse, {
 function synthesizeNotificationsFromRolloutEntry(entry, state, { nowMs = Date.now() } = {}) {
   if (entry?.type === "session_meta") {
     populateSessionMetaState(state, entry.payload);
-    if (!isDesktopRolloutOrigin(state.sessionMeta)) {
+    if (!state.externalQueue && !isDesktopRolloutOrigin(state.sessionMeta)) {
       state.isDesktopOrigin = false;
     } else if (state.isDesktopOrigin == null) {
       state.isDesktopOrigin = true;

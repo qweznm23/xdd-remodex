@@ -65,6 +65,7 @@ const DESKTOP_STATE_READ_METHODS = new Set([
 const OWNER_NEGOTIATION_READ_METHODS = new Set([
   ...DESKTOP_STATE_READ_METHODS,
   "thread/contextWindow/read",
+  "thread/queue/list",
   "thread/items/list",
   "thread/timeline/list",
   "thread/search",
@@ -266,6 +267,8 @@ function createDesktopIpcActionFollower({
   onActivityObservation = null,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
   ownershipProbeTimeoutMs = OWNERSHIP_PROBE_TIMEOUT_MS,
+  checkNativeQueue = null,
+  onExternalQueue = null,
   platform = process.platform,
 } = {}) {
   let desktopSourceGeneration = 0;
@@ -504,6 +507,7 @@ function createDesktopIpcActionFollower({
   const pendingResumeOwnershipByThreadId = new Map();
   const confirmedDesktopOwnerClientIdsByThreadId = new Map();
   const ownerUnavailableThreadIds = new Set();
+  const externalQueueThreadIds = new Set();
   let nextOwnershipProbeToken = 0;
   let stopped = false;
 
@@ -517,6 +521,8 @@ function createDesktopIpcActionFollower({
 
     const method = readString(message?.method);
     const requestThreadId = readThreadId(message?.params);
+    // Queue deletion acts on a specific submission, not the current turn.
+    if (method === "thread/queue/delete" && externalQueueThreadIds.has(requestThreadId)) return false;
     if (requestThreadId
       && ownerUnavailableThreadIds.has(requestThreadId)
       && method !== "thread/resume"
@@ -752,6 +758,7 @@ function createDesktopIpcActionFollower({
     pendingResumeOwnershipByThreadId.clear();
     confirmedDesktopOwnerClientIdsByThreadId.clear();
     ownerUnavailableThreadIds.clear();
+    externalQueueThreadIds.clear();
     for (const queue of heldFollowerRequestsByThreadId.values()) {
       for (const entry of queue) {
         clearTimeout(entry.timer);
@@ -816,6 +823,7 @@ function createDesktopIpcActionFollower({
       ownershipProbeDeadlinesByThreadId.delete(threadId);
       desktopOwnedByProbeThreadIds.delete(threadId);
       ownerUnavailableThreadIds.delete(threadId);
+      externalQueueThreadIds.delete(threadId);
       const sourceClientId = readString(envelope.sourceClientId);
       if (sourceClientId && sourceClientId !== ipc.clientId) {
         confirmedDesktopOwnerClientIdsByThreadId.set(threadId, sourceClientId);
@@ -1141,6 +1149,7 @@ function createDesktopIpcActionFollower({
     desktopMutationRiskThreadIds.delete(threadId);
     confirmedDesktopOwnerClientIdsByThreadId.delete(threadId);
     ownerUnavailableThreadIds.delete(threadId);
+    externalQueueThreadIds.delete(threadId);
     syncProjectedActions(threadId, []);
     rawStatesByThreadId.delete(threadId);
     rawStateUpdatedAtByThreadId.delete(threadId);
@@ -1356,6 +1365,7 @@ function createDesktopIpcActionFollower({
       }
       confirmedDesktopOwnerClientIdsByThreadId.set(threadId, ownerClientId);
       ownerUnavailableThreadIds.delete(threadId);
+      externalQueueThreadIds.delete(threadId);
       return true;
     } catch (error) {
       if (stopped) return false;
@@ -1429,13 +1439,30 @@ function createDesktopIpcActionFollower({
           return { owner: "desktop", thread, initiatingRequestId: message.id };
         }
       }
-      const last = failures.at(-1);
-      const guidance = platform === "win32"
-        ? "Check that the bridge and Codex Desktop run under the same Windows user. Open the task there and retry."
-        : "Open it in Codex Desktop and retry.";
+      // A stdio-only Windows Desktop cannot be attached to. A different
+      // app-server can still submit to its persistent queue. Only advertise
+      // that route after a read-only capability check, never enqueue on resume.
+      let queueAvailable = false;
+      if (!stopped && platform === "win32" && checkNativeQueue && failures.length &&
+          failures.every(f => f.stage === "desktop_ipc_initialize" && ["ENOENT", "ECONNREFUSED"].includes(f.code))) {
+        try {
+          const page = await checkNativeQueue(threadId);
+          if (!Array.isArray(page?.data)) throw new Error("Invalid Codex queue response");
+          queueAvailable = true;
+        } catch (cause) {
+          if (cause.name === "AbortError") throw cause;
+          failures.push(Object.assign(new Error(cause.message, { cause }), {
+            stage: "thread/queue/list", code: cause.code,
+          }));
+        }
+      }
+      const guidance = platform !== "win32" ? "Open it in Codex Desktop and retry."
+        : queueAvailable ? "Use the native queue with Remodex fix282 or later, or wait for the writer to release the task."
+        : "Wait for the current Codex process to release this task before retrying.";
       throw Object.assign(new Error("This task has an active writer, but its owner is unavailable. " + guidance,
         { cause: error }), {
-        code: "ACTIVE_WRITER_UNAVAILABLE", stage: last?.stage || "thread/resume", suppressed: failures,
+        code: "ACTIVE_WRITER_UNAVAILABLE", stage: failures.at(-1)?.stage || "thread/resume", suppressed: failures,
+        queueAvailable,
       });
     }
   }
@@ -1456,6 +1483,7 @@ function createDesktopIpcActionFollower({
     ipc.ensureConnected();
     followDesktopThread(threadId);
     ownerUnavailableThreadIds.delete(threadId);
+    externalQueueThreadIds.delete(threadId);
     let ownershipRequest = pendingResumeOwnershipByThreadId.get(threadId);
     if (!ownershipRequest) {
       ownershipRequest = Promise.resolve()
@@ -1463,6 +1491,10 @@ function createDesktopIpcActionFollower({
         .catch((error) => {
           if (!stopped) {
             ownerUnavailableThreadIds.add(threadId);
+            if (error.queueAvailable) {
+              externalQueueThreadIds.add(threadId);
+              onExternalQueue?.(threadId);
+            }
             rejectHeldFollowerRequests(threadId, "Could not confirm this task's owner yet. Reopen the task and retry.");
           }
           throw error;
@@ -1502,6 +1534,8 @@ function createDesktopIpcActionFollower({
       if (stopped) return;
       const data = error.code === "ACTIVE_WRITER_UNAVAILABLE" ? {
         errorCode: error.code, stage: error.stage, attempts: error.suppressed.length,
+        ...(error.queueAvailable && message.params?.excludeTurns === true && !message.params.cwd
+          ? { submissionRoute: "codexNativeQueue", threadId } : {}),
         diagnostic: require("./ai-session-rpc").diagnostic(error),
       } : undefined;
       if (data) {
@@ -2803,6 +2837,9 @@ function createDesktopIpcActionFollower({
     observeThreadListResponse,
     observeThreadMetadata,
     stopAll,
+    hasExternalQueue(threadId) {
+      return externalQueueThreadIds.has(threadId);
+    },
     isLocallyAcquiredThread(threadId) {
       return locallyAcquiredThreadIds.has(readString(threadId));
     },

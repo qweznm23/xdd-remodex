@@ -30,8 +30,12 @@ function createQueueReceipts(directory, request, prepareInput = async input => i
       }, () => fs.closeSync(fd));
       if (exclusive) fs.linkSync(temp, file);
       else fs.renameSync(temp, file);
-      const parent = fs.openSync(directory, "r");
-      withCleanup(() => fs.fsyncSync(parent), () => fs.closeSync(parent));
+      // Windows cannot open a directory as a regular file. The receipt
+      // itself was flushed above, before publishing it by link or rename.
+      if (process.platform !== "win32") {
+        const parent = fs.openSync(directory, "r");
+        withCleanup(() => fs.fsyncSync(parent), () => fs.closeSync(parent));
+      }
     }, () => fs.rmSync(temp, { force: true }));
   }
 
